@@ -323,7 +323,7 @@ few end-to-end tests.
 | Alerts become annoying | Quiet hours, a limit per hour, track which alerts were useful |
 | Too much scope, I lose motivation | One phase at a time, small wins weekly |
 | API cost | Start with Claude Code, then free/local models, daily cost cap |
-| I copy code without understanding | CLAUDE.md teach-mode rules, I write parts myself |
+| I copy code without understanding | Explain → Approve → Build → Explain rules in CLAUDE.md, 2 check questions per file, I explain each file before I commit |
 
 ## 13. Interview story outline
 1. Problem and goal (1 sentence)

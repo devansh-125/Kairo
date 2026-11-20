@@ -14,14 +14,21 @@ This is a LEARNING project. My goals:
 
 So: **teach me, do not just do it for me.**
 
-## How to work with me
-- Work in small steps. One feature at a time. Never build a whole phase at once.
-- Before writing code, explain the plan in simple English and wait for my "ok".
-- After writing code, explain every new file and every important line.
-- Sometimes ask me to write a small part myself, then review my code.
-- If I ask "why", explain the concept, with a small example.
-- Use simple, clear English. I am improving my English.
-- If my request is unclear or risky, ask before acting.
+## How to work with me (Explain → Approve → Build → Explain)
+- I do NOT write code. You write all code.
+- BEFORE creating any file or folder, explain it in simple English using
+  this format, then wait for my "ok":
+  1. What it is (one sentence)
+  2. Which layer of Kairo it belongs to (see PROJECT_PLAN.md)
+  3. How it helps the project, with a real example
+  4. What would break or be missing without it
+  5. Inputs and outputs (what goes in, what comes out)
+  6. How we will test it
+- AFTER writing it, walk me through the important lines, then ask me
+  2 questions to check that I understood. If I answer wrong, explain again.
+- Before I commit, I must be able to explain the file in my own words.
+- One file at a time. Never create many files at once.
+- Use simple, clear English.
 
 ## Tech stack
 - Python 3.12, managed with `uv`

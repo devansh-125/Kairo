@@ -3,7 +3,9 @@
 Every module follows the same 5 steps:
 
 1. **Learn**: read and understand the concepts
-2. **Practice**: a small throwaway exercise in `playground/` (not the real project)
+2. **Practice**: Claude builds a small throwaway exercise in `playground/`
+   (not the real project). I study it, then change one small thing
+   and predict what will happen before I run it.
 3. **Build**: the real part of Kairo
 4. **Test**: write test cases, test by hand, then automate
 5. **Check yourself**: answer the questions out loud, in English, without notes.
@@ -16,7 +18,8 @@ Which module belongs to which phase: see the table in PROJECT_PLAN.md, section 8
 
 How to learn with Claude Code (copy these prompts):
 - "Teach me <concept> in simple English with a tiny example. Then ask me 3 questions to check I understood."
-- "I wrote this code. Review it like a senior engineer. Don't fix it, tell me what is wrong."
+- "Explain this file line by line in simple English, then ask me 2 questions to check I understood."
+- "I changed <this>. I predict <that> will happen. Was I right? Explain why."
 - "Use Context7 to get the latest docs for <library> and explain the part I need."
 
 ---
@@ -29,9 +32,13 @@ How to learn with Claude Code (copy these prompts):
 - Python project tools: uv, virtual environments, pyproject.toml
 - Python: type hints, dataclasses, exceptions, `pathlib`
 
-**Practice**
+**Practice** (Claude builds, you study)
 - Make a branch, change a file, open a PR on your own repo, merge it.
-- Write a script that lists all files in a folder with their sizes, using `pathlib`.
+  Claude explains each git command, and you run the commands yourself.
+- Claude builds `playground/list_files.py`: it lists all files in a folder
+  with their sizes, using `pathlib`. You study every line.
+- **Change and predict:** change the folder path to one that does not exist.
+  Predict the exact message before you run it.
 
 **Build**
 - Project setup, folder structure, `config.py` with `ALLOWED_ROOTS = [sandbox]`.
@@ -54,10 +61,13 @@ How to learn with Claude Code (copy these prompts):
 - Structured output: asking the model for JSON
 - Hallucination: why it happens and how to reduce it
 
-**Practice**
+**Practice** (Claude builds, you study)
 - Get a free-tier API key from any model provider (check current free options).
-- Write a 20-line Python script that sends a message and prints the reply.
-- Ask for JSON output and parse it with `json.loads`. Break it on purpose.
+- Claude builds a 20-line Python script that sends a message and prints the reply.
+- Claude adds JSON output parsed with `json.loads`, then breaks it on purpose.
+  You study the error.
+- **Change and predict:** change the temperature from 0 to 1 and run the same
+  prompt 3 times. Predict whether the 3 answers will be the same.
 
 **Check yourself**
 - What is a token? Why does a long conversation cost more?
@@ -76,10 +86,12 @@ This is THE core idea of agents. Learn it without any framework.
 - The cycle: model asks for a tool → YOUR code runs it → you send the result back
 - The model never runs code itself. Your program does.
 
-**Practice**
-- Build a tiny agent with 2 fake tools: `add(a, b)` and `get_time()`.
+**Practice** (Claude builds, you study)
+- Claude builds a tiny agent with 2 fake tools: `add(a, b)` and `get_time()`.
 - Ask: "What is 25 + 17, and what time is it?" Watch the model call both tools.
-- Print every message in the conversation so you SEE the cycle.
+- The script prints every message in the conversation so you SEE the cycle.
+- **Change and predict:** change the description of `add` to "Multiplies two
+  numbers". Predict what answer the model will give for 25 + 17.
 
 **Check yourself**
 - Who executes the tool: the model or your code? Why does this matter for safety?
@@ -106,11 +118,13 @@ This is THE core idea of agents. Learn it without any framework.
   - `dry_run` for anything that changes things
   - Logic in plain functions, the MCP tool is a thin wrapper (easy to test)
 
-**Practice**
-- Build a "hello" MCP server with one tool: `greet(name)`.
+**Practice** (Claude builds, you study)
+- Claude builds a "hello" MCP server with one tool: `greet(name)`.
 - Open it in the MCP Inspector. Call it by hand.
 - Connect it to Claude Code and ask Claude to use it.
-- Re-read your bank MCP server and explain every line to yourself.
+- Claude explains your bank MCP server line by line, then you explain it back.
+- **Change and predict:** change the type hint of `name` from `str` to `int`.
+  Predict what the MCP Inspector will show for the input, then check.
 
 **Build** (one tool at a time, test cases FIRST in TEST_CASES.md)
 1. A shared path safety check (test cases PS-01 to PS-09). Every file tool uses it.
@@ -126,7 +140,7 @@ All servers use stdio only. Never open a network port.
 - What problem does MCP solve? What did people do before it?
 - stdio vs HTTP transport: when would you use each?
 - How did you stop `move_file` from touching files outside the sandbox?
-- Show one tool description and explain why you wrote it that way.
+- Show one tool description and explain why it is written that way.
 
 ---
 
@@ -141,11 +155,13 @@ All servers use stdio only. Never open a network port.
 - Property-based testing with Hypothesis: the computer invents many inputs for you
 - Linting (ruff) and type checking (pyright or mypy)
 
-**Practice**
-- Write 5 pytest tests for a simple function, including edge cases.
-- Use `tmp_path` to create fake files in a temporary folder.
-- Use `parametrize` to run one test with 6 different inputs.
-- Write one Hypothesis test: for any input string, a function never crashes.
+**Practice** (Claude builds, you study)
+- Claude writes 5 pytest tests for a simple function, including edge cases.
+- Claude uses `tmp_path` to create fake files in a temporary folder.
+- Claude uses `parametrize` to run one test with 6 different inputs.
+- Claude writes one Hypothesis test: for any input string, a function never crashes.
+- **Change and predict:** change one expected number in a test so it is wrong.
+  Predict exactly what pytest will print before you run it.
 
 **Build**
 - Turn every manual test case for your tools into pytest tests.
@@ -174,8 +190,10 @@ All servers use stdio only. Never open a network port.
 - Read: Anthropic's article "Building effective agents"
   (workflows vs agents, and why simple is often better)
 
-**Practice**
-- Extend your Module 2 mini agent: add a step limit and a log of every step.
+**Practice** (Claude builds, you study)
+- Claude extends the Module 2 mini agent: a step limit and a log of every step.
+- **Change and predict:** set the step limit to 1 and ask a question that needs
+  two tools. Predict where it stops and what message it prints.
 
 **Build**
 - `agent/loop.py`: connects to your MCP servers as a client, runs the loop.
@@ -236,8 +254,11 @@ All servers use stdio only. Never open a network port.
 - Embeddings: turning text into numbers so you can search by meaning
 - RAG: retrieve relevant info, then give it to the model
 
-**Practice**
-- Embed 20 sentences. Search "something about money" and see which ones come back.
+**Practice** (Claude builds, you study)
+- Claude embeds 20 sentences, then searches "something about money".
+  You study which ones come back and why.
+- **Change and predict:** change the search to "food". Predict the top 3
+  sentences before you run it.
 
 **Build**
 - `agent/memory.py`: SQLite store for facts and file summaries, with embedding search.
