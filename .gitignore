@@ -1,0 +1,20 @@
+# Secrets
+.env
+
+# Local folders tools and practice use
+sandbox/
+playground/
+
+# Python and tool caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+
+# Local data and logs
+*.db
+*.sqlite
+logs/

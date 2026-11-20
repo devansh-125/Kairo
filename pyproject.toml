@@ -1,0 +1,24 @@
+[project]
+name = "kairo"
+version = "0.1.0"
+description = "Kairo: a personal AI agent for my Windows laptop, built on MCP servers."
+readme = "README.md"
+authors = [
+    { name = "devansh-25", email = "cdevansh913@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp[cli]>=2.3.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.uv]
+package = false
