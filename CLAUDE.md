@@ -29,6 +29,7 @@ So: **teach me, do not just do it for me.**
 - Before I commit, I must be able to explain the file in my own words.
 - One file at a time. Never create many files at once.
 - Use simple, clear English.
+- Do not start subagents (KFC, Graphify, or others) unless I ask.
 
 ## Tech stack
 - Python 3.12, managed with `uv`
