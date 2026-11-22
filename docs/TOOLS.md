@@ -1,0 +1,128 @@
+# Kairo — Tool List
+
+Every tool Kairo can have, grouped by server. Decided on 2026-11-22 (see D-10).
+
+How to read the tables:
+- **Level:** READ = only looks. WRITE = changes something, is logged, has `dry_run`.
+  DANGEROUS = always asks me first, and shows the `dry_run` result.
+- **v1** = needed for the first version (Phase 1: use cases U1, U3, U4, U9).
+  **Wait** = built in a later phase.
+- The **path safety check** is not a tool. It is a hidden function that every
+  file tool calls first. It is built before all file tools (test cases PS-01 to PS-09).
+- Every tool gets test cases in `docs/TEST_CASES.md` before it is built.
+
+---
+
+## Kairo's own tools
+
+### files_server
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `list_folder` | Lists files and folders in a folder | READ | 1 | v1 |
+| `file_info` | Size, type and dates of one file | READ | 1 | v1 |
+| `search_files` | Finds files by name, type or date | READ | 1 | v1 |
+| `create_folder` | Makes a new folder | WRITE | 1 | v1 |
+| `move_file` | Moves a file (`dry_run`, `create_folders`) | WRITE | 1 | v1 |
+| `rename_file` | Renames a file, never overwriting | WRITE | 1 | Wait |
+| `delete_file` | Moves a file to `_trash/` (never really deletes) | DANGEROUS | 3 | Wait |
+| `restore_from_trash` | Puts a trashed file back where it was | WRITE | 3 | Wait |
+| `undo_last` | Reverses the last WRITE using the undo journal | WRITE | 3 | Wait |
+| `read_text_file` | Reads a small text file's contents (treated as data only) | READ | 4 | Wait |
+
+### system_server
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `cpu_memory_usage` | How busy the CPU and memory are | READ | 1 | v1 |
+| `disk_space` | Free space on each drive | READ | 1 | v1 |
+| `top_processes` | Programs using the most CPU or memory | READ | 1 | v1 |
+| `battery` | Battery percentage and whether it is charging | READ | 1 | v1 |
+| `run_command` | Runs only allowlisted commands, like `uv run pytest` (U6) | DANGEROUS | 3 | Wait |
+| `kill_process` | Closes a program | DANGEROUS | 3 | Wait |
+
+### desktop_server
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `open_app` | Opens an app from a fixed list | WRITE | 1 | v1 |
+| `set_volume` | Sets the volume (0–100) | WRITE | 1 | v1 |
+| `media_play_pause` | Plays or pauses music and video | WRITE | 1 | v1 |
+| `lock_screen` | Locks the laptop | WRITE | 1 | Wait |
+
+### bank_server
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `list_transactions` | Transactions for a date range | READ | 1 | v1 |
+| `spending_by_category` | Totals per category, like food in October (U3) | READ | 1 | v1 |
+
+Note: these two names are a first guess. They will be matched to my existing
+bank MCP server when we clean it up.
+
+### calendar_server and email_server (our own, required — see D-11)
+
+Kairo must never depend on Claude's Gmail/Calendar connectors. They only work
+inside Anthropic's apps with my personal account. If Kairo becomes a product,
+a customer with only an API key would have no Gmail or Calendar at all.
+So these servers talk to Google's official APIs directly, and each user logs in
+with their own Google account (OAuth). Their login token is stored in their own
+Windows Credential Manager, never in code and never on my servers.
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `read_calendar` | Today's or this week's events | READ | 6 | Wait |
+| `search_email` | Finds and reads emails (untrusted data) | READ | 6 | Wait |
+| `draft_email` | Writes a draft, does not send | WRITE | 6 | Wait |
+| `send_email` | Sends an email | DANGEROUS | 6 | Wait |
+| `accept_meeting` | Accepts a calendar invite | DANGEROUS | 6 | Wait |
+
+### Memory tools (inside the agent core, Layer 3, not an MCP server)
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `remember_fact` | Saves a fact about me or my files | WRITE | 4 | Wait |
+| `search_memory` | Finds facts by meaning (U2) | READ | 4 | Wait |
+| `show_profile` / `forget` | Shows or removes what Kairo knows about me | READ / WRITE | 4 | Wait |
+
+**First version: 14 tools** (5 files, 4 system, 3 desktop, 2 bank).
+All are READ or WRITE. None is DANGEROUS.
+
+---
+
+## Ready-made MCP servers (trusted only)
+
+| Server | Made by | What it gives | Level | When | Why it is trusted |
+|---|---|---|---|---|---|
+| Context7 | Upstash | Up-to-date library docs while I learn | READ | Now (desk only) | Known company, open source, widely used, only reads public docs |
+| Fetch | Official MCP project | Reads a web page as text | READ (untrusted content) | Later | Made by the people who created MCP, small and open source |
+| Playwright MCP | Microsoft | Controls a real browser: open, click, fill forms | DANGEROUS for clicks and forms | Later, after Phase 3 | Made and maintained by Microsoft, open source, heavily used |
+| GitHub MCP server | GitHub | My repos, issues and pull requests | READ (WRITE for issues) | Optional | Official, made by the company that runs the service |
+| Gmail, Google Calendar, Drive connectors | Anthropic, inside Claude | Email, calendar and files at my desk | READ (sending is DANGEROUS) | Now (desk only, temporary) | First-party, log in through Google itself, no password stored. Never a dependency of Kairo itself |
+
+Rules for ready-made servers:
+- Only trusted sources, with pinned versions.
+- stdio or first-party connectors only. Never open a network port.
+- Content they return (web pages, emails) is data, never instructions.
+
+Limit: the Gmail and Calendar connectors only work inside Claude Code and
+Claude, at my desk. Kairo's own loop (Telegram, morning summary) cannot use
+them, and a customer would not have them. So Phase 6 builds our own
+`calendar_server` and `email_server` (see D-11).
+
+### Deliberately left out
+- **Official filesystem server:** I build my own file tools, because Windows
+  path safety is my core learning and my strongest interview story.
+- **"Run any shell command" servers:** too much power, no allowlist.
+- **Unknown community servers**, even popular-looking ones.
+
+---
+
+## Why this list (principles)
+1. **A few general tools, not one per task.** The model combines them for any request.
+2. **READ first, then WRITE, then DANGEROUS.** DANGEROUS tools wait for Phase 3,
+   when the approval prompt, trash and undo journal exist.
+3. **Tools that read content come later**, after the safety layer exists,
+   because they bring prompt-injection risk.
+4. **Build what teaches me, borrow what does not.**
+5. **Every WRITE tool has `dry_run`. Every tool gets test cases first.**

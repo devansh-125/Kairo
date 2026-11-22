@@ -17,7 +17,9 @@ change its own safety rules.
 - **Daily use:** I should actually use it every day.
 
 ## 3. Non-goals (not now)
-- Not a product for other users (maybe later).
+- Not a product for other users yet. But no part of Kairo may depend on my
+  personal accounts or on Claude's built-in connectors, so it could become
+  a product later (see D-11).
 - No fine-tuning models.
 - No fancy UI. Terminal, Telegram, voice, a tray icon and notifications are enough.
 - No access to bank websites, passwords, or payments.
@@ -245,8 +247,12 @@ The weeks match LEARNING_PATH.md (see D-04).
 - Proactive alerts: low battery, disk almost full, a meeting soon, a big
   download finished. With quiet hours and a limit per hour, so it never spams me.
 - Windows pop-up notifications as a quiet way to tell me things.
-- `calendar_server` and `email_server`: reading is READ, drafting is WRITE,
-  sending or accepting a meeting is DANGEROUS. Email content is untrusted data.
+- Our own `calendar_server` and `email_server` (not Claude's connectors), using
+  Google's official APIs. Each user logs in with their own Google account
+  (OAuth), and the login token is stored in Windows Credential Manager.
+  Reading is READ, drafting is WRITE, sending or accepting a meeting is
+  DANGEROUS. Email content is untrusted data.
+- Ask Google only for the smallest permissions needed (read-only first).
 - Offline mode: if there is no internet, a local model still handles
   simple commands (battery, volume, open app).
 - **Done when:** U5, U8 and U10 work every day for one week.
@@ -289,15 +295,22 @@ Testing pyramid: many unit tests, fewer integration tests, some evals,
 few end-to-end tests.
 
 ## 10. Model and cost plan
-- Phase 1: Claude Code (Pro plan) is the brain. Free for me.
-- Phase 2+: a free-tier API or a local model (Ollama). Check current options
-  when I reach Phase 2.
-- Before choosing a model, test it on 10 real requests. Small local models
-  are often weak at tool calling.
+Two brains, chosen by how hard the task is (see D-09):
+
+| Task | Brain | Cost |
+|---|---|---|
+| Thinking, planning, hard multi-step work | Claude Code with my Pro plan, at my desk or started in the background | Free (Pro plan limits) |
+| Simple, fast, private tasks (battery, volume, open app, bank data) | Ollama on my laptop, `qwen3:8b` (5.2 GB, fits my 8 GB GPU) | Free |
+| Backup if both are unavailable | Gemini free tier (key in Credential Manager) | Free tier |
+
+- Phase 1: Claude Code (Pro plan) is the brain for my MCP tools.
+- Module 1–2 practice and Phase 2 onward: my own loop uses Ollama.
 - The model sits behind one small interface (`agent/model.py`), so switching
-  later is easy. The same interface gives me the offline local model.
-- Daily cost cap in `config.py`. Kairo stops and tells me when it is reached.
-- Later: route easy tasks to a cheap model, hard tasks to a strong one.
+  is one setting. Phase 5 evals compare the brains with real numbers.
+- A local model must run at 100% GPU (`ollama ps`), or it is too slow.
+- Check Anthropic's terms before heavy automated use of Claude Code
+  with my Pro plan.
+- Daily cost cap in `config.py` if I ever add a paid API.
 
 ## 11. Metrics I will track
 - Eval success rate (%)
@@ -320,6 +333,7 @@ few end-to-end tests.
 | My private data leaves my laptop | Cloud models see every tool result. Telegram sees every message. Write down what each part sends out. Prefer a local model for bank data |
 | I push secrets to GitHub | Secrets in Windows Credential Manager, git repo lives only in the kairo folder, check `git status` before every commit |
 | A third-party MCP server is unsafe | Only trusted sources, pinned versions, stdio only |
+| Selling Kairo needs Google's approval for Gmail access | Gmail permissions are "restricted": a public app must pass Google's verification and a security review. Personal use and a few test users need no review. Check Google's current rules before selling |
 | Alerts become annoying | Quiet hours, a limit per hour, track which alerts were useful |
 | Too much scope, I lose motivation | One phase at a time, small wins weekly |
 | API cost | Start with Claude Code, then free/local models, daily cost cap |
