@@ -168,7 +168,7 @@ def test_search_by_date(sandbox: Path) -> None:
 def test_search_nothing_found(sandbox: Path) -> None:
     """F-SR-05"""
     result = search_files(name_contains="zzz", allowed_roots=[sandbox])
-    assert result == {"results": [], "truncated": False, "stopped_early": False}
+    assert result == {"results": [], "total_found": 0, "truncated": False, "stopped_early": False}
 
 
 def test_search_in_one_subfolder(sandbox: Path) -> None:
@@ -196,6 +196,7 @@ def test_search_limit(sandbox: Path) -> None:
     result = search_files(extension="md", limit=50, allowed_roots=[sandbox])
     assert len(result["results"]) == 50
     assert result["truncated"] is True
+    assert result["total_found"] == 80  # the exact count, even beyond the limit
 
 
 @pytest.mark.parametrize(
