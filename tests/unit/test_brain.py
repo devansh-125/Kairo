@@ -1,0 +1,84 @@
+"""Unit tests for agent/brain.py. Cases B-01 to B-06 in docs/TEST_CASES.md.
+
+These never call the real Claude: they check the command and the reply parsing.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from agent import brain
+from agent.brain import BrainError, build_command, mcp_config, parse_reply
+from config import PROJECT_ROOT
+
+
+def value_after(command: list[str], flag: str) -> str:
+    """The value that follows a flag, like the "" after --tools."""
+    return command[command.index(flag) + 1]
+
+
+def test_no_built_in_tools() -> None:
+    """B-01: no Bash, Edit or Write, so Claude cannot skip check_path."""
+    assert value_after(build_command("hi"), "--tools") == ""
+
+
+def test_only_kairo_servers() -> None:
+    """B-02: only Kairo's MCP servers, never my Gmail, Drive or other connectors."""
+    command = build_command("hi")
+    assert "--strict-mcp-config" in command
+    servers = json.loads(value_after(command, "--mcp-config"))["mcpServers"]
+    assert set(servers) == {"kairo-files"}
+    assert value_after(command, "--allowedTools") == "mcp__kairo-files"
+
+
+def test_unknown_tools_are_denied_and_settings_ignored() -> None:
+    """B-03: anything not allowed is denied (never asked), and my Claude Code settings are ignored."""
+    command = build_command("hi")
+    assert value_after(command, "--permission-mode") == "dontAsk"
+    assert value_after(command, "--setting-sources") == ""
+    assert "bypassPermissions" not in command
+
+
+def test_brain_runs_outside_kairo() -> None:
+    """B-04: Claude Code starts outside the kairo folder, so it never reads kairo's code or CLAUDE.md."""
+    assert not brain.BRAIN_FOLDER.resolve().is_relative_to(PROJECT_ROOT)
+
+
+def test_server_paths_are_full_paths() -> None:
+    """The servers start correctly from any folder."""
+    for server in mcp_config()["mcpServers"].values():
+        assert Path(server["args"][0]).is_absolute()
+
+
+def test_resume_only_when_continuing() -> None:
+    """B-05: a new chat starts fresh; a follow-up question continues the same chat."""
+    assert "--resume" not in build_command("hi")
+    assert value_after(build_command("and the PDFs?", "abc-123"), "--resume") == "abc-123"
+
+
+def test_claude_missing_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(brain.shutil, "which", lambda name: None)
+    with pytest.raises(BrainError, match="not installed"):
+        build_command("hi")
+
+
+def test_parse_good_reply() -> None:
+    stdout = json.dumps({"result": "You have 3 items.", "session_id": "abc", "is_error": False})
+    reply = parse_reply(0, stdout, "")
+    assert reply.text == "You have 3 items."
+    assert reply.session_id == "abc"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stdout", "stderr", "reason"),
+    [
+        (1, "", "login expired", "login expired"),
+        (0, "not json", "", "not json"),
+        (0, json.dumps({"result": "usage limit reached", "is_error": True}), "", "usage limit reached"),
+    ],
+)
+def test_parse_errors_are_clear(exit_code: int, stdout: str, stderr: str, reason: str) -> None:
+    """B-06: a failure becomes a BrainError with the real reason, never a crash."""
+    with pytest.raises(BrainError, match=reason):
+        parse_reply(exit_code, stdout, stderr)

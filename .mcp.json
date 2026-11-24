@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "kairo-files": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "python", "servers/files_server.py"]
+    }
+  }
+}
