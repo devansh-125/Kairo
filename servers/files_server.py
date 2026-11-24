@@ -80,8 +80,10 @@ def search_files(
     modified_within_days: only files changed in the last N days. Empty means any date.
     folder: where to start, like "C:\\Users\\Acer\\Documents"; "." is the sandbox.
       Start from the most likely folder (Downloads, Documents, Desktop): a whole drive is slow.
-    limit: 1 to 200 results; "truncated" says if there were more.
-    A search stops after 20 seconds; "stopped_early" then says to search a smaller folder.
+    limit: 1 to 200 file details to return.
+    "total_found" is the EXACT number of ALL matching files, even beyond the limit,
+    so use it to answer "how many" questions. Never page through results to count.
+    A search stops after 20 seconds; then "stopped_early" is true and total_found is only a minimum.
     Blocked areas and program folders like node_modules are skipped.
     """
     return _safely(

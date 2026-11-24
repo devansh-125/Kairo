@@ -42,7 +42,7 @@ Rule: 1 happy case + many edge cases.
 | F-SR-04 | By date | `modified_within_days=7` | Only files changed in the last 7 days | | | |
 | F-SR-05 | Nothing found | `name_contains="zzz"` | Empty list, no error | | | |
 | F-SR-06 | Does not follow junctions | A junction inside the sandbox points outside | Files behind the junction are never listed | | | |
-| F-SR-07 | Limit | 80 matching files, `limit=50` | 50 results, `truncated=true` | | | |
+| F-SR-07 | Limit, exact count | 80 matching files, `limit=50` | 50 results, `truncated=true`, `total_found=80` | | | |
 | F-SR-08 | Bad limit or days | `limit=0`, `modified_within_days=-1` | Clear error | | | |
 | F-SR-09 | Skips blocked and program folders | Secrets and `node_modules` inside the folder | Never found | | | |
 | F-SR-10 | Time limit | Search a whole drive | Stops after 20 seconds, `stopped_early=true` with a note | | | |

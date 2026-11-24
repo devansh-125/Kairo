@@ -81,17 +81,20 @@ def search_files(
     if modified_within_days is not None:
         newer_than = datetime.now() - timedelta(days=modified_within_days)
 
+    # Count EVERY match, but only describe the first `limit` ones.
+    # So the model gets an exact total without thousands of names (see DEVLOG: screenshot count).
     results: list[dict[str, Any]] = []
+    total_found = 0
     deadline = time.monotonic() + MAX_SEARCH_SECONDS
     for file in _walk_files(start):
         if time.monotonic() > deadline:
-            return _search_result(results, truncated=False, stopped_early=True)
+            return _search_result(results, total_found, stopped_early=True)
         if not _matches(file, name_part, wanted_extension, newer_than):
             continue
-        if len(results) == limit:
-            return _search_result(results, truncated=True, stopped_early=False)
-        results.append(_describe(file, roots))
-    return _search_result(results, truncated=False, stopped_early=False)
+        total_found += 1
+        if len(results) < limit:
+            results.append(_describe(file, roots))
+    return _search_result(results, total_found, stopped_early=False)
 
 
 # ---------- Helpers ----------
@@ -199,11 +202,22 @@ def _walk_files(folder: Path) -> Iterator[Path]:
                 yield path
 
 
-def _search_result(results: list[dict[str, Any]], truncated: bool, stopped_early: bool) -> dict[str, Any]:
-    """The search answer. stopped_early means time ran out, so start from a smaller folder."""
-    answer: dict[str, Any] = {"results": _sorted(results), "truncated": truncated, "stopped_early": stopped_early}
+def _search_result(results: list[dict[str, Any]], total_found: int, stopped_early: bool) -> dict[str, Any]:
+    """The search answer: up to `limit` files, plus the exact count of ALL matches.
+
+    stopped_early means time ran out, so total_found is only a minimum.
+    """
+    answer: dict[str, Any] = {
+        "results": _sorted(results),
+        "total_found": total_found,
+        "truncated": total_found > len(results),
+        "stopped_early": stopped_early,
+    }
     if stopped_early:
-        answer["note"] = f"Stopped after {MAX_SEARCH_SECONDS} seconds. Search a smaller folder to find more."
+        answer["note"] = (
+            f"Stopped after {MAX_SEARCH_SECONDS} seconds, so total_found is only a minimum. "
+            "Search a smaller folder for an exact count."
+        )
     return answer
 
 
