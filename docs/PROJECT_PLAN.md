@@ -7,6 +7,8 @@ and it does real tasks on my computer: organizing files, finding documents,
 opening apps, tracking expenses, checking my calendar and email, checking
 system health, and sending me daily summaries. It also speaks up on its own
 when something needs my attention. It knows my habits, and I can approve actions by voice with my secret PIN.
+A small dashboard on my desktop shows, live, which folders Kairo can access
+and what it is doing right now.
 It is safe by design: it asks before risky actions, and it can never
 change its own safety rules.
 
@@ -38,10 +40,11 @@ change its own safety rules.
 | U9 | "Open VS Code and play my music" | desktop |
 | U10 | "What does my day look like?" | calendar, email, profile |
 | U11 | "Hey Kairo, delete old screenshots" → I approve with my voice | voice, files, safety |
+| U12 | (I glance at the dashboard) Which folders can Kairo touch, and what is it doing right now? | dashboard, activity log |
 
 ## 5. Architecture (5 layers)
 ```
-Layer 5  Interfaces      terminal, Telegram bot, voice, tray icon, notifications
+Layer 5  Interfaces      terminal, Telegram bot, voice, dashboard, tray icon, notifications
 Layer 4  Behaviour       (measured by evals)
 Layer 3  Agent core      loop, planner, memory, profile, alerts, safety, logs
 Layer 2  MCP servers     files, system, desktop, bank, calendar, email (later: browser)
@@ -59,7 +62,7 @@ Layer 1  Functions       small Python functions inside each tool
 6. The MCP server runs the tool and returns the result.
 7. The loop repeats until the task is done (max 10 steps, or until the
    token budget runs out). The kill switch can stop it at any moment.
-8. Every step is written to the log.
+8. Every step is written to the log, and the dashboard shows it live.
 
 ## 6. Folder structure
 ```
@@ -89,6 +92,7 @@ kairo/
 ├── interfaces/            # Layer 5 (from Phase 6)
 │   ├── telegram_bot.py
 │   ├── notifications.py   # Windows pop-up notifications
+│   ├── dashboard.py       # desktop window: allowed folders + live activity (from Phase 1)
 │   ├── tray.py            # tray icon, shows Kairo is running
 │   └── voice.py           # (Phase 7) wake word, speech, voice approval
 ├── evals/                 # Layer 4
@@ -99,6 +103,7 @@ kairo/
 │   ├── unit/
 │   └── integration/
 ├── sandbox/               # the ONLY folder tools may touch during dev
+├── logs/                  # activity log the dashboard reads (never committed)
 └── docs/
     ├── PROJECT_PLAN.md
     ├── LEARNING_PATH.md
@@ -146,6 +151,9 @@ kairo/
   Only I can, by editing the files myself.
 - **Kill switch:** a hotkey, the words "Kairo stop", or `/stop` on Telegram
   stops every running task at once.
+- **Dashboard is read-only:** it shows `ALLOWED_ROOTS` and live activity, but it
+  can never change them. Its only action button is the kill switch (Phase 3).
+  It never shows secrets, the PIN, or file contents.
 - **Bulk limit:** a task that would change more than 20 files needs my
   approval, with the full list, even if each change is only WRITE.
 - **Secrets** (API keys, Telegram token, Google login) live in Windows
@@ -199,12 +207,17 @@ The weeks match LEARNING_PATH.md (see D-04).
   media_play_pause, lock_screen.
 - `bank_server`: clean up my existing server, add tests.
 - All servers use stdio only.
+- Activity log: every tool call writes one line to `logs/activity.jsonl`
+  (time, tool, path, result). No secrets or file contents.
+- Dashboard v1 (`interfaces/dashboard.py`): a small desktop window that shows
+  the allowed folders and the last tool calls, refreshed every second.
 - Use Claude Code as the "brain" to call these tools (no API cost).
 - Save every real request I give Kairo in `evals/real_requests.md`.
   These become my eval tasks later.
 - **Done when:** each tool passes its manual test cases in the MCP Inspector
   and has automated tests. Tests run on GitHub Actions (Windows runner)
-  on every push. I have used the tools for real for one week.
+  on every push. The dashboard shows each tool call within 2 seconds.
+  I have used the tools for real for one week.
 
 ### Phase 2 — My own agent core (Weeks 6–7)
 - Write the agent loop in plain Python (no framework first).
@@ -221,6 +234,7 @@ The weeks match LEARNING_PATH.md (see D-04).
 - Permission levels, approval prompt (shows the dry_run result), audit log,
   `_trash/`, undo journal.
 - Kill switch (hotkey first; voice and Telegram come in later phases).
+  The dashboard gets a kill switch button and shows pending approvals.
 - Bulk limit, and the rule that Kairo can never change its own rules.
 - Secrets move to Windows Credential Manager (`keyring`).
 - Prompt-injection tests.
@@ -247,6 +261,8 @@ The weeks match LEARNING_PATH.md (see D-04).
 - Proactive alerts: low battery, disk almost full, a meeting soon, a big
   download finished. With quiet hours and a limit per hour, so it never spams me.
 - Windows pop-up notifications as a quiet way to tell me things.
+- Dashboard v2: also shows which brain is working (Claude Code / Ollama),
+  today's alerts, and today's cost. The tray icon opens it.
 - Our own `calendar_server` and `email_server` (not Claude's connectors), using
   Google's official APIs. Each user logs in with their own Google account
   (OAuth), and the login token is stored in Windows Credential Manager.

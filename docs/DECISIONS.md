@@ -122,3 +122,86 @@ One entry per important choice. These are interview answers.
 - **Trade-off:** More work in Phase 6 (OAuth login, token storage, Google API
   setup). A public product that reads Gmail must pass Google's verification
   and security review.
+
+### D-12: A live dashboard as a desktop window, fed by an activity log (2026-11-22)
+- **Decision:** Every tool call writes one line to `logs/activity.jsonl`.
+  A small desktop window (`interfaces/dashboard.py`, built with Python's
+  `tkinter`) reads that file every second and shows the allowed folders and
+  what Kairo is doing right now. It is read-only, except a kill switch button
+  in Phase 3. Version 1 comes in Phase 1, not Phase 6.
+- **Other options:** A web page on a local server (needs an open network port,
+  which my rules forbid); only the tray icon (too little information);
+  waiting until Phase 6.
+- **Why:** I want to see in real time which folders Kairo can touch and what it
+  is doing, from the very first tool. A log file is simple and decouples the
+  dashboard from the tools: tools only write, the dashboard only reads.
+  `tkinter` comes with Python, so no new package and no port.
+- **Trade-off:** `tkinter` looks plain. Checking the file every second is a
+  tiny delay, not true instant updates. Fine for a personal tool.
+
+### D-13: Relative paths start inside the first allowed folder (2026-11-22)
+- **Decision:** When a tool gets a path without a drive letter, like
+  `Downloads/notes.pdf`, `check_path` treats it as inside the first allowed
+  folder (the sandbox). Absolute paths are used as they are, then checked.
+- **Other options:** Treat it as relative to the folder Kairo was started from.
+- **Why:** The same request must always touch the same file, wherever Kairo is
+  started. The model also never needs to know my full folder path.
+- **Trade-off:** When I add a second allowed folder (like Downloads), the model
+  must use a full path to reach it.
+
+### D-14: Kairo's own folder is a protected zone that wins over ALLOWED_ROOTS (2026-11-23)
+- **Decision:** `check_path` always refuses any path inside the kairo folder
+  (code, `config.py`, logs, `.git`), except the `sandbox/` folder. This rule is
+  hard-coded in `servers/path_safety.py`, not in `config.py`.
+- **Other options:** Trust that I never put a big parent folder (like Desktop)
+  in `ALLOWED_ROOTS`; keep a list of protected files; refuse to start Kairo if
+  an allowed folder contains the kairo folder.
+- **Why:** Kairo lives on my Desktop. If I allowed the whole Desktop, the
+  allow-list alone would let Kairo edit its own rules. The config test only
+  catches that when I run pytest. Blocking the whole folder (not a file list)
+  also protects folders we add later, like `agent/`. Refusing to start would
+  stop me from allowing the Desktop at all, which I may want.
+- **Trade-off:** Kairo can never work on its own code, even when I want it to.
+  I do that myself with Claude Code.
+
+### D-15: Kairo has its own front door; Claude runs locked down in the background (2026-11-23)
+- **Decision:** I talk to Kairo through its own interface (`kairo` in the terminal,
+  later Telegram and voice), never through the Claude Code chat. Kairo's brain
+  (`agent/brain.py`) starts Claude Code in the background with `claude -p`, and
+  locks it down: no built-in tools (`--tools ""`), only Kairo's MCP servers
+  (`--strict-mcp-config`), everything else denied (`--permission-mode dontAsk`),
+  my Claude Code settings ignored, and started from a folder outside kairo.
+- **Other options:** Use the Claude Code chat as Kairo's interface; the Claude API
+  (needs a paid key); `--bare` mode (also needs a paid API key, not my Pro plan).
+- **Why:** Kairo should be its own assistant, not a chat window. With Claude Code's
+  own Edit, Write and Bash switched off, every file action must go through my
+  MCP tools and `check_path`. This closes the gap where Claude Code's own tools
+  skipped my safety gate. It uses my Pro plan, so it costs nothing extra.
+- **Trade-off:** Each question starts Claude Code, which takes a few seconds,
+  and it uses my Pro usage limits. If I sell Kairo, this part becomes the
+  Claude API, but the MCP servers stay the same.
+
+### D-16: Whole PC for READ, minus hard-coded blocked areas (2026-11-24)
+- **Decision:** READ tools may look anywhere on C:\ and D:\. Instead of a list of
+  allowed folders, `path_safety.py` has hard-coded blocked areas:
+  Kairo itself (D-14); secrets (`.ssh`, `.aws`, `.env`, `*.pem`, every hidden
+  `.` item at the top of my home folder, AppData except `AppData\Local\Temp`);
+  Windows system (`Windows`, `Program Files`, `ProgramData`, `$Recycle.Bin`,
+  `NTUSER.DAT`); and other users' folders. I can add my own private folders
+  to `EXTRA_BLOCKED` in config.py. WRITE tools stay limited to `WRITE_ROOTS`
+  (only the sandbox) until the undo journal and activity log exist.
+  This replaces the sandbox-only part of D-02 for READ.
+- **Other options:** Keep the allow-list (I must add each folder by hand);
+  only my user folder; whole PC with no blocked areas.
+- **Why:** An agent should find my files wherever they are, without me listing
+  folders first. A deny-list keeps the dangerous places out: secrets that could
+  leak once Telegram exists, Windows files that could break the laptop, and
+  Kairo's own rules. Blocked areas live in code, not config, so a config edit
+  can never unblock them. Lists and searches hide blocked items completely.
+  A list of secret names always misses some (my first version missed `.kaggle`,
+  `.codex` and `.gemini`), so every hidden item at the top of my home folder
+  is blocked as a rule.
+- **Trade-off:** More reach means more risk if a check has a bug, so the
+  path-safety tests matter even more. Searching a whole drive is slow, so a
+  search stops after 20 seconds and skips `node_modules`, `.git` and `.venv`.
+  Kairo cannot read tool settings in my home folder, even when I want it to.

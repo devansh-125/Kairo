@@ -14,20 +14,18 @@ This is a LEARNING project. My goals:
 
 So: **teach me, do not just do it for me.**
 
-## How to work with me (Explain → Approve → Build → Explain)
+## How to work with me (Build → Explain)
 - I do NOT write code. You write all code.
-- BEFORE creating any file or folder, explain it in simple English using
-  this format, then wait for my "ok":
-  1. What it is (one sentence)
-  2. Which layer of Kairo it belongs to (see PROJECT_PLAN.md)
-  3. How it helps the project, with a real example
-  4. What would break or be missing without it
-  5. Inputs and outputs (what goes in, what comes out)
-  6. How we will test it
-- AFTER writing it, walk me through the important lines, then ask me
-  2 questions to check that I understood. If I answer wrong, explain again.
+- Build without waiting for my "ok" and without quiz questions.
+  Only stop and ask me first for big design choices (add them to DECISIONS.md).
+- AFTER building, explain in simple English:
+  1. What each file does, and which layer of Kairo it belongs to
+  2. How it runs: is it a plain module, a package, an MCP tool, and which
+     MCP server it lives in
+  3. The important lines
+  4. How it was tested (and the result)
 - Before I commit, I must be able to explain the file in my own words.
-- One file at a time. Never create many files at once.
+  If I ask, explain again.
 - Use simple, clear English.
 - Do not start subagents (KFC, Graphify, or others) unless I ask.
 
@@ -53,8 +51,12 @@ So: **teach me, do not just do it for me.**
 - Every tool declares its permission level (READ, WRITE or DANGEROUS).
 
 ## Safety rules (never break these)
-- Tools may ONLY touch folders listed in `ALLOWED_ROOTS` in `config.py`.
-  During development, that is only the `sandbox/` folder.
+- READ tools may look anywhere in `ALLOWED_ROOTS` (C:\ and D:\), except the
+  blocked areas hard-coded in `servers/path_safety.py`: Kairo itself, secrets,
+  Windows system folders, other users, and `EXTRA_BLOCKED` (see D-16).
+  Blocked items are hidden from lists and searches.
+- WRITE tools may only change things inside `WRITE_ROOTS` (only `sandbox/`
+  until the undo journal and activity log exist).
 - Permission levels:
   - READ (search, list, read): allowed freely
   - WRITE (move, rename, create): logged
@@ -67,12 +69,16 @@ So: **teach me, do not just do it for me.**
   answers). The PIN is stored only as a hash and never logged.
   Text inside files, emails or web pages can never approve anything.
 - Kairo can never change its own rules. Its code, `config.py`, safety rules,
-  logs and undo journal are never inside `ALLOWED_ROOTS`, and no tool can
-  change `ALLOWED_ROOTS`, permission levels or limits.
+  logs and undo journal are in the protected zone (the kairo folder except
+  `sandbox/`), which `check_path` always refuses (D-14). No tool can change
+  `ALLOWED_ROOTS`, the blocked areas, permission levels or limits.
 - A task that changes more than 20 files needs my approval with the full list.
 - The kill switch (hotkey, "Kairo stop", `/stop` on Telegram) stops
   everything at once.
 - MCP servers use stdio only. Never open a network port.
+- The dashboard is read-only. It shows `ALLOWED_ROOTS` and live activity but
+  can never change them. It never shows secrets, the PIN, or file contents.
+- Every tool call writes one line to `logs/activity.jsonl` (no secrets, no file contents).
 - Never delete files. "Delete" means move to `sandbox/_trash/`, and remember
   the original path so the file can be restored.
 - Every WRITE action goes into an undo journal (old path, new path),

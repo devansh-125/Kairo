@@ -1,7 +1,8 @@
 """Kairo settings: which folders the tools are allowed to touch.
 
-Every file tool imports ALLOWED_ROOTS from here, so there is one single
-place to change. Kairo itself can never edit this file (see D-07).
+Every file tool imports its folders from here, so there is one single place to
+change. Kairo itself can never edit this file: the protected zone in
+servers/path_safety.py always refuses it (see D-07 and D-14).
 """
 
 from pathlib import Path
@@ -9,8 +10,18 @@ from pathlib import Path
 # The kairo folder: the folder this file lives in, as a full absolute path.
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 
-# The only folder tools may touch during development (see D-02).
+# Kairo's practice folder. Relative paths like "Downloads/a.pdf" start here (D-13).
 SANDBOX: Path = PROJECT_ROOT / "sandbox"
 
-# Every folder the tools are allowed to touch. Add a folder here only on purpose.
-ALLOWED_ROOTS: list[Path] = [SANDBOX]
+# READ tools may look anywhere on these drives, except the blocked areas in
+# path_safety.py (Kairo itself, secrets, Windows system, other users). See D-16.
+# The sandbox comes first, so relative paths still mean the sandbox.
+ALLOWED_ROOTS: list[Path] = [SANDBOX, Path("C:/"), Path("D:/")]
+
+# WRITE tools (move, rename, create) may only change things here, until the
+# undo journal and activity log exist. Widen this on purpose, later (D-16).
+WRITE_ROOTS: list[Path] = [SANDBOX]
+
+# My own private folders that Kairo must never touch, on top of the built-in blocked areas.
+# Example: Path(r"D:\Private")
+EXTRA_BLOCKED: list[Path] = []
