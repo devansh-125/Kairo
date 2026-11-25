@@ -4,6 +4,11 @@
       "type": "stdio",
       "command": "uv",
       "args": ["run", "python", "servers/files_server.py"]
+    },
+    "kairo-system": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "python", "servers/system_server.py"]
     }
   }
 }

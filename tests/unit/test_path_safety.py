@@ -205,6 +205,12 @@ def test_windows_system_is_refused(path: str) -> None:
         str(HOME / ".config" / "gh" / "hosts.yml"),
         str(HOME / ".bash_history"),
         str(HOME / ".some_new_tool" / "token.txt"),
+        # PS-19: added when read_file arrived, because now contents can be read, not only names
+        str(HOME / "Desktop" / "shop-app" / "secrets.toml"),
+        str(HOME / "Downloads" / "client_secret_1234.apps.googleusercontent.com.json"),
+        str(HOME / "Desktop" / "bot" / "token.json"),
+        str(HOME / "Documents" / "server.ppk"),
+        r"D:\android\release.keystore",
     ],
 )
 def test_secrets_are_refused(path: str) -> None:

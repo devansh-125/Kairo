@@ -1,0 +1,370 @@
+"""Smoke tests: build the real desktop app windows (hidden) with a FAKE brain, and check what they show.
+
+Cases D-05, C-01 to C-04 and A-01 to A-03 in TEST_CASES.md. No real Claude is ever called.
+"""
+
+import json
+import queue
+import time
+import tkinter as tk
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from agent.brain import BrainError, Reply
+from interfaces.chat_view import ChatView, plain_text
+from interfaces.dashboard import COLORS
+from interfaces.desktop_app import KairoApp
+
+
+@pytest.fixture(scope="module")
+def tk_engine() -> Iterator[tk.Tk]:
+    """Start Tk ONCE for all tests in this file. Starting it reads ~30 Tcl files from disk;
+    doing that for every test sometimes failed when antivirus was scanning one of them (see DEVLOG)."""
+    engine = tk.Tk()
+    engine.withdraw()
+    yield engine
+    engine.destroy()
+
+
+@pytest.fixture
+def root(tk_engine: tk.Tk) -> Iterator[tk.Toplevel]:
+    """A fresh, hidden window for each test."""
+    window = tk.Toplevel(tk_engine)
+    window.withdraw()
+    yield window
+    window.destroy()
+
+
+def wait_until(root: tk.Misc, condition, seconds: float = 3.0) -> None:
+    """Let the window run (like mainloop) until the condition is true."""
+    end = time.monotonic() + seconds
+    while not condition() and time.monotonic() < end:
+        root.update()
+        time.sleep(0.02)
+    assert condition(), "timed out waiting for the window"
+
+
+def transcript(chat: ChatView) -> str:
+    return chat.transcript.get("1.0", "end")
+
+
+# ---------- Chat ----------
+
+
+def test_chat_shows_question_and_answer_and_keeps_the_conversation(root: tk.Toplevel) -> None:
+    """C-01 and C-02: the answer appears, and the follow-up continues the same conversation."""
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_brain(question: str, session_id: str | None) -> Reply:
+        calls.append((question, session_id))
+        return Reply(f"**Answer** to {question}", "session-1")
+
+    chat = ChatView(root, fake_brain)
+    chat._clear_placeholder()
+    chat.entry.insert(0, "find my resume")  # typed, then Send
+    chat.send()
+    assert chat.busy is True
+    assert "Kairo  " in transcript(chat)  # the thinking dots are shown
+    wait_until(root, lambda: not chat.busy)
+    assert "find my resume" in transcript(chat)
+    assert "Answer to find my resume" in transcript(chat)  # markdown ** removed
+    assert not chat.transcript.tag_ranges("thinking")  # the dots are gone
+    assert chat.entry.get() == ""  # the box was cleared
+
+    chat.submit("how big is it?")
+    wait_until(root, lambda: not chat.busy)
+    assert calls == [("find my resume", None), ("how big is it?", "session-1")]
+
+
+def test_chat_shows_errors_and_keeps_working(root: tk.Toplevel) -> None:
+    """C-03: a brain failure becomes a message, and the chat can be used again."""
+    def broken_brain(question: str, session_id: str | None) -> Reply:
+        raise BrainError("usage limit reached")
+
+    chat = ChatView(root, broken_brain)
+    chat.submit("hi")
+    wait_until(root, lambda: not chat.busy)
+    assert "usage limit reached" in transcript(chat)
+    assert str(chat.send_button.cget("state")) == "normal"
+
+
+def test_new_chat_forgets_the_conversation(root: tk.Toplevel) -> None:
+    """C-04"""
+    chat = ChatView(root, lambda question, session_id: Reply("ok", "session-1"))
+    chat.submit("hi")
+    wait_until(root, lambda: not chat.busy)
+    chat.new_chat()
+    assert chat.session_id is None
+
+
+def test_empty_question_and_placeholder_are_not_sent(root: tk.Toplevel) -> None:
+    chat = ChatView(root, lambda question, session_id: pytest.fail("should not be called"))
+    chat.send()  # the box only holds the grey placeholder text
+    assert chat.submit("   ") is False
+    assert chat.busy is False
+
+
+def test_input_row_can_never_be_squeezed_away(root: tk.Toplevel) -> None:
+    """C-05: the bug from the screenshot. The input row and chips are packed at the bottom FIRST,
+    so the message area (which takes all free space) is packed last and cannot push them out."""
+    chat = ChatView(root, lambda question, session_id: Reply("ok", "s"))
+    packed = chat.pack_slaves()
+    assert packed.index(chat.input_row) < packed.index(chat.transcript)
+    assert packed.index(chat.chips) < packed.index(chat.transcript)
+    assert chat.input_row.pack_info()["side"] == "bottom"
+
+
+def test_suggestion_chip_asks_the_question(root: tk.Toplevel) -> None:
+    """C-06: clicking a suggestion sends it."""
+    asked: list[str] = []
+    chat = ChatView(root, lambda question, session_id: asked.append(question) or Reply("ok", "s"))
+    first_chip = chat.chips.winfo_children()[0]
+    first_chip.invoke()  # same as clicking it
+    wait_until(root, lambda: not chat.busy)
+    assert asked == [first_chip.cget("text")]
+
+
+def test_plain_text_removes_markdown() -> None:
+    assert plain_text("## Title\n**bold** and `code`") == "Title\nbold and code"
+
+
+# ---------- The whole app ----------
+
+
+def test_app_shows_live_events_and_button_turns_busy(root: tk.Toplevel, temporary_activity_log: Path) -> None:
+    """D-05 and A-01: activity rows (newest on top, refusals red), status, and the button ring."""
+    now = datetime.now().isoformat(timespec="seconds")
+    lines = [
+        {"time": now, "event": "question", "text": "find my resume"},
+        {"time": now, "event": "tool", "tool": "search_files", "status": "refused",
+         "args": {"folder": r"C:\Windows"}, "summary": "Refused: Windows system folder"},
+    ]
+    temporary_activity_log.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    table = app.activity.table
+    rows = [table.item(row) for row in table.get_children()]
+    assert rows[0]["values"][1] == "search_files" and rows[0]["tags"] == ["refused"]
+    assert rows[1]["values"][1] == "You asked"
+    assert 'Working on: "find my resume"' in app.status.cget("text")
+    assert "1 refused" in app.activity.counts.cget("text")
+    assert app.launcher.canvas.itemcget(app.launcher.ring, "outline") == COLORS["busy"]  # green = busy
+    assert app.badge.cget("text") == "●  Working"
+
+
+def test_button_opens_and_hides_the_panel(root: tk.Toplevel) -> None:
+    """A-02: the panel starts hidden; a click opens it; closing it only hides it."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    assert root.state() == "withdrawn"
+    app.toggle_panel()
+    assert root.state() == "normal"
+    app.toggle_panel()
+    assert root.state() == "withdrawn"
+
+
+class FakeVoice:
+    """A pretend microphone and speaker. `heard` is what the 'user' says, one item per listen.
+
+    When `heard` is used up, the 'user' stays quiet (listening never ends), like a real call.
+    """
+
+    def __init__(self, heard: list[str] | None = None, error: str = "") -> None:
+        self.events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.heard = list(heard or [])
+        self.error = error
+        self.spoken: list[str] = []   # answers spoken in a call
+        self.said: list[str] = []     # short things like "One moment."
+        self.listens = 0
+        self.stops = 0
+        self.interrupts = 0
+        self.mic_offs = 0
+        self.mic_kept_open: list[bool] = []  # for each listen: did the mic stay open afterwards?
+        self.level = 0.12
+
+    def prepare(self) -> None:
+        self.events.put(("status", "ready"))
+
+    def listen(self, keep_mic_open: bool = False) -> None:
+        self.listens += 1
+        self.mic_kept_open.append(keep_mic_open)
+        self.events.put(("status", "listening"))
+        if self.error:
+            self.events.put(("error", self.error))
+        elif self.heard:
+            self.events.put(("heard", self.heard.pop(0)))
+
+    def speak_then_listen(self, text: str) -> None:
+        self.spoken.append(text)
+        self.events.put(("status", "speaking"))
+        self.listen(keep_mic_open=True)
+
+    def say(self, text: str) -> None:
+        self.said.append(text)
+
+    def interrupt(self) -> None:
+        self.interrupts += 1
+
+    def stop_listening(self) -> None:
+        self.mic_offs += 1
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+def test_mode_switch_highlights_the_chosen_mode(root: tk.Toplevel) -> None:
+    """A-07: Chat starts active; choosing Voice highlights it and switches the chat to voice mode."""
+    fake = FakeVoice()
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"), voice_factory=lambda: fake)
+    app.launcher.window.withdraw()
+    assert app.mode_buttons["Chat"].cget("bg") == COLORS["accent"]
+    app.choose_mode("Voice")
+    assert app.mode_buttons["Voice"].cget("bg") == COLORS["accent"]
+    assert app.mode_buttons["Chat"].cget("bg") == COLORS["raised"]
+    assert app.chat.mode == "voice"
+
+
+def test_voice_mode_turns_speech_into_a_question(root: tk.Toplevel) -> None:
+    """V-15: click the mic, speak; the words are asked; the answer stays as text (not spoken)."""
+    asked: list[str] = []
+    fake = FakeVoice(heard=["find my resume"])
+    chat = ChatView(root, lambda question, session_id: asked.append(question) or Reply("It is in Downloads.", "s"),
+                    voice_factory=lambda: fake)
+    chat.set_mode("voice")
+    chat.mic_clicked()
+    wait_until(root, lambda: asked and not chat.busy)
+    assert asked == ["find my resume"]
+    assert "It is in Downloads." in transcript(chat)
+    assert fake.spoken == []
+    assert fake.mic_kept_open == [False]  # Voice mode: the mic goes off after the question
+
+
+def test_call_answers_out_loud_and_listens_again_until_bye(root: tk.Toplevel) -> None:
+    """V-16: listen → ask (spoken style) → speak while listening → 'bye' hangs up with a goodbye."""
+    asked: list[tuple[str, bool]] = []
+
+    def fake_brain(question: str, session_id: str | None, spoken: bool = False) -> Reply:
+        asked.append((question, spoken))
+        return Reply("You have about 4,100.", "s")
+
+    fake = FakeVoice(heard=["how many screenshots", "bye"])
+    events: list[tuple[str, str]] = []
+    chat = ChatView(root, fake_brain, voice_factory=lambda: fake)
+    chat.on_call_event = lambda kind, text: events.append((kind, text))
+    chat.set_mode("call")  # starts listening right away
+    wait_until(root, lambda: "Call ended" in transcript(chat))
+    assert asked == [("how many screenshots", True)]  # "bye" was never sent to the brain
+    assert fake.spoken == ["You have about 4,100."]
+    assert fake.said[-1] == "Okay, bye!"
+    assert chat.mode == "chat"
+    assert ("you", "how many screenshots") in events and ("kairo", "You have about 4,100.") in events
+    assert events[-1] == ("ended", "")
+    assert all(fake.mic_kept_open)  # a call keeps the mic on until hang-up (D-21)
+
+
+def test_call_keeps_listening_through_silence(root: tk.Toplevel) -> None:
+    """K-01: unlike Voice mode, a call does not stop when you are quiet."""
+    fake = FakeVoice()
+    fake.listen = lambda keep_mic_open=False: (setattr(fake, "listens", fake.listens + 1),
+                                               fake.events.put(("nothing", "")))
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("ok", "s"), voice_factory=lambda: fake)
+    chat.set_mode("call")
+    wait_until(root, lambda: fake.listens >= 3)
+    assert chat.mode == "call"
+
+
+def test_slow_answer_gets_a_filler(root: tk.Toplevel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """K-02: if the answer takes a while, Kairo says "One moment" like a person would."""
+    import interfaces.chat_view as chat_view_module
+
+    monkeypatch.setattr(chat_view_module, "FILLER_AFTER_MS", 50)
+
+    def slow_brain(question: str, session_id: str | None, spoken: bool = False) -> Reply:
+        time.sleep(0.5)
+        return Reply("Found it.", "s")
+
+    fake = FakeVoice(heard=["find my resume"])
+    chat = ChatView(root, slow_brain, voice_factory=lambda: fake)
+    chat.set_mode("call")
+    wait_until(root, lambda: fake.spoken == ["Found it."])
+    assert fake.said and fake.said[0] in chat_view_module.FILLERS
+
+
+def test_mute_and_interrupt(root: tk.Toplevel) -> None:
+    """K-03: Mute turns the mic off (Kairo can still talk); tapping the orb stops Kairo talking."""
+    fake = FakeVoice()
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("ok", "s"), voice_factory=lambda: fake)
+    chat.set_mode("call")
+    assert chat.toggle_mute() is True and fake.mic_offs == 1
+    chat.interrupt()
+    assert fake.interrupts == 1
+
+
+def test_voice_errors_are_shown_clearly(root: tk.Toplevel) -> None:
+    """V-17: e.g. no microphone or no model: a clear message, and typing still works."""
+    fake = FakeVoice(error="I could not use the microphone.")
+    chat = ChatView(root, lambda question, session_id: Reply("ok", "s"), voice_factory=lambda: fake)
+    chat.mic_clicked()
+    wait_until(root, lambda: "could not use the microphone" in transcript(chat))
+    assert chat.voice_busy is False
+    assert chat.submit("typed question") is True
+
+
+def test_clicking_the_mic_again_stops_listening(root: tk.Toplevel) -> None:
+    """V-18"""
+    fake = FakeVoice()
+    chat = ChatView(root, lambda question, session_id: Reply("ok", "s"), voice_factory=lambda: fake)
+    chat._ensure_voice()
+    chat.voice_busy = True  # as if it were listening right now
+    chat.mic_clicked()
+    assert fake.stops == 1 and chat.voice_busy is False
+
+
+def test_call_screen_opens_shows_captions_and_hangs_up(root: tk.Toplevel) -> None:
+    """K-04: Call swaps the chat for the orb screen; End brings the chat back and highlights Chat."""
+    fake = FakeVoice()
+    app = KairoApp(root, ask_function=lambda question, session_id, spoken=False: Reply("ok", "s"),
+                   voice_factory=lambda: fake)
+    app.launcher.window.withdraw()
+    app.choose_mode("Call")
+    assert app.call_view.winfo_manager() == "pack" and app.tabs.winfo_manager() == ""
+    assert app.mode_buttons["Call"].cget("bg") == COLORS["accent"]
+
+    app.call_view.handle("you", "how many screenshots")
+    app.call_view.handle("state", "speaking")
+    app.call_view.handle("kairo", "About 4,100.")
+    assert "how many screenshots" in app.call_view.you_caption.cget("text")
+    assert app.call_view.kairo_caption.cget("text") == "About 4,100."
+    assert app.call_view.state_label.cget("text") == "Speaking"
+
+    app.call_view.mute_clicked()
+    assert app.call_view.mute_button.caption.cget("text") == "Unmute"
+
+    app.call_view.end_clicked()
+    assert app.call_view.winfo_manager() == "" and app.tabs.winfo_manager() == "pack"
+    assert app.mode_buttons["Chat"].cget("bg") == COLORS["accent"]
+    assert app.chat.mode == "chat"
+
+
+def test_orb_draws_in_every_state(root: tk.Toplevel) -> None:
+    """K-05: every state draws without errors (listening grows with the mic level)."""
+    fake = FakeVoice()
+    app = KairoApp(root, ask_function=lambda question, session_id, spoken=False: Reply("ok", "s"),
+                   voice_factory=lambda: fake)
+    app.launcher.window.withdraw()
+    for state in ["connecting", "listening", "transcribing", "thinking", "speaking", "muted", "error"]:
+        app.call_view.state = state
+        app.call_view._draw(time.monotonic(), size=(400, 400))
+        assert app.call_view.orb.find_all(), state
+
+
+def test_button_sits_on_the_right_edge(root: tk.Toplevel) -> None:
+    """A-03: the button is always at the right edge of the screen."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.update()
+    assert app.launcher.x > root.winfo_screenwidth() // 2
+    app.launcher.window.withdraw()
