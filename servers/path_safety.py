@@ -28,10 +28,13 @@ HOME = Path.home()
 # Folders and files that hold keys, passwords and logins, wherever they are.
 SECRET_NAMES = {
     ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".claude", ".claude.json",
-    ".netrc", ".git-credentials", ".pypirc", ".npmrc", ".git-old-backup",
-    "id_rsa", "id_ed25519", "credentials",
+    ".netrc", ".git-credentials", ".pypirc", ".npmrc", ".git-old-backup", ".htpasswd",
+    "id_rsa", "id_ed25519", "credentials", "credentials.json", "token.json",
+    "secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml",
 }
-SECRET_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx"}
+# Name starts: ".env", ".env.local"... and Google's "client_secret_1234.json" login files.
+SECRET_PREFIXES = (".env", "client_secret")
+SECRET_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"}
 
 # Windows itself. Changing these can break the laptop.
 SYSTEM_FOLDERS = [
@@ -84,16 +87,21 @@ def check_path(path: str, allowed_roots: list[Path] | None = None) -> Path:
 
 
 def blocked_reason(full_path: Path) -> str | None:
-    """Why this real path is blocked, or None if it is not. Also used to hide items in lists and searches."""
-    if full_path.is_relative_to(PROJECT_ROOT) and not full_path.is_relative_to(SANDBOX):
+    """Why this real path is blocked, or None if it is not. Also used to hide items in lists and searches.
+
+    Works on lowercase text, not Path objects: search calls this for every file
+    (50,000+ in my Downloads), and text checks are about 50 times faster.
+    """
+    key = _key(full_path)
+    if _inside(key, KAIRO_KEY) and not _inside(key, SANDBOX_KEY):
         return "is part of Kairo itself"  # D-14: Kairo can never change its own rules
-    if _is_secret(full_path):
+    if _is_secret(key):
         return "may hold secrets (keys, passwords or logins)"
-    if _is_system(full_path):
+    if _is_system(key):
         return "is a Windows system folder"
-    if _is_other_user(full_path):
+    if _is_other_user(key):
         return "belongs to another user on this PC"
-    if any(full_path.is_relative_to(folder) for folder in EXTRA_BLOCKED):
+    if any(_inside(key, _key(folder)) for folder in EXTRA_BLOCKED):
         return "is blocked in config.py"
     return None
 
@@ -135,45 +143,62 @@ def _to_full_path(text: str, roots: list[Path]) -> Path:
     return path.resolve()  # removes ".." and follows junctions/shortcuts to where they really point
 
 
-# ---------- Blocked areas (checked on the real path) ----------
+# ---------- Blocked areas (checked on the real path, as lowercase text) ----------
 
 
-def _home_top_name(full_path: Path) -> str:
+def _key(path: Path) -> str:
+    """A path as lowercase text with backslashes and no slash at the end, like 'c:\\users\\acer'."""
+    return os.path.normcase(str(path)).rstrip("\\")
+
+
+def _inside(key: str, folder_key: str) -> bool:
+    """True if `key` is the folder itself or anything under it. 'c:\\users\\acer2' is NOT inside 'c:\\users\\acer'."""
+    return key == folder_key or key.startswith(folder_key + "\\")
+
+
+HOME_KEY = _key(HOME)
+KAIRO_KEY = _key(PROJECT_ROOT)
+SANDBOX_KEY = _key(SANDBOX)
+APP_DATA_KEY = _key(HOME / "AppData")
+TEMP_KEY = _key(HOME / "AppData" / "Local" / "Temp")
+USERS_KEY = _key(HOME.parent)
+PUBLIC_KEY = _key(HOME.parent / "Public")
+SYSTEM_KEYS = [_key(folder) for folder in SYSTEM_FOLDERS]
+
+
+def _home_top_name(key: str) -> str:
     """The first folder or file name under my home folder ("" if not inside it)."""
-    if full_path == HOME or not full_path.is_relative_to(HOME):
+    if not key.startswith(HOME_KEY + "\\"):
         return ""
-    return full_path.relative_to(HOME).parts[0].lower()
+    return key[len(HOME_KEY) + 1:].split("\\", 1)[0]
 
 
-def _is_secret(full_path: Path) -> bool:
+def _is_secret(key: str) -> bool:
     """Secret names anywhere; every hidden '.' item at the top of my home folder (tool logins,
     tokens, command history); and AppData (browser logins, saved passwords), except AppData\\Local\\Temp."""
-    for part in full_path.parts:
-        name = part.lower()
-        if name in SECRET_NAMES or name.startswith(".env"):
+    for name in key.split("\\"):
+        if name in SECRET_NAMES or name.startswith(SECRET_PREFIXES):
             return True
-    if full_path.suffix.lower() in SECRET_SUFFIXES:
+    if os.path.splitext(key)[1] in SECRET_SUFFIXES:
         return True
-    if _home_top_name(full_path).startswith("."):
+    if _home_top_name(key).startswith("."):
         return True
-    app_data = HOME / "AppData"
-    return full_path.is_relative_to(app_data) and not full_path.is_relative_to(app_data / "Local" / "Temp")
+    return _inside(key, APP_DATA_KEY) and not _inside(key, TEMP_KEY)
 
 
-def _is_system(full_path: Path) -> bool:
+def _is_system(key: str) -> bool:
     """Windows, Program Files, ProgramData, hidden system items at the top of a drive,
     and my registry files (NTUSER.DAT...) in my home folder."""
-    if any(full_path.is_relative_to(folder) for folder in SYSTEM_FOLDERS):
+    if any(_inside(key, folder) for folder in SYSTEM_KEYS):
         return True
-    if _home_top_name(full_path).startswith("ntuser"):
+    if _home_top_name(key).startswith("ntuser"):
         return True
-    parts = full_path.parts
-    return len(parts) >= 2 and parts[1].lower() in DRIVE_SYSTEM_NAMES
+    parts = key.split("\\")
+    return len(parts) >= 2 and parts[1] in DRIVE_SYSTEM_NAMES
 
 
-def _is_other_user(full_path: Path) -> bool:
+def _is_other_user(key: str) -> bool:
     """Inside C:\\Users, only my own folder and Public are allowed."""
-    users = HOME.parent
-    if not full_path.is_relative_to(users) or full_path == users:
+    if not key.startswith(USERS_KEY + "\\"):
         return False
-    return not (full_path.is_relative_to(HOME) or full_path.is_relative_to(users / "Public"))
+    return not (_inside(key, HOME_KEY) or _inside(key, PUBLIC_KEY))

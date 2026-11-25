@@ -28,8 +28,8 @@ def test_only_kairo_servers() -> None:
     command = build_command("hi")
     assert "--strict-mcp-config" in command
     servers = json.loads(value_after(command, "--mcp-config"))["mcpServers"]
-    assert set(servers) == {"kairo-files"}
-    assert value_after(command, "--allowedTools") == "mcp__kairo-files"
+    assert set(servers) == {"kairo-files", "kairo-system"}
+    assert value_after(command, "--allowedTools") == "mcp__kairo-files,mcp__kairo-system"
 
 
 def test_unknown_tools_are_denied_and_settings_ignored() -> None:
@@ -57,10 +57,40 @@ def test_resume_only_when_continuing() -> None:
     assert value_after(build_command("and the PDFs?", "abc-123"), "--resume") == "abc-123"
 
 
+def test_calls_ask_for_short_spoken_answers() -> None:
+    """B-08: in a voice call, the brain is told to answer like a person talking; typed chat is not."""
+    assert "--append-system-prompt" not in build_command("hi")
+    spoken = build_command("hi", spoken=True)
+    assert "live voice call" in value_after(spoken, "--append-system-prompt")
+    assert value_after(spoken, "--tools") == ""  # every lock is still on in a call
+
+
 def test_claude_missing_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(brain.shutil, "which", lambda name: None)
     with pytest.raises(BrainError, match="not installed"):
         build_command("hi")
+
+
+def test_ask_logs_question_and_answer(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
+    """L-07: the dashboard sees the question and that it was answered, but never the answer text."""
+    monkeypatch.setattr(brain, "_run_claude",
+                        lambda question, session_id, spoken=False: brain.Reply("secret answer", "s1"))
+    brain.ask("find my resume")
+    question, answer = [json.loads(line) for line in temporary_activity_log.read_text().splitlines()]
+    assert question["event"] == "question" and question["text"] == "find my resume"
+    assert answer["event"] == "answer" and answer["status"] == "ok"
+    assert "secret answer" not in temporary_activity_log.read_text()
+
+
+def test_ask_logs_failures(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
+    def fail(question: str, session_id: str | None, spoken: bool = False) -> brain.Reply:
+        raise BrainError("usage limit reached")
+
+    monkeypatch.setattr(brain, "_run_claude", fail)
+    with pytest.raises(BrainError):
+        brain.ask("hi")
+    answer = json.loads(temporary_activity_log.read_text().splitlines()[-1])
+    assert answer["status"] == "error" and "usage limit" in answer["reason"]
 
 
 def test_parse_good_reply() -> None:

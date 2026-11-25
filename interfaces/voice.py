@@ -1,0 +1,711 @@
+"""Kairo's ears and mouth: record from the microphone, turn speech into text, and speak answers.
+
+Layer 5 (interface). Everything stays on this laptop:
+- Ears: the default Windows microphone, recorded at 16 kHz in 0.1 s pieces. In a call
+  the mic stays open until Mute or End (D-21). Audio stays in memory, never saved.
+- Speech to text: OpenAI's Whisper model ("small.en"), running locally with
+  faster-whisper. GPU if it works, otherwise CPU. Downloaded once (see D-18).
+- Mouth: Windows' built-in voice turns the answer into sound inside a PowerShell
+  process (the text goes in through stdin, never the command line). Python plays
+  the sound itself, so Kairo knows exactly how loud it is talking at every moment.
+- Calls (D-19, D-21): while Kairo speaks, the mic hears Kairo too (its "echo").
+  The recorder compares the mic with what Kairo is playing: echo is ignored and
+  never sent to Whisper; if you talk clearly over it, Kairo stops ("barge-in").
+Download the model once:  uv run python -m interfaces.voice --download
+Test the microphone:      uv run python -m interfaces.voice --test
+Tests: V-07 to V-14 and V-19 to V-30 in TEST_CASES.md.
+"""
+
+import contextlib
+import io
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import wave
+from collections import deque
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import numpy as np
+
+from agent.activity_log import log_event
+
+SAMPLE_RATE = 16_000            # Whisper wants 16,000 samples per second
+CHUNK_SECONDS = 0.1             # the mic is read in pieces of 0.1 s
+CHUNK_SAMPLES = int(SAMPLE_RATE * CHUNK_SECONDS)
+CALIBRATION_CHUNKS = 3          # the first 0.3 s measures the room's background noise
+NOISE_FACTOR = 3.0              # speech must be 3 times louder than the background
+MIN_THRESHOLD = 0.01            # ...and never quieter than this
+SPEECH_WINDOW_CHUNKS = 5        # speech = at least 3 loud pieces among the last 5 (0.5 s),
+SPEECH_LOUD_CHUNKS = 3          # so tiny gaps between syllables do not reset it, but a click never counts
+END_SILENCE_SECONDS = 1.2       # stop after 1.2 s of quiet once you have spoken
+NO_SPEECH_TIMEOUT_SECONDS = 8   # give up if you say nothing for 8 s
+MAX_RECORD_SECONDS = 30
+MIC_SILENT_SECONDS = 3          # no sound at all from the mic for this long = it stopped working
+
+# Barge-in (D-21). Echo = how much of Kairo's own voice the mic hears. Near 0 with earbuds,
+# much more with laptop speakers. While Kairo talks, you count as talking only when you are
+# louder than BOTH 2x the normal speech bar AND 3x the echo expected right now.
+BARGE_IN_FACTOR = 2.0
+ECHO_MARGIN = 3.0
+ECHO_WINDOW_SECONDS = 0.6       # echo arrives late (Bluetooth adds ~0.2-0.3 s), so look back this far
+ECHO_TAIL_SECONDS = 0.5         # after Kairo stops, its last words may still be on their way to the mic
+START_ECHO_RATIO = 0.25         # before anything is measured, assume a strong echo (careful start)
+ECHO_SAMPLES = 50               # learn the echo from the last 5 s of Kairo talking
+MIN_ECHO_SAMPLES = 8
+MIN_REFERENCE = 0.02            # only learn while Kairo is really making sound
+PRE_ROLL_CHUNKS = 5             # when you interrupt, keep the 0.5 s before, so your first word is not cut
+ECHO_WORDS_SHARED = 0.6         # a transcript sharing 60% of its word pairs with Kairo's answer is echo
+QUEUE_CHUNKS = 20               # the open mic keeps at most 2 s waiting; older pieces are dropped
+
+MODEL_NAME = "small.en"
+# Words Kairo hears often. Telling Whisper about them makes it spell them right.
+VOCABULARY_HINT = "Kairo, Downloads, Documents, Desktop, OneDrive, screenshots, PDF, resume, folder, file."
+MAX_SPOKEN_CHARACTERS = 600
+
+# Kairo's voice. The first one installed is used. Indian English: "Microsoft Heera" or "Microsoft Ravi".
+PREFERRED_VOICES = ["Microsoft Zira Desktop", "Microsoft Zira", "Microsoft Heera"]
+SPEAKING_RATE = 1  # -10 (slow) to 10 (fast)
+
+STOP_PHRASES = {"stop", "stop talking", "stop listening", "bye", "goodbye", "bye kairo", "bye bye", "exit",
+                "hang up", "end call", "that's all", "thats all", "thank you bye", "thanks bye", "never mind"}
+# What Whisper sometimes "hears" in near-silence. Never send these as questions.
+# ("bye" is NOT here: it is a real stop phrase. See DEVLOG.)
+HALLUCINATIONS = {"you", "thank you", "thanks for watching", ""}
+
+NO_CONSOLE_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+MODEL_MISSING = (
+    "The speech model is not downloaded yet. On a network where huggingface.co works, run: "
+    "uv run python -m interfaces.voice --download"
+)
+
+
+def speak_script() -> str:
+    """PowerShell that reads text from stdin and writes it as WAV sound to stdout, in the first
+    installed preferred voice. Only fixed values from this file go into the script.
+    """
+    names = ", ".join(f"'{name}'" for name in PREFERRED_VOICES)
+    return (
+        "[Console]::InputEncoding = [Text.Encoding]::UTF8; "
+        "Add-Type -AssemblyName System.Speech; "
+        "$voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$installed = $voice.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }; "
+        f"foreach ($name in @({names})) {{ if ($installed -contains $name) {{ $voice.SelectVoice($name); break }} }}; "
+        f"$voice.Rate = {SPEAKING_RATE}; "
+        "$sound = New-Object System.IO.MemoryStream; "
+        "$voice.SetOutputToWaveStream($sound); "
+        "$voice.Speak([Console]::In.ReadToEnd()); "
+        "$bytes = $sound.ToArray(); "
+        "$out = [Console]::OpenStandardOutput(); $out.Write($bytes, 0, $bytes.Length); $out.Flush()"
+    )
+
+
+class VoiceError(RuntimeError):
+    """A voice problem with a clear message: no microphone, no model, ..."""
+
+
+# ---------- Plain functions (tested without a mic or a model) ----------
+
+
+def rms(chunk: np.ndarray) -> float:
+    """How loud a piece of audio is (root mean square). Silence is close to 0."""
+    return float(np.sqrt(np.mean(np.square(chunk)))) if len(chunk) else 0.0
+
+
+def loudness_per_chunk(audio: np.ndarray, rate: int) -> list[float]:
+    """How loud each 0.1 s of a sound is. Used as the 'reference' for Kairo's echo."""
+    size = max(1, int(rate * CHUNK_SECONDS))
+    return [rms(audio[start:start + size]) for start in range(0, len(audio), size)]
+
+
+def read_wav(data: bytes) -> tuple[np.ndarray, int]:
+    """WAV bytes (16-bit) to numbers between -1 and 1 (mono), and the sample rate."""
+    with wave.open(io.BytesIO(data)) as file:
+        rate, channels, width = file.getframerate(), file.getnchannels(), file.getsampwidth()
+        frames = file.readframes(file.getnframes())
+    if width != 2:
+        raise VoiceError("Windows' voice gave an unexpected sound format.")
+    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768
+    return audio.reshape(-1, channels).mean(axis=1), rate
+
+
+def _chunks(seconds: float) -> int:
+    """How many 0.1 s chunks make this many seconds (8 s -> 80)."""
+    return round(seconds / CHUNK_SECONDS)
+
+
+class SpeechDetector:
+    """Decides, piece by piece, if you are still talking. Fed one loudness value per 0.1 s.
+
+    States: "waiting" (no speech yet), "speaking", "done" (you spoke, then went quiet),
+    "nothing" (you never spoke). `threshold` may change while it runs (higher while Kairo speaks).
+    """
+
+    def __init__(self, threshold: float) -> None:
+        self.threshold = threshold
+        self.heard_speech = False
+        # Counted in whole chunks, not seconds: adding 0.1 eighty times gives 7.9999999,
+        # not 8.0, so a time limit in seconds might never be reached (see DEVLOG).
+        self.chunks = 0
+        self.recent: deque[bool] = deque(maxlen=SPEECH_WINDOW_CHUNKS)  # loud or not, for the last 0.5 s
+        self.silent_chunks = 0
+
+    def feed(self, level: float) -> str:
+        self.chunks += 1
+        loud = level >= self.threshold
+        self.recent.append(loud)
+        if loud:
+            self.silent_chunks = 0
+            if sum(self.recent) >= SPEECH_LOUD_CHUNKS:
+                self.heard_speech = True
+        else:
+            self.silent_chunks += 1
+        if self.heard_speech and self.silent_chunks >= _chunks(END_SILENCE_SECONDS):
+            return "done"
+        if self.chunks >= _chunks(MAX_RECORD_SECONDS):
+            return "done" if self.heard_speech else "nothing"
+        if not self.heard_speech and self.chunks >= _chunks(NO_SPEECH_TIMEOUT_SECONDS):
+            return "nothing"
+        return "speaking" if self.heard_speech else "waiting"
+
+
+def clean_transcript(text: str) -> str:
+    """Tidy Whisper's text. Returns "" for the phantom words Whisper invents in silence."""
+    text = " ".join(text.split())
+    if _normalize(text) in HALLUCINATIONS:
+        return ""
+    return text
+
+
+def is_stop_phrase(text: str) -> bool:
+    """True for "stop", "bye", "that's all", ... which end Talk mode."""
+    return _normalize(text) in STOP_PHRASES
+
+
+def is_echo(heard: str, kairo_said: str) -> bool:
+    """True if what the mic heard is mostly Kairo's own words (its voice leaked into the mic).
+
+    Compares word PAIRS, not single words: a question shares words with an answer
+    ("folders", "downloads"), but rarely whole phrases. Short replies ("yes", "go on") never count.
+    """
+    heard_pairs = _word_pairs(heard)
+    if len(heard_pairs) < 3:
+        return False
+    said_pairs = set(_word_pairs(kairo_said))
+    shared = sum(pair in said_pairs for pair in heard_pairs)
+    return shared / len(heard_pairs) >= ECHO_WORDS_SHARED
+
+
+def speakable(text: str) -> str:
+    """Make an answer sound natural: no list dashes, paths read as words, long answers shortened."""
+    text = re.sub(r"^\s*[-*•]\s*", "", text, flags=re.MULTILINE)
+    text = text.replace("~\\", "your home folder, ").replace("\\", " ")
+    text = " ".join(text.split())
+    if len(text) > MAX_SPOKEN_CHARACTERS:
+        cut = text[:MAX_SPOKEN_CHARACTERS].rsplit(". ", 1)[0]
+        text = cut.rstrip(".") + ". The rest is on your screen."
+    return text
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"[^a-z' ]", "", text.lower()).strip()
+
+
+def _word_pairs(text: str) -> list[tuple[str, str]]:
+    words = _normalize(text).split()
+    return list(zip(words, words[1:]))
+
+
+# ---------- Ears: the microphone ----------
+
+
+class Microphone:
+    """The default Windows microphone, kept open for a whole call (D-21).
+
+    Opening a Bluetooth headset's mic switches it into "call mode", which takes a moment
+    and can cut the sound. So a call opens the mic once and closes it on Mute or End.
+    The sound card pushes 0.1 s pieces into a small queue; old pieces are dropped, never saved.
+    """
+
+    def __init__(self) -> None:
+        self._stream: Any = None
+        self._pieces: queue.Queue[np.ndarray] = queue.Queue(maxsize=QUEUE_CHUNKS)
+        self._lock = threading.Lock()
+
+    @property
+    def is_open(self) -> bool:
+        return self._stream is not None
+
+    def chunks(self, stop_event: threading.Event) -> Iterator[np.ndarray]:
+        """0.1 s pieces of what you say from now on, until `stop_event` is set."""
+        with self._lock:  # never reopen a mic that Mute or End just closed
+            if stop_event.is_set():
+                return
+            self._open()
+        self._drop_waiting()  # sound from before (while Kairo was thinking) is old news
+        waited = 0.0
+        while not stop_event.is_set():
+            try:
+                yield self._pieces.get(timeout=0.2)
+                waited = 0.0
+            except queue.Empty:
+                waited += 0.2
+                if waited >= MIC_SILENT_SECONDS and self.is_open:
+                    raise VoiceError("The microphone stopped sending sound. Is it still connected?") from None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._stream is not None:
+                self._stream.close()
+                self._stream = None
+        self._drop_waiting()
+
+    def _open(self) -> None:
+        if self._stream is not None:
+            return
+        import sounddevice  # imported here, so tests and the terminal never need a sound card
+
+        try:
+            stream = sounddevice.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                                             blocksize=CHUNK_SAMPLES, callback=self._on_sound)
+            stream.start()
+        except (sounddevice.PortAudioError, OSError) as error:
+            raise VoiceError(f"I could not use the microphone. Is one connected and allowed? ({error})") from error
+        self._stream = stream
+
+    def _on_sound(self, data: np.ndarray, _frames: int, _time: Any, _status: Any) -> None:
+        """Runs in the sound card's own thread: only put the piece in the queue."""
+        piece = data[:, 0].copy()
+        try:
+            self._pieces.put_nowait(piece)
+        except queue.Full:  # nobody is reading (Kairo is thinking): drop the oldest piece
+            with contextlib.suppress(queue.Empty):
+                self._pieces.get_nowait()
+            with contextlib.suppress(queue.Full):
+                self._pieces.put_nowait(piece)
+
+    def _drop_waiting(self) -> None:
+        with contextlib.suppress(queue.Empty):
+            while True:
+                self._pieces.get_nowait()
+
+
+class Playback:
+    """What Kairo is saying out loud right now, as loudness per 0.1 s.
+
+    The recorder asks it two things: is Kairo's voice in the air (playing, or just stopped)?
+    And how loud was Kairo in the last 0.6 s (that is the echo the mic may hear now)?
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock  # tests pass a fake clock
+        self._lock = threading.Lock()
+        self._levels: list[float] = []
+        self._started: float | None = None
+        self._ended: float | None = None
+        self._turn = 0
+
+    def start(self, levels: list[float]) -> int:
+        """Kairo starts playing a sound. Returns a turn number for finish()."""
+        with self._lock:
+            self._turn += 1
+            self._levels, self._started, self._ended = levels, self.clock(), None
+            return self._turn
+
+    def finish(self, turn: int) -> None:
+        """The sound ended or was stopped. An old turn finishing never ends a newer one."""
+        with self._lock:
+            if turn == self._turn and self._ended is None:
+                self._ended = self.clock()
+
+    def active(self) -> bool:
+        with self._lock:
+            if self._started is None:
+                return False
+            return self._ended is None or self.clock() - self._ended < ECHO_TAIL_SECONDS
+
+    def reference_level(self) -> float:
+        """The loudest Kairo played in the last ECHO_WINDOW_SECONDS (0 when Kairo is quiet)."""
+        with self._lock:
+            if self._started is None:
+                return 0.0
+            now = self.clock() if self._ended is None else min(self.clock(), self._ended)
+            position = now - self._started
+            first = max(0, int((position - ECHO_WINDOW_SECONDS) / CHUNK_SECONDS))
+            last = int(position / CHUNK_SECONDS)
+            return max(self._levels[first:last + 1], default=0.0)
+
+
+class _Silence:
+    """Used when nothing is playing (Voice mode)."""
+
+    def active(self) -> bool:
+        return False
+
+    def reference_level(self) -> float:
+        return 0.0
+
+
+class Recorder:
+    """Records until you stop talking. Remembers the room's noise and Kairo's echo between turns.
+
+    `level` is the live loudness (0 to about 0.3), read by the call screen to animate the orb.
+    `last_turn` has a few numbers about the last recording, for the activity log (D-21).
+    """
+
+    def __init__(self, chunk_source: Callable[[threading.Event], Iterator[np.ndarray]]) -> None:
+        self.chunk_source = chunk_source  # the Microphone, or fake audio in tests
+        self.level = 0.0
+        self.noise_floor: float | None = None
+        self.echo_ratios: deque[float] = deque(maxlen=ECHO_SAMPLES)
+        self.last_turn: dict[str, Any] = {}
+
+    @property
+    def echo_ratio(self) -> float:
+        """How loud Kairo's echo is in the mic, compared with Kairo's own sound (0 = no echo).
+
+        The median, not the maximum: if you talk while it is learning, that only
+        moves a few samples, not the middle one.
+        """
+        if len(self.echo_ratios) < MIN_ECHO_SAMPLES:
+            return START_ECHO_RATIO
+        return float(np.median(self.echo_ratios))
+
+    def record_until_silence(self, stop_event: threading.Event, playback: Any = None,
+                             on_barge_in: Callable[[], None] | None = None) -> np.ndarray | None:
+        """Your words as audio, or None if you said nothing. Never written to disk.
+
+        While `playback` says Kairo is talking, the mic mostly hears Kairo itself. That sound
+        is NOT kept (the bug where Kairo answered its own words, see DEVLOG), unless you talk
+        over Kairo: then `on_barge_in()` is called once, and your words are kept together
+        with the 0.5 s just before, so your first word is not cut.
+        """
+        playback = playback or _Silence()
+        kept: list[np.ndarray] = []                                   # sent to Whisper
+        recent: deque[np.ndarray] = deque(maxlen=PRE_ROLL_CHUNKS)     # the last 0.5 s while Kairo talks
+        calibration: list[float] = []
+        detector: SpeechDetector | None = None
+        interrupted = kairo_was_talking = False
+        self.last_turn = {"kairo_talked": False, "interrupted": False}
+        try:
+            for chunk in self.chunk_source(stop_event):
+                self.level = rms(chunk)
+                if playback.active() and not interrupted:
+                    kairo_was_talking = True
+                    detector = detector or SpeechDetector(self._normal_threshold())
+                    recent.append(chunk)
+                    if self._hears_you_over_kairo(detector, playback.reference_level()):
+                        interrupted = True
+                        kept = kept + list(recent) if kept else list(recent)
+                        if on_barge_in:
+                            on_barge_in()
+                    continue
+                if kairo_was_talking and not interrupted:
+                    # Kairo finished and you did not interrupt: all of that was Kairo. Start fresh.
+                    kairo_was_talking = False
+                    recent.clear()
+                    detector = SpeechDetector(self._normal_threshold())
+                if detector is None:
+                    calibration.append(self.level)
+                    if len(calibration) == CALIBRATION_CHUNKS:  # the first 0.3 s: measure the room
+                        self.noise_floor = float(np.mean(calibration))
+                        detector = SpeechDetector(self._normal_threshold())
+                    continue
+                kept.append(chunk)
+                detector.threshold = self._normal_threshold()
+                state = detector.feed(self.level)
+                if state == "done":
+                    break
+                if state == "nothing":
+                    return None
+        finally:
+            self.level = 0.0
+            self.last_turn.update(interrupted=interrupted, noise_floor=round(self.noise_floor or 0.0, 4),
+                                  echo_ratio=round(self.echo_ratio, 3))
+        if detector is None or not detector.heard_speech or not kept:
+            return None
+        return np.concatenate(kept)
+
+    def _hears_you_over_kairo(self, detector: SpeechDetector, reference: float) -> bool:
+        """One 0.1 s piece while Kairo talks. True once you are clearly talking over Kairo."""
+        bar = max(self._normal_threshold() * BARGE_IN_FACTOR, self.echo_ratio * reference * ECHO_MARGIN)
+        detector.threshold = bar
+        detector.feed(self.level)
+        if self.level < bar and reference >= MIN_REFERENCE:
+            self.echo_ratios.append(self.level / reference)  # this piece is Kairo's echo: learn how loud it is
+        if self.level >= self.last_turn.get("loudest_while_kairo_talked", -1.0):
+            self.last_turn.update(kairo_talked=True, loudest_while_kairo_talked=round(self.level, 3),
+                                  bar=round(bar, 3))
+        if not detector.heard_speech:
+            detector.chunks = 0  # while Kairo talks, the "you said nothing" clock has not started
+        return detector.heard_speech
+
+    def _normal_threshold(self) -> float:
+        return max(MIN_THRESHOLD, (self.noise_floor or 0.0) * NOISE_FACTOR)
+
+
+# ---------- Speech to text: Whisper ----------
+
+
+class Transcriber:
+    """Whisper on this laptop. Loads the model the first time it is needed (a few seconds)."""
+
+    def __init__(self, model_name: str = MODEL_NAME) -> None:
+        self.model_name = model_name
+        self.device = ""
+        self._model: Any = None
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        """Load the model from the local cache. Never downloads silently."""
+        with self._lock:
+            if self._model is not None:
+                return
+            from faster_whisper.utils import download_model
+
+            try:
+                path = download_model(self.model_name, local_files_only=True)
+            except Exception as error:  # the cache has no model yet
+                raise VoiceError(MODEL_MISSING) from error
+            self._model, self.device = _open_model(path)
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        """Speech (16 kHz numbers) to text."""
+        self.load()
+        segments, _info = self._model.transcribe(audio, language="en", beam_size=5,
+                                                 initial_prompt=VOCABULARY_HINT,
+                                                 condition_on_previous_text=False)
+        return " ".join(segment.text for segment in segments).strip()
+
+
+def _open_model(path: str) -> tuple[Any, str]:
+    """Try the GPU (fast), and fall back to the CPU if the GPU libraries are missing."""
+    import ctranslate2
+    from faster_whisper import WhisperModel
+
+    if ctranslate2.get_cuda_device_count() > 0:
+        try:
+            model = WhisperModel(path, device="cuda", compute_type="float16")
+            list(model.transcribe(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), language="en")[0])  # test run
+            return model, "GPU"
+        except Exception:  # noqa: BLE001 - any GPU problem means: use the CPU
+            pass
+    return WhisperModel(path, device="cpu", compute_type="int8"), "CPU"
+
+
+# ---------- Mouth: Windows' voice makes the sound, Python plays it ----------
+
+
+class Speaker:
+    """Kairo's voice. Playing the sound ourselves (not letting Windows play it) means
+    `playback` always knows how loud Kairo is right now, and stopping is instant.
+    """
+
+    def __init__(self) -> None:
+        self.playback = Playback()
+        self._process: subprocess.Popen[bytes] | None = None
+        # One stop flag per thing said. A shared flag could be cleared by the next answer
+        # before "One moment." noticed it, and then both would play at once.
+        self._stopped = threading.Event()
+
+    def speak(self, text: str) -> None:
+        """Speak and wait until finished or stopped (call it from a background thread)."""
+        self.stop()  # never two voices at once
+        stopped = self._stopped = threading.Event()
+        audio, rate = self._synthesize(speakable(text))
+        if len(audio) and not stopped.is_set():
+            self._play(audio, rate, stopped)
+
+    def stop(self) -> None:
+        self._stopped.set()
+        if self._process and self._process.poll() is None:
+            self._process.kill()
+
+    def _synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        """Text to sound, made by Windows' voice in a separate PowerShell process."""
+        self._process = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", speak_script()],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=NO_CONSOLE_WINDOW,
+        )
+        wav_bytes, _ = self._process.communicate(text.encode("utf-8"))  # text in through stdin, never the command
+        if self._process.returncode != 0 or not wav_bytes:  # stopped, or Windows' voice failed
+            return np.zeros(0, dtype=np.float32), 0
+        return read_wav(wav_bytes)
+
+    def _play(self, audio: np.ndarray, rate: int, stopped: threading.Event) -> None:
+        import sounddevice
+
+        position = 0
+        done = threading.Event()
+
+        def fill(output: np.ndarray, frames: int, _time: Any, _status: Any) -> None:
+            """Runs in the sound card's thread: hand it the next piece of Kairo's voice."""
+            nonlocal position
+            output.fill(0)
+            if stopped.is_set():
+                raise sounddevice.CallbackAbort  # stop at once, drop what is still buffered
+            part = audio[position:position + frames]
+            output[:len(part), 0] = part
+            position += frames
+            if position >= len(audio):
+                raise sounddevice.CallbackStop  # finish playing what is buffered, then end
+
+        turn = self.playback.start(loudness_per_chunk(audio, rate))
+        try:
+            with sounddevice.OutputStream(samplerate=rate, channels=1, dtype="float32", callback=fill,
+                                          finished_callback=done.set):
+                done.wait(timeout=len(audio) / rate + 5)
+        except (sounddevice.PortAudioError, OSError) as error:
+            raise VoiceError(f"I could not play sound. Are speakers or earbuds connected? ({error})") from error
+        finally:
+            self.playback.finish(turn)
+
+
+# ---------- A voice session: listen, speak, or both at once (a call) ----------
+
+
+class VoiceSession:
+    """Runs listening and speaking in background threads and reports through a queue.
+
+    Events: ("status", "loading" | "ready" | "listening" | "transcribing" | "speaking"),
+    ("heard", text), ("nothing", ""), ("error", message).
+    """
+
+    def __init__(self, recorder: Any = None, transcriber: Any = None, speaker: Any = None,
+                 microphone: Any = None) -> None:
+        self.microphone = microphone or Microphone()
+        self.recorder = recorder or Recorder(self.microphone.chunks)
+        self.transcriber = transcriber or Transcriber()
+        self.speaker = speaker or Speaker()
+        self.events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.stop_event = threading.Event()
+        self.last_spoken = ""  # what Kairo said last, to recognize its own echo
+
+    @property
+    def level(self) -> float:
+        """Live mic loudness, for the orb animation."""
+        return getattr(self.recorder, "level", 0.0)
+
+    def prepare(self) -> None:
+        """Load the model in the background, so the first question is fast."""
+        self._start(self._prepare_worker)
+
+    def listen(self, keep_mic_open: bool = False) -> None:
+        """Record one question. A call passes keep_mic_open=True; Voice mode closes the mic after."""
+        self.stop_event.clear()
+        self._start(self._listen_worker, keep_mic_open)
+
+    def speak_then_listen(self, text: str) -> None:
+        """Call mode: speak the answer while listening; talking over Kairo interrupts it."""
+        self.stop_event.clear()
+        self.last_spoken = speakable(text)
+        self._start(self._speak_then_listen_worker, text)
+
+    def say(self, text: str) -> None:
+        """Say something short (like "One moment") without listening or reporting."""
+        self._start(self._say_worker, text)
+
+    def interrupt(self) -> None:
+        """Stop speaking, but keep listening."""
+        self.speaker.stop()
+
+    def stop_listening(self) -> None:
+        """Turn the mic off (mute), but let Kairo finish what it is saying."""
+        self.stop_event.set()
+        self.microphone.close()
+
+    def stop(self) -> None:
+        """Stop recording and speaking right now, and turn the mic off."""
+        self.stop_event.set()
+        self.microphone.close()
+        self.speaker.stop()
+
+    def _prepare_worker(self) -> None:
+        try:
+            self.events.put(("status", "loading"))
+            self.transcriber.load()
+            self.events.put(("status", "ready"))
+        except VoiceError as error:
+            self.events.put(("error", str(error)))
+
+    def _listen_worker(self, keep_mic_open: bool = False) -> None:
+        self.events.put(("status", "listening"))
+        self._record_and_transcribe(keep_mic_open=keep_mic_open)
+
+    def _say_worker(self, text: str) -> None:
+        try:
+            self.speaker.speak(text)
+        except VoiceError as error:
+            self.events.put(("error", str(error)))
+
+    def _speak_then_listen_worker(self, text: str) -> None:
+        self.events.put(("status", "speaking"))
+
+        def talk() -> None:
+            self._say_worker(text)
+            if not self.stop_event.is_set():
+                self.events.put(("status", "listening"))
+
+        self._start(talk)
+        self._record_and_transcribe(playback=getattr(self.speaker, "playback", None),
+                                    on_barge_in=self.speaker.stop,  # you started talking: Kairo goes quiet
+                                    keep_mic_open=True)
+
+    def _record_and_transcribe(self, playback: Any = None, on_barge_in: Callable[[], None] | None = None,
+                               keep_mic_open: bool = False) -> None:
+        try:
+            audio = self.recorder.record_until_silence(self.stop_event, playback, on_barge_in)
+            if not keep_mic_open:
+                self.microphone.close()
+            if audio is None or self.stop_event.is_set():
+                self._report("nothing")
+                return
+            self.events.put(("status", "transcribing"))
+            text = clean_transcript(self.transcriber.transcribe(audio))
+            if text and is_echo(text, self.last_spoken):
+                self._report("echo")  # the mic heard Kairo's own words: never send them as a question
+            elif text:
+                self._report("heard", text)
+            else:
+                self._report("nothing")
+        except VoiceError as error:
+            self.microphone.close()
+            self.events.put(("error", str(error)))
+
+    def _report(self, result: str, text: str = "") -> None:
+        """Tell the chat what happened, and log a line when it helps tune the call (numbers only)."""
+        self.events.put(("heard", text) if result == "heard" else ("nothing", ""))
+        turn = getattr(self.recorder, "last_turn", {})
+        if result != "nothing" or turn.get("kairo_talked"):
+            log_event("voice", result=result, **turn)
+
+    @staticmethod
+    def _start(target: Callable[..., Any], *args: Any) -> None:
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+
+def main() -> None:
+    """`--download`: get the Whisper model once. `--test`: say something and see the text."""
+    if "--download" in sys.argv:
+        from faster_whisper.utils import download_model
+
+        print(f"Downloading {MODEL_NAME} from Hugging Face (one time)...")
+        print("Saved to:", download_model(MODEL_NAME))
+    elif "--test" in sys.argv:
+        transcriber = Transcriber()
+        transcriber.load()
+        print(f"Model loaded on the {transcriber.device}. Say something...")
+        microphone = Microphone()
+        try:
+            audio = Recorder(microphone.chunks).record_until_silence(threading.Event())
+        finally:
+            microphone.close()
+        print("Heard:", "(nothing)" if audio is None else clean_transcript(transcriber.transcribe(audio)))
+
+
+if __name__ == "__main__":
+    main()

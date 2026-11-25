@@ -55,6 +55,8 @@ So: **teach me, do not just do it for me.**
   blocked areas hard-coded in `servers/path_safety.py`: Kairo itself, secrets,
   Windows system folders, other users, and `EXTRA_BLOCKED` (see D-16).
   Blocked items are hidden from lists and searches.
+- `read_file` hides secret-looking text (API keys, tokens, private keys, passwords)
+  before any file content reaches the brain, which runs in the cloud (D-20).
 - WRITE tools may only change things inside `WRITE_ROOTS` (only `sandbox/`
   until the undo journal and activity log exist).
 - Permission levels:
@@ -76,8 +78,11 @@ So: **teach me, do not just do it for me.**
 - The kill switch (hotkey, "Kairo stop", `/stop` on Telegram) stops
   everything at once.
 - MCP servers use stdio only. Never open a network port.
-- The dashboard is read-only. It shows `ALLOWED_ROOTS` and live activity but
-  can never change them. It never shows secrets, the PIN, or file contents.
+- The desktop panel (D-17) shows what Kairo can reach and live activity, and
+  has a chat that uses the same brain and rules as the terminal. It can never
+  change settings, folders, blocked areas or limits, and cannot approve
+  DANGEROUS actions (for now). It never shows secrets or the PIN. File contents
+  appear only in chat answers to my own questions, never in the Activity tab or the log.
 - Every tool call writes one line to `logs/activity.jsonl` (no secrets, no file contents).
 - Never delete files. "Delete" means move to `sandbox/_trash/`, and remember
   the original path so the file can be restored.
@@ -110,6 +115,11 @@ So: **teach me, do not just do it for me.**
   These become my interview stories.
 
 ## Useful commands
+- Talk to Kairo: `.\kairo` (in PowerShell, in the kairo folder)
+- Start the desktop button and panel: `.\dashboard` (also starts with Windows)
+- Download the speech model once: `uv run python -m interfaces.voice --download`
+- Test the microphone: `uv run python -m interfaces.voice --test`
 - Run tests: `uv run pytest`
 - Inspect an MCP server: `uv run mcp dev servers/files_server.py`
+  (or `servers/system_server.py`)
 - Add a dependency: `uv add <package>`

@@ -181,6 +181,133 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-22: system_server, Kairo's second MCP server, and one shared tool runner (2026-11-24)
+- **Decision:** A new MCP server, `kairo-system` (`servers/system_server.py`), with four
+  READ tools: `battery`, `cpu_memory_usage`, `top_processes` and `disk_space`. The numbers
+  come from `psutil`. It is a separate server, not more tools in kairo-files, and the brain
+  gets it with one new line in `SERVERS`. The "run a tool, log it, turn errors into clear
+  messages" code moved from files_server into `servers/tool_runner.py`, used by both servers.
+  `top_processes` returns only program names (never command lines, which can hold tokens)
+  and adds up same-named processes (Chrome's 43 processes = one program).
+- **Other options:** Put the tools in kairo-files (one server doing two unrelated jobs);
+  call Windows commands like `tasklist` and read their text (fragile); copy `_safely` into
+  each server (two copies to keep in step, and Phase 3's permission checks would need both).
+- **Why:** One server per topic keeps each one small and easy to test, and is how MCP is
+  meant to be used: the brain can be given any mix of servers. A shared runner means every
+  tool of every server is logged the same way, and later checked the same way.
+- **Trade-off:** Each question now starts two server processes (they start in parallel, so
+  it adds little). Looking at all ~400 processes takes about 1 second on Windows, so
+  `top_processes` takes ~1.3 s (memory) or ~2.6 s (CPU, two looks 0.5 s apart).
+
+### D-21: Echo-aware call audio: Kairo plays its own voice and never hears itself (2026-11-24)
+- **Decision:** Three changes, after a real 5-minute call where Kairo answered its own
+  words and could only be interrupted by tapping the orb:
+  1. **Own playback.** Windows' voice writes the sound into memory (WAV through stdout);
+     Python plays it with sounddevice. So Kairo knows how loud it is every 0.1 s.
+  2. **Echo-aware barge-in.** While Kairo talks, the recorder learns the echo ratio
+     (mic loudness / Kairo's loudness, the median of the last 5 s). I interrupt when I am
+     louder than both 2x the normal speech bar and 3x the echo expected right now
+     (looking back 0.6 s, because Bluetooth delays the sound). Speech = 3 loud pieces
+     among the last 5, not 3 in a row. Audio heard while Kairo talks is thrown away,
+     unless I interrupted (then the 0.5 s before is kept, so my first word is not cut).
+     A last safety net: a transcript that shares 60% of its word pairs with Kairo's
+     last answer is ignored as echo.
+  3. **One mic stream per call.** The mic opens when the call starts and closes on Mute
+     or End. Voice mode still closes it after each question.
+  Every call turn writes a "voice" line to the activity log with numbers only (mic
+  loudness while Kairo talked, the bar it needed, echo ratio, interrupted or not).
+- **Other options:** A fixed higher bar (what I had: missed quiet voices, and still kept
+  the echo); real acoustic echo cancellation (an adaptive filter, or Windows' own
+  communications mode; much more complex); Silero voice detection (better at
+  "is this speech?", but Kairo's echo is speech too, so it does not solve echo).
+- **Why:** The log showed two "questions" that were Kairo's own answers ("underscore
+  PCC" is how Windows' voice reads `_PCC`). The recorder kept everything the mic heard
+  while Kairo talked. Knowing exactly what Kairo plays lets the bar follow Kairo's
+  real loudness: with earbuds the echo is ~0 (measured: 0.0001), so a normal voice
+  interrupts; with laptop speakers the bar rises with Kairo's own voice.
+- **Trade-off:** The numbers (2x, 3x, 0.6 s, 60%) are first guesses; the "voice" log lines
+  are there to tune them with real data. On laptop speakers you still need to speak up
+  to interrupt. Kairo starts speaking ~0.7 s after the answer arrives (Windows makes the
+  whole sound first).
+
+### D-20: read_file: Kairo can read what is inside files, with secrets hidden (2026-11-24)
+- **Decision:** A fourth READ tool, `read_file`, reads text and code files, PDFs (with
+  `pypdf`) and Word .docx files (unzipped and read directly, no extra library). It
+  returns one part of at most 20,000 characters with line numbers, and `next_start_line`
+  for the next part. Files over 20 MB, binary files and scanned PDFs get clear messages.
+  Before any content leaves the laptop, `hide_secrets()` replaces API keys, private keys,
+  tokens and `password = ...` values with "[secret hidden by Kairo]". Each result says
+  the content is DATA, not instructions. The log records only which lines were read.
+  Secret file names were widened too (`secrets.toml`, `token.json`, `client_secret*`,
+  `.ppk`, `.keystore`...).
+- **Other options:** Only names and sizes (what I had: Kairo could not answer "what is in
+  this file?"); send whole files (huge files would flood the brain); python-docx for
+  Word (needs lxml; the XML is simple enough to read with the standard library).
+- **Why:** An assistant that finds a file but cannot open it is half an assistant. The
+  brain runs in the cloud, so reading content means content leaves the laptop: blocked
+  areas stop secret FILES, and `hide_secrets()` stops secrets pasted inside ordinary
+  files. A planted "ignore your instructions" line was tested: Kairo did not obey it.
+- **Trade-off:** Pattern matching can miss an unusual secret, and sometimes hides a
+  harmless value (like `password: str` in code). Excel, PowerPoint, old .doc files and
+  pictures cannot be read yet.
+
+### D-19: Call mode, like a phone call with Kairo (2026-11-24)
+- **Decision:** "Talk" became "Call": a call screen with an animated orb (it grows
+  with my voice while listening, dots circle it while thinking, ripples while
+  speaking), live captions, a call timer, round Mute and End buttons. The call
+  keeps listening until I say "bye" or press End. While Kairo speaks, the mic
+  keeps listening with a higher bar, so I can interrupt by talking (or by tapping
+  the orb). Calls use a "spoken style" for the brain (1 to 3 short sentences, no
+  lists or paths). If an answer takes over 3 seconds, Kairo says "One moment".
+  Voice is Zira (Windows); Indian English voices (Heera, Ravi) are one line away.
+- **Other options:** Keep Talk mode as chat bubbles; a faster Claude model for
+  calls (measured: Opus 10.1 s, Sonnet 8.8 s, Haiku 8.0 s but less accurate, so
+  not worth it); streaming the answer to speak the first sentence early (later).
+- **Why:** I want talking to Kairo to feel like a call, not like typing with
+  extra steps. Measuring showed the slow part is the brain (about 10 s), not
+  Whisper (about 1 to 3 s on the CPU), so the fix is to make waiting feel natural.
+- **Trade-off:** Interrupting by voice works best with earbuds; with laptop
+  speakers Kairo's own voice can reach the mic, so the bar to interrupt is higher.
+  Windows' voices sound robotic; a local neural voice (Piper or Kokoro) can come later.
+
+### D-18: Voice and Talk modes with local Whisper, built early (2026-11-24)
+- **Decision:** The panel has three modes: Chat (type), Voice (speak a question,
+  read the answer) and Talk (hands-free: Kairo listens, answers out loud, and
+  listens again until I say "stop" or "bye"). Speech to text is OpenAI's Whisper
+  ("small.en") running on my laptop with faster-whisper (GPU if available, else
+  CPU). Speaking uses Windows' built-in voice in a separate PowerShell process,
+  with the text sent through stdin. Audio is only kept in memory, never saved.
+  This moves part of Phase 7 forward; the voice PIN approval (D-06) still comes
+  with the first DANGEROUS tools.
+- **Other options:** Windows' built-in speech recognition (no download, less
+  accurate); a cloud speech API (accurate, but my voice leaves the laptop and it
+  costs money); pyttsx3 for speaking (cannot be stopped cleanly mid-sentence).
+- **Why:** Private, free, offline after one download, and accurate with my
+  accent. Safe to build now because Kairo only has READ tools: nothing spoken can
+  change or delete anything yet.
+- **Trade-off:** A one-time model download (~480 MB) that my usual network
+  blocks (Hugging Face connections are reset), so I download it once on another
+  network. The model never downloads silently from inside the app.
+  Windows' voice sounds robotic; a better local voice (like Piper) can come later.
+
+### D-17: Kairo on the desktop: a fixed button, a side panel, and chat (2026-11-24)
+- **Decision:** A round "K" button always sits on the right edge of my screen
+  (always on top, starts with Windows from the Startup folder). Clicking it opens
+  a side panel with the live status, what Kairo can reach, a Chat tab and an
+  Activity tab. The chat uses the same brain as the terminal, so it has the
+  same tools and the same safety rules. Only one copy runs (a Windows mutex).
+  This extends D-12: the dashboard is no longer only a viewer, but it still can
+  never change settings, folders, blocked areas or limits, and (for now) it
+  cannot approve DANGEROUS actions.
+- **Other options:** Keep the read-only window plus the terminal for chat;
+  a web page (needs a network port, forbidden); a Windows tray icon only.
+- **Why:** I want Kairo always one click away, like an assistant on my desktop,
+  and to see what it is doing while I talk to it. tkinter comes with Python,
+  so no new package and no port.
+- **Trade-off:** The chat panel shows plain text only (no tables or bold), so the
+  brain is told to answer in plain text. A small extra process runs all the time.
+  Approving DANGEROUS actions from the panel is decided later (Phase 3).
+
 ### D-16: Whole PC for READ, minus hard-coded blocked areas (2026-11-24)
 - **Decision:** READ tools may look anywhere on C:\ and D:\. Instead of a list of
   allowed folders, `path_safety.py` has hard-coded blocked areas:
