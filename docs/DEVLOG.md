@@ -132,3 +132,37 @@ What I did. What broke. What I learned. What is next.
 - Redesign: chat bubbles (mine right and blue, Kairo's left), animated thinking
   dots, suggestion chips, a placeholder in the input, K logo, colored access dots,
   and a Chat / Voice / Talk switch (Voice and Talk marked "soon").
+
+## 2026-11-26
+- Updated the plan (D-23): screen, web and browser as "Jarvis senses", with their safety
+  rules written before any code; the safety core moved to the front.
+- **Delete and undo (D-24).** My plan said "delete = move to `sandbox/_trash`". I pushed
+  back: deleted personal files should not sit inside a code project that goes to GitHub
+  (git did ignore `sandbox/`, but it is still the wrong place), and I want my normal Recycle
+  Bin. Now: Recycle Bin first, Kairo's own trash in AppData as the fallback, emptied after
+  24 hours.
+  - **Reading the library's source found a silent data-loss trap.** The popular `send2trash`
+    library calls Windows with "no confirmation" but without the "warn before permanent
+    delete" flag. Windows does not refuse a file that is too big for the Recycle Bin, or a
+    drive with no bin (USB stick): it deletes it for good, silently. Fix: Kairo checks first
+    (fixed drive, bin not set to "delete immediately", item smaller than the bin's limit,
+    read from the registry) and calls Windows itself with the warning flag as a backup.
+    Lesson: a library's name ("send to trash") is a promise, not a guarantee; read the code
+    that touches your data.
+  - Undo had to find the RIGHT item in the bin. Windows keeps `$R...` (the file) and `$I...`
+    (where it came from, when) per item, so Kairo reads the `$I` files and journals the
+    exact `$R` place. A test keeps an older same-named file in the bin and checks it is
+    left alone. Checked for real: Windows' own Recycle Bin view listed Kairo's test file
+    with its original folder, and undo brought it back with no leftovers.
+  - Tests can never touch my real Recycle Bin, journal or trash: `conftest.py` makes the
+    real Recycle Bin call fail inside tests and points the data folder to a temporary one.
+  - **Flaky once, in about 10 full runs:** the "panel empties old trash" test failed one
+    time (with 2 warnings) and passed every other time. Reading the code found two real
+    weaknesses: (1) the clean-up thread looked up WHICH folder to clean only when it ran,
+    so a thread that ran late (after its test ended) could act on another test's folder,
+    or even my real trash; (2) Windows can lock a just-written file for a moment
+    (antivirus), and one failed removal then waited an hour. Fixes: the panel decides the
+    folder in the main thread before starting the thread, and removal retries 3 times.
+    5 full runs green after the fix. I could not prove which of the two caused the failure.
+    Lesson (again): a flaky test is a real bug; a background thread must get everything it
+    needs when it starts, not read shared state later.

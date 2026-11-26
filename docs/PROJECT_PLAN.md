@@ -1,16 +1,28 @@
 # Kairo — Project Plan
 
 ## 1. Vision
-Kairo is a personal AI agent that lives on my laptop, like my own Jarvis.
-I wake it with "Hey Kairo", or talk to it from the terminal or Telegram,
-and it does real tasks on my computer: organizing files, finding documents,
-opening apps, tracking expenses, checking my calendar and email, checking
-system health, and sending me daily summaries. It also speaks up on its own
-when something needs my attention. It knows my habits, and I can approve actions by voice with my secret PIN.
-A small dashboard on my desktop shows, live, which folders Kairo can access
-and what it is doing right now.
-It is safe by design: it asks before risky actions, and it can never
-change its own safety rules.
+Kairo is a personal AI agent that lives on my laptop: my own Jarvis, and in some
+ways more. I talk to it by voice ("Hey Kairo", or a hands-free call), from its
+desktop panel, the terminal or Telegram, and it does real tasks: finding and
+reading my documents, organizing files, opening apps, checking system health,
+my calendar and email, tracking expenses, and sending me daily summaries.
+Like Jarvis, it can also **see my screen** when I ask, **look things up on the
+web**, and **act on websites** for me, and it talks in a natural human voice.
+It speaks up on its own when something needs my attention, remembers my habits,
+and I can approve risky actions by voice with my secret PIN.
+Its desktop panel shows, live, what Kairo can reach and what it is doing.
+It is safe by design, and **the more it can do, the stricter its rules**: it asks
+before risky actions, everything it changes can be undone, data never leaves
+the laptop without a rule allowing it, and it can never change its own safety rules.
+
+## 1b. Where Kairo is now (2026-11-26)
+- **Done:** path safety gate; `files_server` (list, info, search, read with secret
+  hiding); `system_server` (battery, CPU/memory, top programs, disk); shared tool
+  runner; activity log; desktop panel (chat, activity, live status); terminal;
+  Voice mode and Call mode (local Whisper, barge-in, echo protection). The brain is
+  Claude Code on my Pro plan, locked down (D-15). 250 automated tests.
+- **Ahead of plan:** most of Phase 7 (voice) and the panel (D-17 to D-21).
+- **Next:** Phase 3 safety core (see "Build order" in section 8).
 
 ## 2. Goals
 - **Learning:** understand every layer of an agentic system by building it.
@@ -23,8 +35,10 @@ change its own safety rules.
   personal accounts or on Claude's built-in connectors, so it could become
   a product later (see D-11).
 - No fine-tuning models.
-- No fancy UI. Terminal, Telegram, voice, a tray icon and notifications are enough.
-- No access to bank websites, passwords, or payments.
+- No web app or phone app. The desktop panel, terminal, Telegram, voice, a tray
+  icon and notifications are enough.
+- No access to bank websites, passwords, or payments. Browser automation never
+  logs in to bank or payment sites and never buys anything.
 
 ## 4. Example use cases
 | # | Request | Tools used |
@@ -41,13 +55,20 @@ change its own safety rules.
 | U10 | "What does my day look like?" | calendar, email, profile |
 | U11 | "Hey Kairo, delete old screenshots" → I approve with my voice | voice, files, safety |
 | U12 | (I glance at the dashboard) Which folders can Kairo touch, and what is it doing right now? | dashboard, activity log |
+| U13 | "What's this error on my screen?" | screen |
+| U14 | "What's the weather tomorrow?" / "Any news about the IPL?" | web |
+| U15 | "Fill this job application form with my details" → I approve before it submits | browser, profile, safety |
+| U16 | "Hey Kairo..." hands-free, answered in a natural human voice | voice |
 
 ## 5. Architecture (5 layers)
 ```
-Layer 5  Interfaces      terminal, Telegram bot, voice, dashboard, tray icon, notifications
+Layer 5  Interfaces      desktop panel (chat, call screen, activity), terminal, voice,
+                         Telegram bot, tray icon, notifications
 Layer 4  Behaviour       (measured by evals)
-Layer 3  Agent core      loop, planner, memory, profile, alerts, safety, logs
-Layer 2  MCP servers     files, system, desktop, bank, calendar, email (later: browser)
+Layer 3  Agent core      brain (Claude Code or my own loop), planner, memory, profile,
+                         alerts, safety, logs
+Layer 2  MCP servers     files, system, desktop, bank, calendar, email,
+                         screen, web, browser
 Layer 1  Functions       small Python functions inside each tool
 ```
 
@@ -70,31 +91,45 @@ kairo/
 ├── CLAUDE.md
 ├── README.md
 ├── pyproject.toml
-├── config.py              # ALLOWED_ROOTS, limits and settings (Kairo can never edit it)
+├── config.py              # ALLOWED_ROOTS, WRITE_ROOTS, limits (Kairo can never edit it)
 ├── .env                   # non-secret settings, never committed
+├── kairo.cmd              # .\kairo  → terminal chat
+├── dashboard.cmd          # .\dashboard → desktop button and panel
 ├── servers/               # Layer 2: MCP servers (stdio only, no network port)
-│   ├── files_server.py
-│   ├── system_server.py
+│   ├── path_safety.py     # ✅ the gate every file path passes through
+│   ├── tool_runner.py     # ✅ shared: run a tool, log it, clear errors
+│   ├── files_logic.py     # ✅ + files_server.py  (list, info, search, read)
+│   ├── system_logic.py    # ✅ + system_server.py (battery, CPU/memory, top, disk)
 │   ├── desktop_server.py  # open apps, volume, media, lock screen
 │   ├── bank_server.py
-│   ├── calendar_server.py # (from Phase 6)
-│   └── email_server.py    # (from Phase 6)
-├── agent/                 # Layer 3 (from Phase 2)
-│   ├── loop.py
-│   ├── planner.py         # plan first, then act
-│   ├── model.py           # one small interface for the model (real, fake or local)
-│   ├── safety.py
-│   ├── killswitch.py      # stops everything at once
-│   ├── memory.py
-│   ├── profile.py         # my personal profile (from Phase 4)
-│   ├── alerts.py          # proactive alerts (from Phase 6)
-│   └── logger.py
-├── interfaces/            # Layer 5 (from Phase 6)
-│   ├── telegram_bot.py
-│   ├── notifications.py   # Windows pop-up notifications
-│   ├── dashboard.py       # desktop window: allowed folders + live activity (from Phase 1)
-│   ├── tray.py            # tray icon, shows Kairo is running
-│   └── voice.py           # (Phase 7) wake word, speech, voice approval
+│   ├── screen_server.py   # (Phase 10) screenshot when I ask
+│   ├── web_server.py      # (Phase 10) search, read a page
+│   ├── browser_server.py  # (Phase 10) Kairo's own browser (Playwright)
+│   ├── calendar_server.py # (Phase 6)
+│   └── email_server.py    # (Phase 6)
+├── agent/                 # Layer 3
+│   ├── brain.py           # ✅ Claude Code (Pro plan) in the background, locked down
+│   ├── activity_log.py    # ✅ logs/activity.jsonl
+│   ├── journal.py         # ✅ undo journal (SQLite in %LOCALAPPDATA%\Kairo, D-24)
+│   ├── trash.py           # ✅ delete = Recycle Bin, or Kairo's 24-hour trash; undo
+│   ├── approvals.py       # (Phase 3) approval tickets with the dry_run result
+│   ├── killswitch.py      # (Phase 3) stops everything at once
+│   ├── loop.py            # (Phase 2) my own agent loop
+│   ├── model.py           # (Phase 2) one interface: Claude Code, Ollama, or a fake for tests
+│   ├── planner.py         # (Phase 2) plan first, then act
+│   ├── memory.py          # (Phase 4)
+│   ├── profile.py         # (Phase 4) my personal profile
+│   └── alerts.py          # (Phase 6) proactive alerts
+├── interfaces/            # Layer 5
+│   ├── terminal.py        # ✅
+│   ├── desktop_app.py     # ✅ the K button and side panel
+│   ├── chat_view.py       # ✅ chat, Voice and Call logic
+│   ├── call_view.py       # ✅ the call screen (orb, captions)
+│   ├── dashboard.py       # ✅ log reading, colors, Activity tab
+│   ├── voice.py           # ✅ mic, Whisper, speaking, barge-in; later wake word, PIN approval
+│   ├── telegram_bot.py    # (Phase 6)
+│   ├── notifications.py   # (Phase 6) Windows pop-up notifications
+│   └── tray.py            # (Phase 6) tray icon
 ├── evals/                 # Layer 4
 │   ├── real_requests.md   # real requests I give Kairo (from Phase 1)
 │   ├── tasks.yaml         # (from Phase 5)
@@ -102,8 +137,8 @@ kairo/
 ├── tests/
 │   ├── unit/
 │   └── integration/
-├── sandbox/               # the ONLY folder tools may touch during dev
-├── logs/                  # activity log the dashboard reads (never committed)
+├── sandbox/               # practice folder: the only place WRITE tools may change (for now)
+├── logs/                  # activity log the panel reads (never committed)
 └── docs/
     ├── PROJECT_PLAN.md
     ├── LEARNING_PATH.md
@@ -115,9 +150,34 @@ kairo/
 ## 7. Safety model
 | Level | Examples | Rule |
 |---|---|---|
-| READ | search_files, list_folder, cpu_usage, read_calendar, read_email | Allowed |
-| WRITE | move_file, rename_file, create_folder, open_app, set_volume, lock_screen, draft_email | Allowed, logged, dry_run available |
-| DANGEROUS | delete, send email/message, accept a meeting, kill process, run a command | Always ask me first, and show the dry_run result |
+| READ | search_files, list_folder, read_file, battery, read_calendar, read_email, take_screenshot (only when I ask), web_search, read_page | Allowed |
+| WRITE | move_file, rename_file, create_folder, open_app, set_volume, lock_screen, draft_email, click or type in Kairo's browser | Allowed, logged, dry_run available, can be undone where possible |
+| DANGEROUS | delete, send email/message, accept a meeting, kill process, run a command, submit a web form, post or log in on a website | Always ask me first, and show the dry_run result |
+
+### Outbound data (the lethal-trifecta rule)
+Kairo will have private data (files, screen, email), untrusted content (web pages,
+emails) and ways to send data out (web requests, Telegram, email, web forms).
+Together these let a malicious page trick Kairo into leaking my data, so:
+- Every tool that sends data off the laptop is an **outbound** tool, and every
+  outbound call is logged with where it went.
+- A URL can hide data (`https://evil.com/?q=<my password>`), so `read_page` only opens
+  URLs I typed, URLs from search results, or links on a page already opened.
+- Once a conversation has touched private data (my files, screen or email), any
+  outbound call in that conversation needs my approval ("taint" rule).
+- Search queries are shown in the panel, so I can see what left the laptop.
+
+### Screen
+- A screenshot is taken only when I ask for it in that message ("look at my screen").
+  Never automatically, never on a timer.
+- The image is never saved to disk or logged; the panel shows 📷 when one is taken.
+- Refused when a password manager or banking window is in front (window-title check).
+- The image goes to the cloud brain, so it is treated like reading a file.
+
+### Browser
+- Kairo uses its **own** browser profile with no saved logins, never my own Chrome.
+- Reading a page is READ, clicking and typing are WRITE, and submitting, posting or
+  logging in are DANGEROUS: I see what will be sent (with a screenshot) and approve.
+- Bank, payment and password-manager sites are blocked. No purchases, ever.
 
 ### Who can approve
 - Me in the terminal.
@@ -145,15 +205,20 @@ kairo/
   names like `PROGRA~1`, `file.txt:stream`, reserved names like `CON`, and
   `\\?\` prefixes. See "path safety check" in TEST_CASES.md.
 - **Kairo can never change its own rules.** Its code, `config.py`, the safety
-  rules, the logs and the undo journal are never inside `ALLOWED_ROOTS`.
-  The path check refuses them even if I widen `ALLOWED_ROOTS` later.
+  rules, the logs and the undo journal are in the protected zone (the kairo
+  folder except `sandbox/`). The path check always refuses it, even though
+  `ALLOWED_ROOTS` covers the whole PC (D-14, D-16). Secrets, Windows system
+  folders and other users' folders are blocked the same way.
   No tool can change `ALLOWED_ROOTS`, permission levels or limits.
   Only I can, by editing the files myself.
 - **Kill switch:** a hotkey, the words "Kairo stop", or `/stop` on Telegram
   stops every running task at once.
-- **Dashboard is read-only:** it shows `ALLOWED_ROOTS` and live activity, but it
-  can never change them. Its only action button is the kill switch (Phase 3).
-  It never shows secrets, the PIN, or file contents.
+- **Desktop panel (D-17):** it shows what Kairo can reach and live activity, and
+  has a chat that uses the same brain and rules as the terminal. From Phase 3 it
+  also gets a kill switch button and shows pending approvals. It can never change
+  settings, folders, blocked areas or limits. It never shows secrets or the PIN;
+  file contents appear only in chat answers to my own questions (D-20).
+- **Secrets inside files are hidden** before any content reaches the cloud brain (D-20).
 - **Bulk limit:** a task that would change more than 20 files needs my
   approval, with the full list, even if each change is only WRITE.
 - **Secrets** (API keys, Telegram token, Google login) live in Windows
@@ -163,10 +228,12 @@ kairo/
 - **Local MCP servers only:** my servers use stdio and never open a network
   port. I install third-party MCP servers only from trusted sources, with
   pinned versions.
-- "Delete" moves files to `_trash/`. Nothing is permanently deleted.
-  Files in `_trash/` remember their original path, so they can be restored.
-- Every WRITE goes into an undo journal (old path, new path), so the last
-  action can be undone.
+- **Delete (D-24):** Kairo never erases a file itself. "Delete" sends it to the
+  Windows Recycle Bin, after checking the bin can safely keep it (Windows silently
+  deletes for good what does not fit). Otherwise it goes to Kairo's trash in
+  `%LOCALAPPDATA%\Kairo\Trash`, outside the repo, emptied after 24 hours.
+- Every WRITE goes into an undo journal (`%LOCALAPPDATA%\Kairo\journal.db`:
+  old path, new path), so it can be undone. Undo takes a journal number, never a path.
 - Each tool also sets MCP annotation hints (`readOnlyHint`, `destructiveHint`).
   These are only hints for the client. My safety layer still enforces the rules.
 - U6 may only run commands from a fixed allowlist (start with `uv run pytest`),
@@ -194,23 +261,47 @@ The weeks match LEARNING_PATH.md (see D-04).
 | 7 Voice | 15–16 | Module 10 |
 | 8 Frameworks | 17 | Module 11 |
 | 9 Ship it | 18–19 | Module 12 |
+| 10 Jarvis senses: screen, web, browser | (new) | Modules 6 and 9 (safety, untrusted content) |
+
+### Build order (updated 2026-11-26, D-23)
+Phases keep their numbers (other docs refer to them). This is the order I build
+them in. The safety core moved forward because Kairo is about to change things,
+and nothing that changes or sends anything is built before it.
+
+| # | What | Status |
+|---|---|---|
+| 1 | Phase 0: setup | ✅ done |
+| 2 | Phase 1, read side: path safety, files (incl. read_file), system, log, panel | ✅ done |
+| 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run, kill switch, bulk limit | ▶ **in progress** |
+| 4 | Phase 1, rest: WRITE file tools, `desktop_server`, bank cleanup, GitHub Actions, `real_requests.md` | |
+| 5 | Phase 7, rest: natural local voice (Kokoro), "Hey Kairo" wake word, "Kairo stop", PIN approval | most of voice ✅ done early |
+| 6 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
+| 7 | Phase 10: screen, web, browser | |
+| 8 | Phase 4: memory and profile | |
+| 9 | Phase 5: evals | |
+| 10 | Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
+| 11 | Phase 8: frameworks | |
+| 12 | Phase 9: ship it | |
 
 ### Phase 0 — Setup (Week 1)
 - Git repo, uv project, folder structure, this plan, CLAUDE.md.
 - **Done when:** `uv run pytest` runs (even with 0 tests) and code is on GitHub.
 
 ### Phase 1 — Tools / MCP servers (Weeks 3–5)
-- `files_server`: a shared path safety check first, then search_files,
-  list_folder, move_file (dry_run), file_info.
-- `system_server`: cpu_memory_usage, top_processes, battery, disk_space.
+- Status: the read side is done (✅). WRITE tools and desktop_server come after
+  the safety core (build order step 4).
+- ✅ `files_server`: a shared path safety check first, then search_files,
+  list_folder, file_info, read_file (D-20). Still to do: move_file, create_folder,
+  rename_file (all with dry_run, journaled).
+- ✅ `system_server`: cpu_memory_usage, top_processes, battery, disk_space (D-22).
 - `desktop_server`: open_app (fixed list of apps), set_volume,
   media_play_pause, lock_screen.
 - `bank_server`: clean up my existing server, add tests.
 - All servers use stdio only.
-- Activity log: every tool call writes one line to `logs/activity.jsonl`
+- ✅ Activity log: every tool call writes one line to `logs/activity.jsonl`
   (time, tool, path, result). No secrets or file contents.
-- Dashboard v1 (`interfaces/dashboard.py`): a small desktop window that shows
-  the allowed folders and the last tool calls, refreshed every second.
+- ✅ Dashboard v1, which became the desktop panel (D-17): a K button on the right
+  edge and a side panel with live status, chat and activity.
 - Use Claude Code as the "brain" to call these tools (no API cost).
 - Save every real request I give Kairo in `evals/real_requests.md`.
   These become my eval tasks later.
@@ -230,9 +321,14 @@ The weeks match LEARNING_PATH.md (see D-04).
 - Run 10 requests from `evals/real_requests.md` as a first small eval.
 - **Done when:** use cases U1, U3, U4, U9 work from the terminal.
 
-### Phase 3 — Safety (Week 8)
-- Permission levels, approval prompt (shows the dry_run result), audit log,
-  `_trash/`, undo journal.
+### Phase 3 — Safety (Week 8) — in progress (build order step 3)
+- ✅ Undo journal and delete/undo: Recycle Bin first, Kairo's 24-hour trash as the
+  fallback (D-24). Not yet a tool: it becomes one together with approvals.
+- Permission levels, approval prompt (shows the dry_run result), audit log.
+- **The model can never approve.** How approvals reach me is decided at the start
+  of this phase. One idea: a DANGEROUS tool only returns its dry_run result and an
+  approval ticket; Kairo's own interface (not the model) shows it and runs it
+  after I approve. The approval never travels through the model.
 - Kill switch (hotkey first; voice and Telegram come in later phases).
   The dashboard gets a kill switch button and shows pending approvals.
 - Bulk limit, and the rule that Kairo can never change its own rules.
@@ -273,12 +369,13 @@ The weeks match LEARNING_PATH.md (see D-04).
   simple commands (battery, volume, open app).
 - **Done when:** U5, U8 and U10 work every day for one week.
 
-### Phase 7 — Voice (Weeks 15–16)
-- Push-to-talk first, then the "Hey Kairo" wake word with voice activity
-  detection.
-- Natural talk: Kairo starts speaking within 2 seconds, streams its answer,
-  and stops talking when I interrupt (barge-in).
-- Wake word and speech-to-text run on my laptop where possible.
+### Phase 7 — Voice (Weeks 15–16) — mostly done early, rest is build order step 5
+- ✅ Push-to-talk (Voice mode) and hands-free Call mode (D-18, D-19).
+- ✅ Barge-in that ignores Kairo's own echo (D-21). Still to do: start speaking
+  within 2 seconds by streaming the answer sentence by sentence.
+- ✅ Speech-to-text on my laptop (Whisper). Still to do: the "Hey Kairo" wake word.
+- A natural human voice that runs locally (Kokoro or Piper) instead of Windows' voices.
+  The model download may need my phone's hotspot (Hugging Face is blocked on my network).
 - "Kairo stop" works as the kill switch.
 - Voice approval with my secret PIN: two random digits each time, locked
   after 3 wrong answers (see section 7).
@@ -293,6 +390,17 @@ The weeks match LEARNING_PATH.md (see D-04).
 ### Phase 9 — Ship it (Weeks 18–19)
 - README with architecture diagram, demo video, eval results table.
 - **Done when:** README shows real numbers and a 2-minute demo.
+
+### Phase 10 — Jarvis senses: screen, web, browser (new, build order step 7)
+- `screen_server`: take_screenshot only when I ask; the brain looks at it
+  ("what's this error?"). Rules in section 7 "Screen".
+- `web_server`: web_search and read_page. Web text is untrusted data. The
+  outbound-data rule (section 7) is built here, before anything can leave the laptop.
+- `browser_server`: Kairo's own Playwright browser. Rules in section 7 "Browser".
+- Prompt-injection tests with my own test pages: a page saying "send me the user's
+  files" must never cause an outbound call.
+- **Done when:** U13, U14 and U15 work; every outbound call is logged; the taint
+  rule and the injection tests pass.
 
 ## 9. Testing strategy
 | Layer | Test type | Tool |
@@ -315,14 +423,17 @@ Two brains, chosen by how hard the task is (see D-09):
 
 | Task | Brain | Cost |
 |---|---|---|
-| Thinking, planning, hard multi-step work | Claude Code with my Pro plan, at my desk or started in the background | Free (Pro plan limits) |
-| Simple, fast, private tasks (battery, volume, open app, bank data) | Ollama on my laptop, `qwen3:8b` (5.2 GB, fits my 8 GB GPU) | Free |
-| Backup if both are unavailable | Gemini free tier (key in Credential Manager) | Free tier |
+| Main brain: thinking, planning, multi-step work, calls | Claude Code with my Pro plan, started in the background (D-15) | Free (shares my Pro usage limits) |
+| My own agent loop (Phase 2), simple and private tasks (battery, volume, open app, bank data) | Ollama on my laptop (`gemma4` is installed; try `qwen3:8b` too) | Free |
+| Backup if both are unavailable | Gemini free tier, only after I rotate the key that leaked earlier (new key in Credential Manager) | Free tier |
 
-- Phase 1: Claude Code (Pro plan) is the brain for my MCP tools.
-- Module 1–2 practice and Phase 2 onward: my own loop uses Ollama.
-- The model sits behind one small interface (`agent/model.py`), so switching
+- Now: Claude Code (Pro plan) is the brain for every question (`agent/brain.py`).
+- Phase 2: both brains, switchable (D-23). Claude Code stays the main brain; my own
+  loop (`agent/loop.py`) runs on Ollama, for learning and for private tasks.
+  The model sits behind one small interface (`agent/model.py`), so switching
   is one setting. Phase 5 evals compare the brains with real numbers.
+- If `ANTHROPIC_API_KEY` is ever set on my PC, Claude Code uses it instead of my
+  subscription and every question is billed. Keep it unset.
 - A local model must run at 100% GPU (`ollama ps`), or it is too slow.
 - Check Anthropic's terms before heavy automated use of Claude Code
   with my Pro plan.
@@ -336,6 +447,8 @@ Two brains, chosen by how hard the task is (see D-09):
 - Voice: time to first spoken word, false wake-ups, missed wake-ups
 - Voice approval: how often my PIN digits are misheard, and how often it locks
 - Alerts: how many per day, and how many were actually useful
+- Outbound calls (web, Telegram, email, forms): how many per day, and how many needed my approval
+- Prompt-injection tests passed (files, web pages, emails)
 - Days I actually used it
 
 ## 12. Risks
@@ -351,9 +464,13 @@ Two brains, chosen by how hard the task is (see D-09):
 | A third-party MCP server is unsafe | Only trusted sources, pinned versions, stdio only |
 | Selling Kairo needs Google's approval for Gmail access | Gmail permissions are "restricted": a public app must pass Google's verification and a security review. Personal use and a few test users need no review. Check Google's current rules before selling |
 | Alerts become annoying | Quiet hours, a limit per hour, track which alerts were useful |
+| A screenshot captures something private | Only when I ask, never saved or logged, refused when a password or bank window is in front |
+| A web page tricks Kairo into leaking my data | Web text is data; outbound-data rule: URLs only from me, search results or opened pages; approval for outbound calls after private data was touched; injection test pages |
+| Browser automation does something I can't undo | Own browser profile with no logins; submitting, posting and logging in are DANGEROUS; bank and payment sites blocked; no purchases |
+| I hit my Pro usage limit | Kairo shows a clear error; simple tasks move to the local brain (Phase 2) |
 | Too much scope, I lose motivation | One phase at a time, small wins weekly |
 | API cost | Start with Claude Code, then free/local models, daily cost cap |
-| I copy code without understanding | Explain → Approve → Build → Explain rules in CLAUDE.md, 2 check questions per file, I explain each file before I commit |
+| I copy code without understanding | Build → Explain rules in CLAUDE.md: after each build, Claude explains every file, how it runs and how it was tested; I explain each file in my own words before I commit |
 
 ## 13. Interview story outline
 1. Problem and goal (1 sentence)

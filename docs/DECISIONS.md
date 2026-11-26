@@ -181,6 +181,54 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-24: Delete = Windows Recycle Bin, with Kairo's 24-hour trash as the fallback (2026-11-26)
+- **Decision:** Kairo never erases a file itself. "Delete" sends it to the Windows Recycle
+  Bin, so I can restore it there like anything I delete. Kairo first checks the bin can
+  SAFELY keep it: a fixed drive, the bin not set to "delete immediately" (`NukeOnDelete`),
+  and the item smaller than the bin's limit (`MaxCapacity`, read from the registry). If not
+  (a USB stick, a huge file), it goes to Kairo's own trash, `%LOCALAPPDATA%\Kairo\Trash`,
+  and is removed for good after 24 hours (`TRASH_KEEP_HOURS` in config.py). The undo
+  journal (SQLite) lives next to it, in `%LOCALAPPDATA%\Kairo\journal.db`. After recycling,
+  Kairo finds the item in the bin (`$R`/`$I` files) and journals its exact place, so undo
+  restores the right one even if older files with the same name are in the bin. Undo takes
+  a journal number, never a path. The always-running panel empties old trash every hour.
+- **Other options:** `sandbox/_trash/` inside the kairo folder (the old plan: git ignores
+  it, but deleted personal files would sit inside a code project); only Kairo's own trash
+  (I could not restore from the familiar Recycle Bin); the `send2trash` library (I read its
+  source: it sets FOF_NOCONFIRMATION without FOF_WANTNUKEWARNING, so a file too big for the
+  bin would be silently deleted for good); keeping Kairo's trash forever.
+- **Why:** My choice: deleted files belong in the Recycle Bin I already know, and personal
+  data must stay out of the project folder. The checks matter because Windows does not
+  refuse what the bin cannot keep; it deletes it. Kairo calls Windows itself
+  (SHFileOperationW) with the nuke-warning flag as a second guard.
+- **Trade-off:** The 24-hour clean-up of Kairo's trash is a real permanent delete (my
+  choice). Windows may also drop the oldest Recycle Bin items when the bin is full (normal
+  Windows behaviour). Undo relies on Windows' `$Recycle.Bin` file format (tested with both
+  versions, and with my real Recycle Bin).
+
+### D-23: Plan update: Jarvis senses, safety core first, switchable brains (2026-11-26)
+- **Decision:** Four new abilities are added to the plan: see my screen (on request),
+  web search and reading, browser automation, and a natural local voice with a wake
+  word (moved earlier). Screen, web and browser become a new Phase 10, and each got its
+  safety rules in PROJECT_PLAN section 7 before any code: the outbound-data
+  ("lethal trifecta") rule, screen rules and browser rules. The build order changed:
+  the Phase 3 safety core (undo journal, `_trash`, approval tickets, kill switch, bulk
+  limit) comes next, before any tool that changes or sends anything. Phase numbers
+  stay the same; a build-order table in PROJECT_PLAN section 8 is the source of truth,
+  and LEARNING_PATH modules follow that order. For Phase 2, both brains stay,
+  switchable: Claude Code (Pro plan) as the main brain, my own loop on Ollama.
+- **Other options:** Keep the old order (agent loop before safety); add tools first
+  (desktop_server); go Ollama-only or pay for the API in my own loop.
+- **Why:** "More powerful than Jarvis" means more access, and more access means more
+  risk. Screen, web and browser together with my files give Kairo private data,
+  untrusted content and ways to send data out: the lethal trifecta. Writing the rules
+  first, and building approval and undo before any WRITE or outbound tool, keeps the
+  power safe. Keeping Claude Code as the main brain keeps quality high at no extra
+  cost, while my own loop on Ollama is where I learn how agent loops work.
+- **Trade-off:** WRITE tools and desktop_server wait until the safety core exists.
+  Screen and browser features send more of my data to the cloud brain, so the rules
+  limit them to when I ask.
+
 ### D-22: system_server, Kairo's second MCP server, and one shared tool runner (2026-11-24)
 - **Decision:** A new MCP server, `kairo-system` (`servers/system_server.py`), with four
   READ tools: `battery`, `cpu_memory_usage`, `top_processes` and `disk_space`. The numbers
