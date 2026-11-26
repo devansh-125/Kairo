@@ -89,6 +89,37 @@ Rule: 1 happy case + many edge cases.
 
 ---
 
+## agent → undo journal (D-24)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| J-01 | Record and read back | Record one delete | Same action, paths, place, time; stored in Kairo's data folder | | | test_journal.py |
+| J-02 | Newest first | Two changes | Newest first | | | test_journal.py |
+| J-03 | Undone hidden | Mark one undone | Hidden unless asked for | | | test_journal.py |
+| J-04 | Outside the repo | Real default settings | `%LOCALAPPDATA%\Kairo\journal.db`: not in the kairo folder, blocked for Kairo's tools | | | test_journal.py, test_config.py |
+
+## agent → delete and undo (D-24)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| T-01 | Delete to the Recycle Bin | A file on a fixed drive the bin can keep | Gone from its folder, in the Recycle Bin, journaled with its exact `$R` place | Real bin: Windows' Recycle Bin view listed it with its original folder | ✓ | test_trash.py |
+| T-02 | Undo from the Recycle Bin | Undo the newest delete | Back in its folder with its content; the bin no longer lists it; an older same-named file in the bin stays untouched | Real bin: restored, no leftovers | ✓ | test_trash.py |
+| T-03 | USB stick | Not a fixed drive | Kairo's trash, kept 24 hours | | | test_trash.py |
+| T-04 | Too big for the bin | Bigger than the bin's limit | Kairo's trash (Windows would delete it for good) | | | test_trash.py |
+| T-05 | Bin set to "delete immediately" | `NukeOnDelete=1` | Kairo's trash | | | test_trash.py |
+| T-06 | No bin settings | Registry has none for the drive | Kairo's trash | | | test_trash.py |
+| T-07 | Undo from Kairo's trash | | Back in its folder; the empty trash folder is tidied up | | | test_trash.py |
+| T-08 | 24-hour clean-up | Items 25 h and 23 h old, plus a folder Kairo did not make | Only the 25 h item is removed; the panel does it at start and hourly | | | test_trash.py, test_dashboard_window.py |
+| T-09 | Undo after clean-up | | Clear message: removed for good after 24 hours | | | test_trash.py |
+| T-10 | Undo never overwrites | A new file now has the old name | Refused; both files safe | | | test_trash.py |
+| T-11 | Dry run | `dry_run=True` | Says where it would go and why; nothing changes, nothing journaled | | | test_trash.py |
+| T-12 | Refusals | Whole sandbox, missing file, outside WRITE_ROOTS, Kairo itself | Refused with clear reasons | | | test_trash.py |
+| T-13 | Nothing to undo | No deletes, unknown number, undo twice | Clear messages | | | test_trash.py |
+| T-14 | Windows' formats and settings | `$I` file versions 1 and 2; real drive C: | Parsed correctly; C: is fixed with bin settings (read-only check) | | | test_trash.py |
+| T-15 | Folder size | A junction inside the folder | Size never counts what the junction points to | | | test_trash.py |
+| T-16 | Undo takes a number only | | No path argument: it can only move back what Kairo moved | | | test_trash.py |
+| T-17 | Windows says done, item missing | | Clear error; nothing journaled | | | test_trash.py |
+
 ## files_server → move_file
 
 | ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |

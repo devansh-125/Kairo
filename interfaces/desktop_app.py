@@ -5,18 +5,23 @@ Layer 5 (interface). Click the button to open or hide the panel. Drag the button
 up or down to move it. Right-click it to quit. The panel can be moved, resized
 or closed; the button stays. Only one copy runs at a time. It can never change
 Kairo's settings (D-17). Starts with Windows through a shortcut in the Startup folder.
+Because it is always running, it also empties Kairo's own trash of items older than
+24 hours, at start and every hour (D-24).
 Run:  .\\dashboard     (or: uv run python -m interfaces.desktop_app)
 """
 
 import ctypes
+import threading
 import tkinter as tk
 from collections.abc import Callable
 from ctypes import wintypes
 from datetime import datetime
+from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
 from agent.activity_log import log_file
+from agent.trash import purge_old_trash, trash_dir
 from interfaces.call_view import CallView
 from interfaces.chat_view import ChatView
 from interfaces.dashboard import (
@@ -24,6 +29,7 @@ from interfaces.dashboard import (
 )
 
 REFRESH_MS = 1000
+PURGE_EVERY_MS = 60 * 60 * 1000  # empty Kairo's old trash every hour
 MAX_EVENTS_KEPT = 5000
 
 # Sizes in normal (96-dpi) pixels. They are multiplied by ui_scale(), so they look the same at any Windows scaling.
@@ -114,6 +120,16 @@ class KairoApp:
         root.protocol("WM_DELETE_WINDOW", self.hide_panel)  # closing the panel only hides it
         self.hide_panel()
         self.refresh()
+        self.trash_folder = trash_dir()  # decided now, never later inside the thread (see DEVLOG)
+        self.purge_trash()
+
+    def purge_trash(self) -> None:
+        """Remove what has been in Kairo's own trash longer than 24 hours (D-24). Now, then every hour.
+
+        Runs in a background thread, so a big folder being removed never freezes the panel.
+        """
+        threading.Thread(target=_purge_quietly, args=(self.trash_folder,), daemon=True).start()
+        self.root.after(PURGE_EVERY_MS, self.purge_trash)
 
     def _build_panel(self, ask_function: Any, voice_factory: Any) -> None:
         root = self.root
@@ -287,6 +303,14 @@ def make_icon(size: int = 32) -> tk.PhotoImage:
             if color:
                 icon.put(color, (x, y))
     return icon
+
+
+def _purge_quietly(folder: Path) -> None:
+    """A failed clean-up (a file in use) is tried again next hour; it must never crash the panel."""
+    try:
+        purge_old_trash(folder=folder)
+    except OSError:
+        pass
 
 
 def already_running() -> bool:

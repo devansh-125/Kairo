@@ -8,7 +8,7 @@ import queue
 import time
 import tkinter as tk
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -368,3 +368,16 @@ def test_button_sits_on_the_right_edge(root: tk.Toplevel) -> None:
     app.launcher.window.update()
     assert app.launcher.x > root.winfo_screenwidth() // 2
     app.launcher.window.withdraw()
+
+
+def test_panel_empties_old_kairo_trash_when_it_starts(root: tk.Toplevel, temporary_data_dir: Path) -> None:
+    """T-08 (D-24): the always-running panel removes what has been in Kairo's own trash over 24 hours."""
+    old = temporary_data_dir / "Trash" / f"{datetime.now() - timedelta(hours=30):%Y%m%d-%H%M%S}-abc123"
+    new = temporary_data_dir / "Trash" / f"{datetime.now():%Y%m%d-%H%M%S}-def456"
+    for folder in (old, new):
+        folder.mkdir(parents=True)
+        (folder / "notes.txt").write_text("deleted earlier")
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    wait_until(root, lambda: not old.exists(), seconds=5)
+    assert new.exists()
