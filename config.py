@@ -19,9 +19,16 @@ SANDBOX: Path = PROJECT_ROOT / "sandbox"
 # The sandbox comes first, so relative paths still mean the sandbox.
 ALLOWED_ROOTS: list[Path] = [SANDBOX, Path("C:/"), Path("D:/")]
 
-# WRITE tools (move, rename, create) may only change things here, until the
-# undo journal and activity log exist. Widen this on purpose, later (D-16).
-WRITE_ROOTS: list[Path] = [SANDBOX]
+# Two zones (D-27):
+# 1. WRITE tools (move, rename, create folder) change things WITHOUT asking me (logged and
+#    undoable), so they stay here: the sandbox and my Desktop (D-26). The sandbox comes
+#    first, so relative paths still mean the sandbox.
+WRITE_ROOTS: list[Path] = [SANDBOX, Path.home() / "Desktop"]
+
+# 2. DANGEROUS actions, like delete, ask me EVERY time on a card that shows exactly what will
+#    happen (D-25), so they may reach anywhere READ can look, minus the same blocked areas.
+#    agent/trash.py also protects Windows' main folders, system files and Kairo itself.
+APPROVAL_ROOTS: list[Path] = [*ALLOWED_ROOTS]
 
 # My own private folders that Kairo must never touch, on top of the built-in blocked areas.
 # Example: Path(r"D:\Private")
@@ -35,3 +42,7 @@ DATA_DIR: Path = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "
 # "Delete" sends files to the Windows Recycle Bin. Only files the Recycle Bin cannot
 # safely keep go to Kairo's own trash instead, and are removed for good after this long.
 TRASH_KEEP_HOURS: int = 24
+
+# A DANGEROUS action waits this long for my approval, then its ticket expires (D-25):
+# a plan from an hour ago may no longer be true, so Kairo must ask again.
+APPROVAL_MINUTES: int = 10

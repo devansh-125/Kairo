@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from agent import trash
+from tests.fakes import install_fake_windows
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +18,7 @@ def temporary_activity_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch
 
 @pytest.fixture(autouse=True)
 def temporary_data_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Every test uses a temporary undo journal and trash, never the real ones in AppData (D-24)."""
+    """Every test uses a temporary undo journal, trash and approvals, never the real ones in AppData."""
     folder = tmp_path_factory.mktemp("kairo-data")
     monkeypatch.setenv("KAIRO_DATA_DIR", str(folder))
     return folder
@@ -26,7 +27,25 @@ def temporary_data_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: py
 @pytest.fixture(autouse=True)
 def no_real_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests must never put anything in my real Recycle Bin. A test that needs one uses a fake."""
-    def refuse(path: Path) -> None:
-        raise AssertionError(f"A test tried to use the real Recycle Bin with {path}")
+    def refuse(paths: list[Path]) -> None:
+        raise AssertionError(f"A test tried to use the real Recycle Bin with {paths}")
 
     monkeypatch.setattr(trash, "send_to_recycle_bin", refuse)
+
+
+@pytest.fixture
+def fake_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A fake fixed drive with a fake Recycle Bin (tests/fakes.py), for tests that delete things."""
+    return install_fake_windows(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def write_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A temporary sandbox: the only place deletes and undo may reach in a test (it replaces
+    APPROVAL_ROOTS), so relative paths like "Docs/notes.txt" never mean the real sandbox."""
+    root = tmp_path / "sandbox"
+    (root / "Docs").mkdir(parents=True)
+    (root / "Docs" / "notes.txt").write_text("hello")
+    (root / "Docs" / "plan.txt").write_text("plan")
+    monkeypatch.setattr(trash, "APPROVAL_ROOTS", [root])
+    return root

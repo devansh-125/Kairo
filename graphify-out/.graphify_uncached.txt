@@ -1,8 +1,0 @@
-C:\Users\Acer\Desktop\kairo\.claude\system-prompts\spec-workflow-starter.md
-C:\Users\Acer\Desktop\kairo\CLAUDE.md
-C:\Users\Acer\Desktop\kairo\README.md
-C:\Users\Acer\Desktop\kairo\docs\DECISIONS.md
-C:\Users\Acer\Desktop\kairo\docs\DEVLOG.md
-C:\Users\Acer\Desktop\kairo\docs\LEARNING_PATH.md
-C:\Users\Acer\Desktop\kairo\docs\PROJECT_PLAN.md
-C:\Users\Acer\Desktop\kairo\docs\TEST_CASES.md

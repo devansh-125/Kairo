@@ -11,13 +11,22 @@ from pathlib import Path
 
 import pytest
 from mcp import Client
+from mcp_types import ImageContent, TextContent
+from PIL import Image
 from mcp.client.stdio import StdioServerParameters
 
+from agent import approvals
 from config import PROJECT_ROOT
-from servers import files_logic
+from servers import files_logic, image_logic
 from servers.files_server import mcp
+from servers.image_logic import Word
 
 pytestmark = pytest.mark.anyio
+
+# Every tool declares its permission level (CLAUDE.md). Only READ tools are marked read-only.
+LEVELS = {"list_folder": "READ", "file_info": "READ", "search_files": "READ", "read_file": "READ",
+          "view_image": "READ", "recent_changes": "READ", "undo_delete": "WRITE", "delete_files": "DANGEROUS",
+          "delete_matching": "DANGEROUS"}
 
 
 @pytest.fixture
@@ -35,13 +44,40 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-async def test_server_offers_four_read_tools() -> None:
+async def test_server_offers_its_tools_with_their_levels() -> None:
+    """Each tool says READ, WRITE or DANGEROUS. AP-08: no tool can approve anything."""
     async with Client(mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert set(tools) == {"list_folder", "file_info", "search_files", "read_file"}
-    for tool in tools.values():
-        assert tool.annotations.read_only_hint is True
-        assert tool.meta == {"kairo_level": "READ"}
+    assert {name: tool.meta["kairo_level"] for name, tool in tools.items()} == LEVELS
+    for name, tool in tools.items():
+        assert tool.annotations.read_only_hint is (LEVELS[name] == "READ")
+    assert tools["delete_files"].annotations.destructive_hint is True
+    assert not any(word in name for name in tools for word in ("approve", "deny", "ticket"))
+
+
+async def test_delete_through_mcp_only_makes_a_ticket(write_sandbox: Path, fake_windows: dict,
+                                                      temporary_activity_log: Path) -> None:
+    """F-DEL-01 through MCP: the file stays; the model gets a ticket; the log says "waiting"."""
+    async with Client(mcp) as client:
+        result = await client.call_tool("delete_files", {"paths": ["Docs/notes.txt"]})
+    assert result.is_error is False
+    ticket = result.structured_content["ticket"]
+    assert result.structured_content["needs_approval"] is True
+    assert (write_sandbox / "Docs" / "notes.txt").exists()
+    line = json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert (line["tool"], line["level"], line["status"]) == ("delete_files", "DANGEROUS", "waiting")
+    assert line["summary"] == f"waiting for your approval (ticket {ticket}, 1 item)"
+
+
+async def test_after_my_approval_the_model_can_list_and_undo(write_sandbox: Path, fake_windows: dict) -> None:
+    """F-DEL-03 and F-DEL-04 through MCP. The approval itself happens outside MCP, as in the panel."""
+    async with Client(mcp) as client:
+        result = await client.call_tool("delete_files", {"paths": ["Docs/notes.txt"]})
+        approvals.approve(result.structured_content["ticket"], by="panel")  # my click, never the model
+        changes = (await client.call_tool("recent_changes", {})).structured_content["changes"]
+        undone = await client.call_tool("undo_delete", {"change_id": changes[0]["change_id"]})
+    assert undone.is_error is False
+    assert (write_sandbox / "Docs" / "notes.txt").read_text() == "hello"
 
 
 async def test_list_folder_through_mcp(sandbox: Path) -> None:
@@ -88,17 +124,38 @@ async def test_read_file_through_mcp_logs_lines_never_content(sandbox: Path, tem
     assert "TOP SECRET PLAN" not in log_text
 
 
-async def test_server_runs_as_a_real_stdio_process(temporary_activity_log: Path) -> None:
+async def test_view_image_through_mcp_sends_facts_then_the_picture(sandbox: Path, temporary_activity_log: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """F-IMG-16 and F-IMG-01: two blocks for the brain (text, then a JPEG); the log never says what it shows."""
+    monkeypatch.setattr(image_logic, "windows_ocr", lambda picture: [[Word("TOP-SECRET-PLAN", (5, 5, 90, 15))]])
+    Image.new("RGB", (4000, 3000), "white").save(sandbox / "photo.jpg")
+    async with Client(mcp) as client:
+        result = await client.call_tool("view_image", {"path": "photo.jpg"})
+    assert result.is_error is False
+    facts, picture = result.content
+    assert isinstance(facts, TextContent) and isinstance(picture, ImageContent)
+    assert json.loads(facts.text)["sent_size"] == "1568x1176"
+    assert "image_jpeg" not in facts.text
+    assert picture.mime_type == "image/jpeg"
+    log_text = temporary_activity_log.read_text(encoding="utf-8")
+    line = json.loads(log_text.splitlines()[-1])
+    assert (line["tool"], line["level"], line["status"], line["summary"]) == (
+        "view_image", "READ", "ok", "image 1568x1176 (from 4000x3000), 0 secrets covered")
+    assert "TOP-SECRET-PLAN" not in log_text
+
+
+async def test_server_runs_as_a_real_stdio_process(temporary_activity_log: Path, temporary_data_dir: Path) -> None:
     """Start files_server.py as its own process, like Claude Code does through .mcp.json."""
     server = StdioServerParameters(
         command=sys.executable,
-        args=[str(PROJECT_ROOT / "servers" / "files_server.py")],
+        args=[str(PROJECT_ROOT / "servers" / "files_server.py"), "--request", "test-question"],
         cwd=str(PROJECT_ROOT / "docs"),  # a different start folder must not matter (PS-11)
-        env={"KAIRO_LOG_FILE": str(temporary_activity_log)},  # never write to the real log
+        # never write to the real log, journal or approvals
+        env={"KAIRO_LOG_FILE": str(temporary_activity_log), "KAIRO_DATA_DIR": str(temporary_data_dir)},
     )
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
         result = await client.call_tool("list_folder", {"folder": r"C:\Windows"})
-    assert len(tools) == 4
+    assert len(tools) == len(LEVELS)
     assert result.is_error is True
     assert "Windows system folder" in result.content[0].text  # real settings: whole PC minus blocked areas

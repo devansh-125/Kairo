@@ -1,4 +1,4 @@
-"""Unit tests for agent/brain.py. Cases B-01 to B-06 in docs/TEST_CASES.md.
+"""Unit tests for agent/brain.py. Cases B-01 to B-10 in docs/TEST_CASES.md.
 
 These never call the real Claude: they check the command and the reply parsing.
 """
@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from agent import brain
+from agent import approvals, brain
 from agent.brain import BrainError, build_command, mcp_config, parse_reply
 from config import PROJECT_ROOT
+from servers import files_logic, files_server
 
 
 def value_after(command: list[str], flag: str) -> str:
@@ -65,6 +66,43 @@ def test_calls_ask_for_short_spoken_answers() -> None:
     assert value_after(spoken, "--tools") == ""  # every lock is still on in a call
 
 
+def test_each_question_tags_its_servers() -> None:
+    """B-09 (D-25): every server is started with "--request <id>", so a question's tickets can be found."""
+    for server in mcp_config("abc123")["mcpServers"].values():
+        assert server["args"][1:] == ["--request", "abc123"]
+    assert all(len(server["args"]) == 1 for server in mcp_config()["mcpServers"].values())
+    assert '"abc123"' in value_after(build_command("hi", request="abc123"), "--mcp-config")
+    assert files_server.request_from(["files_server.py", "--request", "abc123"]) == "abc123"
+    assert files_server.request_from(["files_server.py"]) == ""
+    assert files_server.request_from(["files_server.py", "--request"]) == ""
+
+
+def test_answer_brings_its_tickets_and_the_next_question_the_news(
+        monkeypatch: pytest.MonkeyPatch, write_sandbox: Path, fake_windows: dict, temporary_activity_log: Path) -> None:
+    """B-10 (D-25): the tickets a question made come back with its answer. After I decide, the next
+    question in the same chat starts with Kairo's note, exactly once, and the log keeps only my words."""
+    sent: list[str] = []
+
+    def fake_claude(question: str, session_id: str | None, spoken: bool = False, request: str = "") -> brain.Reply:
+        sent.append(question)
+        if question == "delete my notes":  # the model calls delete_files; its MCP server makes the ticket
+            files_logic.delete_files(["Docs/notes.txt"], request=request)
+        return brain.Reply("Please approve it in Kairo's window.", "session-1")
+
+    monkeypatch.setattr(brain, "_run_claude", fake_claude)
+    [ticket] = brain.ask("delete my notes").tickets
+    assert brain.ask("something else", "session-1").tickets == []  # only the question that asked gets it
+    approvals.approve(ticket.id, by="panel")
+    brain.ask("did it work?", "session-1")
+    brain.ask("thanks", "session-1")
+    assert sent[2].startswith(f"[Kairo: approval {ticket.id} (delete 1 item): Approved and done. notes.txt went")
+    assert sent[2].endswith("\n\ndid it work?")
+    assert sent[3] == "thanks"  # told once
+    logged = [json.loads(line)["text"] for line in temporary_activity_log.read_text(encoding="utf-8").splitlines()
+              if '"question"' in line]
+    assert logged == ["delete my notes", "something else", "did it work?", "thanks"]
+
+
 def test_claude_missing_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(brain.shutil, "which", lambda name: None)
     with pytest.raises(BrainError, match="not installed"):
@@ -74,7 +112,7 @@ def test_claude_missing_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> No
 def test_ask_logs_question_and_answer(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
     """L-07: the dashboard sees the question and that it was answered, but never the answer text."""
     monkeypatch.setattr(brain, "_run_claude",
-                        lambda question, session_id, spoken=False: brain.Reply("secret answer", "s1"))
+                        lambda question, session_id, spoken=False, request="": brain.Reply("secret answer", "s1"))
     brain.ask("find my resume")
     question, answer = [json.loads(line) for line in temporary_activity_log.read_text().splitlines()]
     assert question["event"] == "question" and question["text"] == "find my resume"
@@ -83,7 +121,7 @@ def test_ask_logs_question_and_answer(monkeypatch: pytest.MonkeyPatch, temporary
 
 
 def test_ask_logs_failures(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
-    def fail(question: str, session_id: str | None, spoken: bool = False) -> brain.Reply:
+    def fail(question: str, session_id: str | None, spoken: bool = False, request: str = "") -> brain.Reply:
         raise BrainError("usage limit reached")
 
     monkeypatch.setattr(brain, "_run_claude", fail)

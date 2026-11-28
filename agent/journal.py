@@ -3,8 +3,10 @@
 Layer 3 (safety). A small SQLite database at %LOCALAPPDATA%\\Kairo\\journal.db:
 outside the kairo folder (never pushed to GitHub) and inside AppData, which Kairo's
 tools can never open, so Kairo cannot edit or erase its own history. I can read it.
+Each row also remembers the approval that made it, so one undo can put back everything
+one approval deleted (D-28).
 Tests set KAIRO_DATA_DIR to a temporary folder, so they never touch the real journal.
-Tests: J-01 to J-04 in TEST_CASES.md.
+Tests: J-01 to J-06 in TEST_CASES.md.
 """
 
 import os
@@ -24,7 +26,8 @@ CREATE TABLE IF NOT EXISTS changes (
     old_path  TEXT NOT NULL,   -- where the file was
     new_path  TEXT NOT NULL,   -- where it went (inside the Recycle Bin, or Kairo's trash)
     place     TEXT NOT NULL,   -- "recycle_bin" or "kairo_trash"
-    undone_at TEXT             -- when it was undone (empty = not undone)
+    undone_at TEXT,            -- when it was undone (empty = not undone)
+    approval  INTEGER          -- the approval ticket that made this change (D-28)
 )
 """
 
@@ -40,6 +43,7 @@ class Change:
     new_path: Path
     place: str
     undone: bool
+    approval: int | None = None
 
 
 def data_dir() -> Path:
@@ -51,14 +55,21 @@ def journal_file() -> Path:
     return data_dir() / "journal.db"
 
 
-def record(action: str, old_path: Path, new_path: Path, place: str, now: datetime | None = None) -> int:
+def record(action: str, old_path: Path, new_path: Path, place: str, now: datetime | None = None,
+           approval: int | None = None) -> int:
     """Write one change. Returns its id (the number used to undo it)."""
+    return record_many([(action, old_path, new_path, place)], now, approval)[0]
+
+
+def record_many(rows: list[tuple[str, Path, Path, str]], now: datetime | None = None,
+                approval: int | None = None) -> list[int]:
+    """Write many changes in ONE transaction (thousands take a moment, not minutes). Returns their ids."""
     when = (now or datetime.now()).isoformat(timespec="seconds")
     with closing(_connect()) as database, database:
-        cursor = database.execute(
-            "INSERT INTO changes (time, action, old_path, new_path, place) VALUES (?, ?, ?, ?, ?)",
-            (when, action, str(old_path), str(new_path), place))
-        return int(cursor.lastrowid or 0)
+        return [int(database.execute(
+            "INSERT INTO changes (time, action, old_path, new_path, place, approval) VALUES (?, ?, ?, ?, ?, ?)",
+            (when, action, str(old_path), str(new_path), place, approval)).lastrowid or 0)
+            for action, old_path, new_path, place in rows]
 
 
 def get(change_id: int) -> Change | None:
@@ -75,10 +86,21 @@ def latest(limit: int = 10, include_undone: bool = False) -> list[Change]:
     return [_to_change(row) for row in rows]
 
 
+def for_approval(approval: int) -> list[Change]:
+    """Every change one approval made, oldest first."""
+    with closing(_connect()) as database:
+        rows = database.execute("SELECT * FROM changes WHERE approval = ? ORDER BY id", (approval,)).fetchall()
+    return [_to_change(row) for row in rows]
+
+
 def mark_undone(change_id: int, now: datetime | None = None) -> None:
+    mark_undone_many([change_id], now)
+
+
+def mark_undone_many(change_ids: list[int], now: datetime | None = None) -> None:
     when = (now or datetime.now()).isoformat(timespec="seconds")
     with closing(_connect()) as database, database:
-        database.execute("UPDATE changes SET undone_at = ? WHERE id = ?", (when, change_id))
+        database.executemany("UPDATE changes SET undone_at = ? WHERE id = ?", [(when, number) for number in change_ids])
 
 
 def _connect() -> sqlite3.Connection:
@@ -87,10 +109,13 @@ def _connect() -> sqlite3.Connection:
     database = sqlite3.connect(journal_file())
     database.row_factory = sqlite3.Row
     database.execute(SCHEMA)
+    columns = {row["name"] for row in database.execute("PRAGMA table_info(changes)")}
+    if "approval" not in columns:  # a journal made before D-28 gets the new column
+        database.execute("ALTER TABLE changes ADD COLUMN approval INTEGER")
     return database
 
 
 def _to_change(row: sqlite3.Row) -> Change:
     return Change(id=row["id"], time=datetime.fromisoformat(row["time"]), action=row["action"],
                   old_path=Path(row["old_path"]), new_path=Path(row["new_path"]), place=row["place"],
-                  undone=row["undone_at"] is not None)
+                  undone=row["undone_at"] is not None, approval=row["approval"])

@@ -1,17 +1,31 @@
 """Kairo in the terminal: you type, Kairo answers.
 
 Layer 5 (interface). It only talks to you; the thinking happens in agent/brain.py.
+When an answer asks for a DANGEROUS action, the terminal shows the plan from the
+ticket and asks me. Only my typed "yes" approves (D-25).
 Run from the kairo folder:   uv run python -m interfaces.terminal   (or just: kairo)
 """
 
+import sys
+from collections.abc import Callable
+from dataclasses import replace
+
+from agent import approvals
+from agent.approvals import ApprovalError, Ticket
 from agent.brain import BrainError, Reply, ask
-from config import ALLOWED_ROOTS, WRITE_ROOTS
+from config import ALLOWED_ROOTS, APPROVAL_ROOTS, SANDBOX, WRITE_ROOTS
 
 EXIT_WORDS = {"exit", "quit", "bye"}
+YES_WORDS = {"yes", "y"}
+TERMINAL_LINES = 40  # a long plan shows this many lines first
 
 
 def main() -> None:
     """Read a question, ask the brain, print the answer. Repeat until you type exit."""
+    # When the output is not a real console (a pipe, a file, some terminals), Windows uses an old
+    # text encoding that has no "→" or emoji, and printing them would crash. Show "?" instead.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     print_welcome()
     session_id: str | None = None
     while True:
@@ -28,14 +42,55 @@ def main() -> None:
             continue
         session_id = reply.session_id  # remember the conversation for the next question
         print(f"Kairo: {reply.text}\n")
+        for ticket in reply.tickets:  # DANGEROUS actions waiting for my OK (D-25)
+            decide(ticket)
     print("Kairo: Bye!")
+
+
+def decide(ticket: Ticket, read: Callable[[str], str] | None = None) -> None:
+    """Show the plan from the ticket and ask me. Only "yes" approves; "list" shows every line of
+    a long plan first; anything else refuses."""
+    print(approval_box(ticket))
+    answer = "list"
+    while answer == "list":
+        try:
+            answer = (read or input)("  Approve? Type yes or no (or list): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer == "list":
+            print(approval_box(ticket, every_line=True))
+    try:
+        if answer in YES_WORDS:
+            result = approvals.approve(ticket.id, by="terminal")
+            print(f"  {approvals.status_text(replace(ticket, status='done', result=result))}\n")
+        else:
+            approvals.deny(ticket.id, by="terminal")
+            print("  OK, I won't. Nothing was changed.\n")
+    except ApprovalError as error:  # expired, already used, or things changed
+        print(f"  Not done: {error}\n")
+
+
+def approval_box(ticket: Ticket, every_line: bool = False) -> str:
+    """The plan exactly as stored in the ticket, never the AI's words. A long plan (thousands of
+    files, D-28) shows its first lines; "list" shows all of them."""
+    description = approvals.describe(ticket)
+    shown = description.lines if every_line else description.lines[:TERMINAL_LINES]
+    lines = [f"  +-- Kairo needs your OK (approval {ticket.id}, until {ticket.expires:%H:%M}) ---",
+             f"  | {description.title}"]
+    lines += [f"  |   {line}" for line in shown]
+    if len(description.lines) > len(shown):
+        lines.append(f"  |   ... and {len(description.lines) - len(shown):,} more lines. Type list to see them all.")
+    lines += [f"  | {description.footer}", "  +" + "-" * 60]
+    return "\n".join(lines)
 
 
 def print_welcome() -> None:
     """Show who Kairo is, where it may look, where it may change things, and what is blocked."""
     print("Kairo is ready. Type your question, or 'exit' to stop.")
     print(f"  Can look in:    {', '.join(str(root) for root in ALLOWED_ROOTS[1:])}")
-    print(f"  Can change:     {', '.join(str(root) for root in WRITE_ROOTS)}")
+    print(f"  Can delete:     {', '.join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX)}"
+          " (only after you type yes)")
+    print(f"  Can change:     {', '.join(str(root) for root in WRITE_ROOTS)} (without asking)")
     print("  Always blocked: secrets, Windows system folders, other users, Kairo itself")
     print()
 

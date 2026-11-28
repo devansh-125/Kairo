@@ -1,25 +1,34 @@
 """Kairo's "delete": Kairo never erases a file itself (D-24).
 
-Layer 3 (safety). What happens when Kairo deletes something:
-1. The same gate as every tool (check_path with WRITE_ROOTS), and never a whole allowed folder.
+Layer 3 (safety). What happens when Kairo deletes something (always after my approval, D-25):
+1. The same gate as every tool: check_path with APPROVAL_ROOTS (anywhere READ can look, minus
+   the blocked areas, D-27). Never a whole drive or allowed folder, never one of Windows' main
+   folders itself (home, Desktop, Documents, Downloads...: what is INSIDE them is fine), never a
+   Windows system file, never a link (it would delete what the link points to), and never a
+   folder that holds part of Kairo or a folder I blocked.
 2. The Windows Recycle Bin, if it can SAFELY keep the item: a normal fixed drive, its bin
    is not set to "delete immediately", and the item is smaller than the bin's size limit.
    (Windows does not refuse what does not fit: it silently deletes it for good. See DEVLOG.)
    I can restore it myself from the Recycle Bin, like any file I delete.
 3. Otherwise Kairo's own trash, %LOCALAPPDATA%\\Kairo\\Trash (outside the kairo folder, never
-   on GitHub), where it is removed for good after TRASH_KEEP_HOURS (24 hours).
-Every delete is written to the undo journal, and undo() puts the item back.
-Tests: T-01 to T-17 in TEST_CASES.md. Tests never use the real Recycle Bin (tests/conftest.py).
+   on GitHub), where it is removed for good after TRASH_KEEP_HOURS (24 hours). From another
+   drive that means copying it first, so it is refused if the copy would leave C: too full.
+Every delete is written to the undo journal, and undo() puts the item back. delete_many() and
+undo_approval() do the same for thousands of items at once, fast (D-28).
+Tests: T-01 to T-29 in TEST_CASES.md. Tests never use the real Recycle Bin (tests/conftest.py).
 """
 
 import ctypes
 import os
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import time
+import uuid
 import winreg
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -28,7 +37,7 @@ from typing import Any
 
 from agent import journal
 from agent.activity_log import log_event
-from config import TRASH_KEEP_HOURS, WRITE_ROOTS
+from config import APPROVAL_ROOTS, EXTRA_BLOCKED, PROJECT_ROOT, TRASH_KEEP_HOURS
 from servers.path_safety import check_path
 
 DRIVE_FIXED = 3  # Windows drive types: 2 = removable (USB stick), 3 = fixed, 4 = network, 5 = CD
@@ -44,6 +53,28 @@ FILETIME_TO_UNIX = 116_444_736_000_000_000  # Windows counts 100-nanosecond step
 STAMP_FORMAT = "%Y%m%d-%H%M%S"
 NO_CONSOLE_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# Windows' main folders for me (its "known folders"). Kairo may delete what is inside them,
+# never the folder itself. Asked from Windows, so a Documents moved to OneDrive or D: counts too.
+MAIN_FOLDERS = {
+    "Profile": "5E6C858F-0E22-4760-9AFE-EA3317B67173",  # my home folder, C:\Users\Acer
+    "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
+    "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
+    "Downloads": "374DE290-123F-4565-9164-39C4925E467B",
+    "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB",
+    "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
+    "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
+    "OneDrive": "A52BBA46-E9E1-435F-B3D9-28DAA648C0F6",
+}
+
+# Moving into Kairo's trash from another drive copies everything first. Keep this much free.
+KAIRO_TRASH_SPARE_BYTES = 2 * 1024**3
+
+# delete_many() hands the Recycle Bin this many items per Windows call (D-28).
+RECYCLE_GROUP = 500
+
+# How many Recycle Bin info files are read at the same time (see recycle_bin_items).
+BIN_READERS = 16
+
 
 class TrashError(ValueError):
     """An expected problem, like deleting a whole allowed folder. The message is written for the model."""
@@ -58,14 +89,22 @@ def delete(path: str, dry_run: bool = False, allowed_roots: list[Path] | None = 
 
     dry_run=True changes nothing and only says where it would go, and why.
     """
-    roots = WRITE_ROOTS if allowed_roots is None else allowed_roots
+    roots = APPROVAL_ROOTS if allowed_roots is None else allowed_roots
     full_path = check_path(path, roots)
-    _refuse_whole_folders(full_path, roots)
+    _refuse_links(path, roots)
+    _refuse_too_much(full_path, roots)
     if not full_path.exists():
         raise TrashError(f"Not found: {full_path}")
-    recyclable, why = can_recycle(full_path)
+    _refuse_windows_files(full_path)
+    files, size = measure(full_path)
+    recyclable, why = can_recycle(full_path, size)
+    if not recyclable:
+        _check_room_in_kairo_trash(full_path, size)
     place = "recycle_bin" if recyclable else "kairo_trash"
-    plan: dict[str, Any] = {"path": str(full_path), "place": place, "why": why}
+    kind = "folder" if full_path.is_dir() else "file"
+    plan: dict[str, Any] = {"path": str(full_path), "kind": kind, "size_bytes": size, "place": place, "why": why}
+    if kind == "folder":
+        plan["files"] = files  # so I see how much a folder holds before I approve (D-25)
     if place == "kairo_trash":
         plan["kept_for_hours"] = TRASH_KEEP_HOURS
     if dry_run:
@@ -77,27 +116,65 @@ def delete(path: str, dry_run: bool = False, allowed_roots: list[Path] | None = 
     return {"dry_run": False, "change_id": change_id, **plan}
 
 
+def delete_many(paths: list[str], allowed_roots: list[Path] | None = None, now: datetime | None = None,
+                approval: int | None = None) -> dict[str, Any]:
+    """Delete many items with the same checks as delete(), but fast (D-28): the Recycle Bin gets them
+    in groups (one Windows call per group, like selecting them all in File Explorer), Kairo looks in
+    the bin once per group, and the journal writes them all at once. One failure never stops the rest."""
+    plans, failed = [], []
+    for path in paths:
+        try:
+            plans.append(delete(path, dry_run=True, allowed_roots=allowed_roots))
+        except (ValueError, OSError) as error:  # gone, refused, or unreadable since the plan was made
+            failed.append({"path": path, "error": str(error)})
+    purge_old_trash(now)
+    moved: list[tuple[Path, Path, str]] = []
+    known: dict[str, tuple[Path, float] | None] = {}  # Recycle Bin info files already read
+    for group in _recycle_groups([plan for plan in plans if plan["place"] == "recycle_bin"]):
+        moved += _recycle_group(group, failed, known)
+    for plan in (plan for plan in plans if plan["place"] == "kairo_trash"):
+        try:
+            moved.append((Path(plan["path"]), _move_to_kairo_trash(Path(plan["path"]), now), "kairo_trash"))
+        except OSError as error:
+            failed.append({"path": plan["path"], "error": str(error)})
+    ids = journal.record_many([("delete", old, new, place) for old, new, place in moved], now, approval)
+    done = [{"path": str(old), "place": place, "change_id": number} for (old, _new, place), number in zip(moved, ids)]
+    return {"done": done, "failed": failed}
+
+
 def undo(change_id: int | None = None, allowed_roots: list[Path] | None = None,
          now: datetime | None = None) -> dict[str, Any]:
     """Put a deleted item back where it was. Without a number: the newest delete not undone yet.
 
-    It takes a journal number, never a path, so it can only ever move back what Kairo itself moved.
+    It takes a journal number, never a path, so it can only ever move back what Kairo itself moved
+    (after my approval), to exactly where it was. That is why it needs no approval itself.
     """
-    roots = WRITE_ROOTS if allowed_roots is None else allowed_roots
+    roots = APPROVAL_ROOTS if allowed_roots is None else allowed_roots
     change = _change_to_undo(change_id)
-    check_path(str(change.old_path), roots)  # the old place must still be one Kairo may change
-    if change.old_path.exists():
-        raise TrashError(f"Cannot undo: something is already at {change.old_path}. Kairo never overwrites.")
-    if not change.new_path.exists():
-        raise TrashError(_gone_message(change))
-    change.old_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(change.new_path), str(change.old_path))
-    if change.place == "recycle_bin":
-        _bin_info_file(change.new_path).unlink(missing_ok=True)  # so the Recycle Bin no longer lists it
-    else:
-        _remove_if_empty(change.new_path.parent)
+    _restore(change, roots)
     journal.mark_undone(change.id, now)
     return {"restored": str(change.old_path), "from": change.place, "change_id": change.id}
+
+
+def undo_approval(approval: int, allowed_roots: list[Path] | None = None,
+                  now: datetime | None = None) -> dict[str, Any]:
+    """Put back EVERYTHING one approval deleted (like "undo that" after deleting 3,000 screenshots).
+    Each item follows the same rules as undo(): same place, never overwriting. One that cannot come
+    back is reported; the others still come back."""
+    roots = APPROVAL_ROOTS if allowed_roots is None else allowed_roots
+    changes = [change for change in journal.for_approval(approval) if not change.undone]
+    if not changes:
+        raise TrashError(f"Nothing from approval {approval} is left to undo.")
+    restored, failed = [], []
+    for change in changes:
+        try:
+            _restore(change, roots)
+        except (ValueError, OSError) as error:
+            failed.append({"path": str(change.old_path), "error": str(error)})
+        else:
+            restored.append(change.id)
+    journal.mark_undone_many(restored, now)
+    return {"approval": approval, "restored_count": len(restored), "failed": failed}
 
 
 def purge_old_trash(now: datetime | None = None, folder: Path | None = None) -> int:
@@ -128,7 +205,7 @@ def trash_dir() -> Path:
 # ---------- Can the Recycle Bin safely keep it? ----------
 
 
-def can_recycle(path: Path) -> tuple[bool, str]:
+def can_recycle(path: Path, size_bytes: int | None = None) -> tuple[bool, str]:
     """(True, why) if the Windows Recycle Bin can safely keep this, else (False, why not)."""
     drive = path.drive.upper()
     if drive_type(drive + "\\") != DRIVE_FIXED:
@@ -139,7 +216,7 @@ def can_recycle(path: Path) -> tuple[bool, str]:
     limit_mb, delete_immediately = settings
     if delete_immediately:
         return False, f"the Recycle Bin on {drive} is set to delete files immediately"
-    size_mb = size_of(path) / (1024 * 1024)
+    size_mb = (size_of(path) if size_bytes is None else size_bytes) / (1024 * 1024)
     if size_mb >= limit_mb:
         return False, f"it is {size_mb:,.0f} MB, bigger than the Recycle Bin's limit on {drive} ({limit_mb:,} MB)"
     return True, f"the Recycle Bin on {drive} can keep it"
@@ -148,6 +225,30 @@ def can_recycle(path: Path) -> tuple[bool, str]:
 def drive_type(root: str) -> int:
     """Windows' type for a drive like "C:\\" (see DRIVE_FIXED)."""
     return int(ctypes.windll.kernel32.GetDriveTypeW(root))
+
+
+def free_bytes(root: str) -> int:
+    """Free space on a drive like "C:\\"."""
+    return shutil.disk_usage(root).free
+
+
+@lru_cache(maxsize=1)
+def main_folders() -> frozenset[str]:
+    """Windows' main folders for me (see MAIN_FOLDERS), wherever they really are. Lowercase, so a
+    path in other letter case still matches (Windows ignores case)."""
+    folders = {Path.home(), *(Path.home() / name for name in MAIN_FOLDERS if name != "Profile")}
+    folders |= {found for guid in MAIN_FOLDERS.values() if (found := known_folder(guid))}
+    return frozenset(os.path.normcase(str(folder.resolve())) for folder in folders)
+
+
+def known_folder(guid: str) -> Path | None:
+    """Where Windows keeps one of my main folders (SHGetKnownFolderPath), or None."""
+    folder_id = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(guid).bytes_le)
+    found = ctypes.c_wchar_p()
+    result = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(found))
+    path = Path(found.value) if result == 0 and found.value else None
+    ctypes.windll.ole32.CoTaskMemFree(found)  # Windows says: always free it, found or not
+    return path
 
 
 def bin_settings(root: str) -> tuple[int, bool] | None:
@@ -171,9 +272,14 @@ def bin_settings(root: str) -> tuple[int, bool] | None:
 
 def size_of(path: Path) -> int:
     """Bytes in a file, or in everything inside a folder. Never follows links into other folders."""
+    return measure(path)[1]
+
+
+def measure(path: Path) -> tuple[int, int]:
+    """(number of files, bytes) in a file or in everything inside a folder. Never follows links."""
     if not path.is_dir() or path.is_symlink() or path.is_junction():
-        return path.lstat().st_size
-    total = 0
+        return 1, path.lstat().st_size
+    files = total = 0
     folders = [path]
     while folders:
         try:
@@ -186,8 +292,9 @@ def size_of(path: Path) -> int:
             if entry.is_dir():
                 folders.append(Path(entry.path))
             else:
+                files += 1
                 total += entry.stat(follow_symlinks=False).st_size
-    return total
+    return files, total
 
 
 # ---------- The Windows Recycle Bin ----------
@@ -201,31 +308,68 @@ class _FileOperation(ctypes.Structure):
                 ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
 
 
-def send_to_recycle_bin(path: Path) -> None:
-    """Ask Windows to move one file or folder to the Recycle Bin, like pressing Delete in File Explorer."""
-    operation = _FileOperation(wFunc=FO_DELETE, pFrom=str(path) + "\0", fFlags=RECYCLE_FLAGS)  # list ends with 2 zeros
+def send_to_recycle_bin(paths: list[Path]) -> None:
+    """Ask Windows to move files or folders to the Recycle Bin in ONE call, like selecting them all
+    in File Explorer and pressing Delete. Some may still move if the call fails: callers check."""
+    names = "".join(str(path) + "\0" for path in paths)  # a list of names; ctypes adds the final zero
+    operation = _FileOperation(wFunc=FO_DELETE, pFrom=names, fFlags=RECYCLE_FLAGS)
     result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
     if result != 0 or operation.fAnyOperationsAborted:
-        raise TrashError(f"Windows could not move {path.name} to the Recycle Bin (error {result}).")
+        what = paths[0].name if len(paths) == 1 else f"all {len(paths)} items"
+        raise TrashError(f"Windows could not move {what} to the Recycle Bin (error {result}).")
 
 
 def find_in_recycle_bin(original: Path, since: float) -> Path | None:
-    """The Recycle Bin's copy of an item deleted after `since` (a Unix time), the newest one.
+    """The Recycle Bin's copy of an item deleted after `since` (a Unix time), the newest one."""
+    return recycle_bin_items(original.drive, since).get(os.path.normcase(str(original)))
+
+
+def recycle_bin_items(drive: str, since: float,
+                      known: dict[str, tuple[Path, float] | None] | None = None) -> dict[str, Path]:
+    """Everything deleted to a drive's Recycle Bin after `since` (a Unix time): {original path: item}.
+    `known` remembers info files already read, so the next group of a big delete never reads them again.
 
     For each deleted item, Windows keeps two files in X:\\$Recycle.Bin\\<my user id>\\:
     $Rxxxxxx.ext is the item itself; $Ixxxxxx.ext says where it came from and when.
+    ONE look at the bin for a whole group (D-28): looking again for every file got slower and
+    slower as the bin filled up. Info files older than `since` are skipped without being opened,
+    and the fresh ones are read BIN_READERS at a time: Windows' antivirus checks each new info
+    file on its first open (measured: about 20 ms each one by one, about 2 ms each 16 at a time).
     """
-    newest: tuple[float, Path] | None = None
-    for info_file in recycle_bin_folder(original.drive).glob("$I*"):
-        try:
-            deleted_from, deleted_at = read_bin_info(info_file.read_bytes())
-        except (OSError, ValueError, struct.error):
+    known = {} if known is None else known
+    try:
+        entries = list(os.scandir(recycle_bin_folder(drive)))
+    except OSError:
+        return {}
+    fresh = [entry.path for entry in entries
+             if entry.name.startswith("$I") and entry.path not in known and _changed_since(entry, since)]
+    with ThreadPoolExecutor(max_workers=BIN_READERS) as pool:
+        known.update(zip(fresh, pool.map(_read_info, map(Path, fresh)), strict=True))
+    newest: dict[str, tuple[float, Path]] = {}
+    for info_path, info in known.items():
+        if info is None:
             continue
-        item = info_file.with_name("$R" + info_file.name[2:])
-        if deleted_at >= since and _same_path(deleted_from, original) and item.exists():
-            if newest is None or deleted_at > newest[0]:
-                newest = (deleted_at, item)
-    return newest[1] if newest else None
+        deleted_from, deleted_at = info
+        item = Path(info_path).with_name("$R" + Path(info_path).name[2:])
+        key = os.path.normcase(str(deleted_from))
+        if deleted_at >= since and item.exists() and (key not in newest or deleted_at > newest[key][0]):
+            newest[key] = (deleted_at, item)
+    return {key: item for key, (_when, item) in newest.items()}
+
+
+def _changed_since(entry: os.DirEntry[str], since: float) -> bool:
+    try:
+        return entry.stat().st_mtime >= since
+    except OSError:
+        return False
+
+
+def _read_info(info_file: Path) -> tuple[Path, float] | None:
+    """One $I file, or None if it cannot be read (it is then simply not ours)."""
+    try:
+        return read_bin_info(info_file.read_bytes())
+    except (OSError, ValueError, struct.error):
+        return None
 
 
 def read_bin_info(data: bytes) -> tuple[Path, float]:
@@ -265,12 +409,61 @@ def user_sid() -> str:
 def _recycle(path: Path) -> Path:
     """Send to the Recycle Bin, then find it there, so undo knows exactly which item is ours."""
     started = time.time() - 5  # a little earlier, in case the clocks differ slightly
-    send_to_recycle_bin(path)
+    send_to_recycle_bin([path])
     found = find_in_recycle_bin(path, since=started)
     if found is None:
         raise TrashError(f"Windows says {path.name} went to the Recycle Bin, but Kairo cannot find it there. "
                          "Please check the Recycle Bin yourself.")
     return found
+
+
+def _recycle_groups(plans: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Groups of at most RECYCLE_GROUP items, each on one drive (each drive has its own Recycle Bin)."""
+    by_drive: dict[str, list[dict[str, Any]]] = {}
+    for plan in plans:
+        by_drive.setdefault(Path(plan["path"]).drive.upper(), []).append(plan)
+    return [items[start:start + RECYCLE_GROUP] for items in by_drive.values()
+            for start in range(0, len(items), RECYCLE_GROUP)]
+
+
+def _recycle_group(group: list[dict[str, Any]], failed: list[dict[str, Any]],
+                   known: dict[str, tuple[Path, float] | None]) -> list[tuple[Path, Path, str]]:
+    """Send one group to the Recycle Bin in one call, then find each item there with ONE look.
+    What Windows did not move is added to `failed`; the rest is returned as (old, new, place)."""
+    originals = [Path(plan["path"]) for plan in group]
+    started = time.time() - 5
+    problem = ""
+    try:
+        send_to_recycle_bin(originals)
+    except TrashError as error:  # some items may still have moved: check each one below
+        problem = str(error)
+    found = recycle_bin_items(originals[0].drive, since=started, known=known)
+    moved = []
+    for original in originals:
+        item = found.get(os.path.normcase(str(original)))
+        if item is not None:
+            moved.append((original, item, "recycle_bin"))
+        elif original.exists():
+            failed.append({"path": str(original), "error": problem or "Windows did not move it to the Recycle Bin."})
+        else:
+            failed.append({"path": str(original), "error": "Windows moved it, but Kairo cannot find it in the "
+                                                           "Recycle Bin. Please check the Recycle Bin yourself."})
+    return moved
+
+
+def _restore(change: journal.Change, roots: list[Path]) -> None:
+    """Move one deleted item back to exactly where it was. Never overwrites anything."""
+    check_path(str(change.old_path), roots)  # the old place must still be one Kairo may change
+    if change.old_path.exists():
+        raise TrashError(f"Cannot undo: something is already at {change.old_path}. Kairo never overwrites.")
+    if not change.new_path.exists():
+        raise TrashError(_gone_message(change))
+    change.old_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(change.new_path), str(change.old_path))
+    if change.place == "recycle_bin":
+        _bin_info_file(change.new_path).unlink(missing_ok=True)  # so the Recycle Bin no longer lists it
+    else:
+        _remove_if_empty(change.new_path.parent)
 
 
 def _move_to_kairo_trash(path: Path, now: datetime | None) -> Path:
@@ -282,10 +475,56 @@ def _move_to_kairo_trash(path: Path, now: datetime | None) -> Path:
     return target
 
 
-def _refuse_whole_folders(full_path: Path, roots: list[Path]) -> None:
-    """Never delete an allowed folder itself (like the whole sandbox) or a whole drive."""
-    if full_path.parent == full_path or any(full_path == root.resolve() for root in roots):
+def _refuse_too_much(full_path: Path, roots: list[Path]) -> None:
+    """Never a whole drive or allowed folder; never a folder that holds part of Kairo (Kairo's folder
+    sits on my Desktop, D-26) or a folder I blocked; never one of Windows' main folders itself (D-27)."""
+    if full_path.parent == full_path or any(full_path == _resolved(str(root)) for root in roots):
         raise TrashError(f"Refused: {full_path} is a whole allowed folder or drive. Kairo will not delete it.")
+    for part in (PROJECT_ROOT, journal.data_dir()):
+        if _resolved(str(part)).is_relative_to(full_path):
+            raise TrashError(f"Refused: {full_path} holds part of Kairo ({part}). Kairo will not delete it.")
+    for blocked in EXTRA_BLOCKED:
+        if _resolved(str(blocked)).is_relative_to(full_path):
+            raise TrashError(f"Refused: {full_path} holds {blocked}, which you blocked in config.py.")
+    if os.path.normcase(str(full_path)) in main_folders():
+        raise TrashError(f"Refused: {full_path} is one of your main Windows folders. Kairo can delete "
+                         "what is inside it, never the folder itself.")
+
+
+@lru_cache(maxsize=32)
+def _resolved(folder: str) -> Path:
+    """A folder's real full path, worked out once. A big delete asks for Kairo's own folders for
+    every item: resolving them each time cost 3 of 21 seconds for 990 files (D-28)."""
+    return Path(folder).resolve()
+
+
+def _refuse_links(path: str, roots: list[Path]) -> None:
+    """Never delete a link (a symlink or junction, like "My Music" inside Documents). check_path
+    follows links to where they point, so Kairo would delete the FOLDER IT POINTS TO, not the link."""
+    given = Path(path)
+    candidate = given if given.is_absolute() else roots[0] / given
+    if candidate.is_symlink() or candidate.is_junction():
+        raise TrashError(f"Refused: {candidate} is a link to {candidate.resolve()}. Kairo does not delete links, "
+                         "because that would delete the folder the link points to.")
+
+
+def _refuse_windows_files(full_path: Path) -> None:
+    """Never a file or folder Windows marks as its own (the "system" mark: desktop.ini, pagefile.sys...)."""
+    if os.stat(full_path, follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_SYSTEM:
+        raise TrashError(f"Refused: {full_path} is a Windows system file. Kairo will not delete it.")
+
+
+def _check_room_in_kairo_trash(full_path: Path, size: int) -> None:
+    """Kairo's trash is on C:. From another drive, moving there means copying everything first:
+    refuse if that would leave too little space. Kairo only deletes what it can put back."""
+    trash_drive = trash_dir().drive.upper()
+    if full_path.drive.upper() == trash_drive:
+        return  # the same drive: only a rename, which needs no space
+    free = free_bytes(trash_drive + "\\")
+    if free < size + KAIRO_TRASH_SPARE_BYTES:
+        raise TrashError(f"Refused: the Recycle Bin cannot keep {full_path.name}, and copying it into Kairo's "
+                         f"trash on {trash_drive} would leave {trash_drive} almost full ({free / 1024**3:,.1f} GB "
+                         f"free, it needs {size / 1024**3:,.1f} GB). Kairo only deletes what it can put back.")
 
 
 def _change_to_undo(change_id: int | None) -> journal.Change:
@@ -341,7 +580,3 @@ def _remove_if_empty(folder: Path) -> None:
         folder.rmdir()
     except OSError:
         pass
-
-
-def _same_path(first: Path, second: Path) -> bool:
-    return os.path.normcase(str(first)) == os.path.normcase(str(second))

@@ -106,6 +106,19 @@ def test_voice_rows_show_numbers_for_tuning_the_call() -> None:
     assert describe_event(event("voice", result="echo"))[3] == "ignored Kairo's own voice"
 
 
+def test_approval_rows_say_what_happened_and_who_decided() -> None:
+    """D-07 (D-25): asking shows "waiting"; my decision shows the outcome and where I decided."""
+    asked = describe_event(event("tool", tool="delete_files", status="waiting", args={"paths": ["a.txt", "b.txt"]},
+                                 summary="waiting for your approval (ticket 3, 2 items)"))
+    assert asked[1:] == ("delete_files", "⏳ waiting", "a.txt  (+1 more)  →  waiting for your approval (ticket 3, 2 items)")
+    done = describe_event(event("approval", ticket=3, status="done", by="panel",
+                                summary="Approved and done. a.txt and b.txt went to the Recycle Bin (undo numbers 1, 2)."))
+    assert done[1:] == ("approval 3", "✓ done",
+                        "Approved and done. a.txt and b.txt went to the Recycle Bin (undo numbers 1, 2).  (by panel)")
+    expired = describe_event(event("approval", ticket=4, status="expired", by=None, summary="Not decided..."))
+    assert expired[1:] == ("approval 4", "⌛ expired", "Not decided...")
+
+
 def test_today_counts() -> None:
     events = [
         event("question"), event("tool", status="ok"), event("tool", status="refused"),
@@ -118,5 +131,6 @@ def test_access_comes_from_config() -> None:
     """D-06: the dashboard shows the real settings (and has no way to change them)."""
     lines = dict(access_lines())
     assert lines["Can look in"] == "C:\\   D:\\"
-    assert lines["Can change"] == "~\\Desktop\\kairo\\sandbox"
+    assert lines["Can delete"] == "C:\\   D:\\   (only after your OK)"  # D-27
+    assert lines["Can change"] == "~\\Desktop\\kairo\\sandbox   ~\\Desktop   (without asking)"  # D-26
     assert "secrets" in lines["Always blocked"]

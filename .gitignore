@@ -19,4 +19,6 @@ __pycache__/
 *.sqlite
 logs/
 
+# Claude Code settings, and the graphify map of the project (rebuilt locally)
 .claude/
+graphify-out/

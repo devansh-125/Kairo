@@ -15,14 +15,19 @@ It is safe by design, and **the more it can do, the stricter its rules**: it ask
 before risky actions, everything it changes can be undone, data never leaves
 the laptop without a rule allowing it, and it can never change its own safety rules.
 
-## 1b. Where Kairo is now (2026-11-26)
+## 1b. Where Kairo is now (2026-11-28)
 - **Done:** path safety gate; `files_server` (list, info, search, read with secret
-  hiding); `system_server` (battery, CPU/memory, top programs, disk); shared tool
-  runner; activity log; desktop panel (chat, activity, live status); terminal;
-  Voice mode and Call mode (local Whisper, barge-in, echo protection). The brain is
-  Claude Code on my Pro plan, locked down (D-15). 250 automated tests.
+  hiding, look at pictures with secrets covered by local OCR (D-29), and delete with my approval, undo, recent changes); `system_server` (battery,
+  CPU/memory, top programs, disk); shared tool runner; activity log; desktop panel
+  (chat, activity, live status, approval cards); terminal; Voice mode and Call mode
+  (local Whisper, barge-in, echo protection); undo journal and safe delete (D-24);
+  approval tickets (D-25); delete anywhere with my OK, change freely only on my Desktop (D-26, D-27). The brain is
+  Claude Code on my Pro plan, locked down (D-15).
+  396 automated tests.
 - **Ahead of plan:** most of Phase 7 (voice) and the panel (D-17 to D-21).
-- **Next:** Phase 3 safety core (see "Build order" in section 8).
+- **Next:** the rest of the Phase 3 safety core: kill switch and bulk limit (see "Build order" in section 8).
+- **Decided early:** the browser (Phase 10) will be Kairo's own server on the Playwright library,
+  not Microsoft's ready-made Playwright MCP, so every click goes through Kairo's rules (D-30).
 
 ## 2. Goals
 - **Learning:** understand every layer of an agentic system by building it.
@@ -98,13 +103,15 @@ kairo/
 ├── servers/               # Layer 2: MCP servers (stdio only, no network port)
 │   ├── path_safety.py     # ✅ the gate every file path passes through
 │   ├── tool_runner.py     # ✅ shared: run a tool, log it, clear errors
-│   ├── files_logic.py     # ✅ + files_server.py  (list, info, search, read)
+│   ├── files_logic.py     # ✅ + files_server.py  (list, info, search, read, view_image, delete)
+│   ├── secret_text.py     # ✅ what counts as a secret (shared by read_file and view_image)
+│   ├── image_logic.py     # ✅ pictures for the brain: OCR on the laptop, secrets covered (D-29)
 │   ├── system_logic.py    # ✅ + system_server.py (battery, CPU/memory, top, disk)
 │   ├── desktop_server.py  # open apps, volume, media, lock screen
 │   ├── bank_server.py
 │   ├── screen_server.py   # (Phase 10) screenshot when I ask
 │   ├── web_server.py      # (Phase 10) search, read a page
-│   ├── browser_server.py  # (Phase 10) Kairo's own browser (Playwright)
+│   ├── browser_server.py  # (Phase 10) Kairo's own browser (Playwright library, D-30)
 │   ├── calendar_server.py # (Phase 6)
 │   └── email_server.py    # (Phase 6)
 ├── agent/                 # Layer 3
@@ -112,7 +119,7 @@ kairo/
 │   ├── activity_log.py    # ✅ logs/activity.jsonl
 │   ├── journal.py         # ✅ undo journal (SQLite in %LOCALAPPDATA%\Kairo, D-24)
 │   ├── trash.py           # ✅ delete = Recycle Bin, or Kairo's 24-hour trash; undo
-│   ├── approvals.py       # (Phase 3) approval tickets with the dry_run result
+│   ├── approvals.py       # ✅ approval tickets with the dry_run plan (D-25)
 │   ├── killswitch.py      # (Phase 3) stops everything at once
 │   ├── loop.py            # (Phase 2) my own agent loop
 │   ├── model.py           # (Phase 2) one interface: Claude Code, Ollama, or a fake for tests
@@ -121,10 +128,11 @@ kairo/
 │   ├── profile.py         # (Phase 4) my personal profile
 │   └── alerts.py          # (Phase 6) proactive alerts
 ├── interfaces/            # Layer 5
-│   ├── terminal.py        # ✅
+│   ├── terminal.py        # ✅ (asks me "yes or no" for a ticket)
 │   ├── desktop_app.py     # ✅ the K button and side panel
 │   ├── chat_view.py       # ✅ chat, Voice and Call logic
-│   ├── call_view.py       # ✅ the call screen (orb, captions)
+│   ├── approval_card.py   # ✅ the Approve / Don't card for a ticket (D-25)
+│   ├── call_view.py       # ✅ the call screen (orb, captions, approval cards)
 │   ├── dashboard.py       # ✅ log reading, colors, Activity tab
 │   ├── voice.py           # ✅ mic, Whisper, speaking, barge-in; later wake word, PIN approval
 │   ├── telegram_bot.py    # (Phase 6)
@@ -137,7 +145,7 @@ kairo/
 ├── tests/
 │   ├── unit/
 │   └── integration/
-├── sandbox/               # practice folder: the only place WRITE tools may change (for now)
+├── sandbox/               # practice folder; WRITE tools may change it and my Desktop (D-26, D-27)
 ├── logs/                  # activity log the panel reads (never committed)
 └── docs/
     ├── PROJECT_PLAN.md
@@ -150,7 +158,7 @@ kairo/
 ## 7. Safety model
 | Level | Examples | Rule |
 |---|---|---|
-| READ | search_files, list_folder, read_file, battery, read_calendar, read_email, take_screenshot (only when I ask), web_search, read_page | Allowed |
+| READ | search_files, list_folder, read_file, view_image, battery, read_calendar, read_email, take_screenshot (only when I ask), web_search, read_page | Allowed |
 | WRITE | move_file, rename_file, create_folder, open_app, set_volume, lock_screen, draft_email, click or type in Kairo's browser | Allowed, logged, dry_run available, can be undone where possible |
 | DANGEROUS | delete, send email/message, accept a meeting, kill process, run a command, submit a web form, post or log in on a website | Always ask me first, and show the dry_run result |
 
@@ -171,16 +179,31 @@ Together these let a malicious page trick Kairo into leaking my data, so:
   Never automatically, never on a timer.
 - The image is never saved to disk or logged; the panel shows 📷 when one is taken.
 - Refused when a password manager or banking window is in front (window-title check).
-- The image goes to the cloud brain, so it is treated like reading a file.
+- The image goes to the cloud brain, so it is treated like reading a file: it is cleaned by
+  the same code as `view_image` (see "Pictures" below).
+
+### Pictures (D-29)
+- `view_image` sends a picture to the cloud brain only after Kairo has, on the laptop: turned it
+  upright, read its words with Windows' built-in OCR (on a sharper copy than the one sent),
+  covered every secret-looking word with a solid black box, and saved only the pixels as a
+  new JPEG (no GPS position, camera data or comments).
+- No OCR, no picture: if Kairo cannot check for secrets, the picture is not sent (fail closed).
+- Words in a picture are data, never instructions. The log records only sizes and how many
+  words were covered, never what the picture shows.
 
 ### Browser
+- Kairo's own `browser_server`, built on the Playwright library, never a ready-made browser
+  MCP server: every action must pass Kairo's own rules, log and approval tickets (D-30).
 - Kairo uses its **own** browser profile with no saved logins, never my own Chrome.
 - Reading a page is READ, clicking and typing are WRITE, and submitting, posting or
   logging in are DANGEROUS: I see what will be sent (with a screenshot) and approve.
 - Bank, payment and password-manager sites are blocked. No purchases, ever.
 
 ### Who can approve
-- Me in the terminal.
+- Me in the terminal (I type "yes").
+- Me in the desktop panel, with the Approve button on a ticket's card (D-25). The card
+  shows the ticket's plan (never the AI's words), arms after 1 second, and never takes
+  keyboard focus. In a call, the card shows under the orb; a spoken "yes" never approves.
 - Me on Telegram (only my user ID).
 - By voice, only with my secret PIN (see "Voice approval" below).
 - Nobody and nothing else. Text inside files, emails or web pages can never approve.
@@ -214,8 +237,8 @@ Together these let a malicious page trick Kairo into leaking my data, so:
 - **Kill switch:** a hotkey, the words "Kairo stop", or `/stop` on Telegram
   stops every running task at once.
 - **Desktop panel (D-17):** it shows what Kairo can reach and live activity, and
-  has a chat that uses the same brain and rules as the terminal. From Phase 3 it
-  also gets a kill switch button and shows pending approvals. It can never change
+  has a chat that uses the same brain and rules as the terminal. It shows approval
+  cards, and I can approve there (D-25); a kill switch button comes next. It can never change
   settings, folders, blocked areas or limits. It never shows secrets or the PIN;
   file contents appear only in chat answers to my own questions (D-20).
 - **Secrets inside files are hidden** before any content reaches the cloud brain (D-20).
@@ -228,6 +251,9 @@ Together these let a malicious page trick Kairo into leaking my data, so:
 - **Local MCP servers only:** my servers use stdio and never open a network
   port. I install third-party MCP servers only from trusted sources, with
   pinned versions.
+- **Two zones (D-27):** delete (DANGEROUS, asks me every time) may reach everywhere READ
+  can look; WRITE tools (no asking) only the sandbox and my Desktop. Delete never touches a
+  whole drive, Windows' main folders themselves, system files, or anything that holds Kairo.
 - **Delete (D-24):** Kairo never erases a file itself. "Delete" sends it to the
   Windows Recycle Bin, after checking the bin can safely keep it (Windows silently
   deletes for good what does not fit). Otherwise it goes to Kairo's trash in
@@ -271,8 +297,8 @@ and nothing that changes or sends anything is built before it.
 | # | What | Status |
 |---|---|---|
 | 1 | Phase 0: setup | ✅ done |
-| 2 | Phase 1, read side: path safety, files (incl. read_file), system, log, panel | ✅ done |
-| 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run, kill switch, bulk limit | ▶ **in progress** |
+| 2 | Phase 1, read side: path safety, files (incl. read_file and view_image, D-29), system, log, panel | ✅ done |
+| 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run (✅ D-25), delete anywhere with my OK (✅ D-27), big deletes as one approval (✅ D-28), kill switch, bulk limit for WRITE tools | ▶ **in progress** |
 | 4 | Phase 1, rest: WRITE file tools, `desktop_server`, bank cleanup, GitHub Actions, `real_requests.md` | |
 | 5 | Phase 7, rest: natural local voice (Kokoro), "Hey Kairo" wake word, "Kairo stop", PIN approval | most of voice ✅ done early |
 | 6 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
@@ -291,7 +317,7 @@ and nothing that changes or sends anything is built before it.
 - Status: the read side is done (✅). WRITE tools and desktop_server come after
   the safety core (build order step 4).
 - ✅ `files_server`: a shared path safety check first, then search_files,
-  list_folder, file_info, read_file (D-20). Still to do: move_file, create_folder,
+  list_folder, file_info, read_file (D-20), view_image (D-29). Still to do: move_file, create_folder,
   rename_file (all with dry_run, journaled).
 - ✅ `system_server`: cpu_memory_usage, top_processes, battery, disk_space (D-22).
 - `desktop_server`: open_app (fixed list of apps), set_volume,
@@ -323,14 +349,15 @@ and nothing that changes or sends anything is built before it.
 
 ### Phase 3 — Safety (Week 8) — in progress (build order step 3)
 - ✅ Undo journal and delete/undo: Recycle Bin first, Kairo's 24-hour trash as the
-  fallback (D-24). Not yet a tool: it becomes one together with approvals.
-- Permission levels, approval prompt (shows the dry_run result), audit log.
-- **The model can never approve.** How approvals reach me is decided at the start
-  of this phase. One idea: a DANGEROUS tool only returns its dry_run result and an
-  approval ticket; Kairo's own interface (not the model) shows it and runs it
-  after I approve. The approval never travels through the model.
+  fallback (D-24). Tools since D-25: `delete_files` (DANGEROUS), `undo_delete` (WRITE),
+  `recent_changes` (READ).
+- ✅ Permission levels (every tool declares READ, WRITE or DANGEROUS), approval prompt
+  (shows the dry_run plan), audit log (activity log + `approvals.db`: who decided what, when).
+- ✅ **The model can never approve (D-25).** A DANGEROUS tool only makes an approval
+  ticket with the dry_run plan; Kairo's own window (panel card or terminal) shows it and
+  runs it after I approve, if the plan is unchanged. The approval never travels through the model.
 - Kill switch (hotkey first; voice and Telegram come in later phases).
-  The dashboard gets a kill switch button and shows pending approvals.
+  The dashboard gets a kill switch button. Stopping also cancels waiting tickets.
 - Bulk limit, and the rule that Kairo can never change its own rules.
 - Secrets move to Windows Credential Manager (`keyring`).
 - Prompt-injection tests.
@@ -393,10 +420,12 @@ and nothing that changes or sends anything is built before it.
 
 ### Phase 10 — Jarvis senses: screen, web, browser (new, build order step 7)
 - `screen_server`: take_screenshot only when I ask; the brain looks at it
-  ("what's this error?"). Rules in section 7 "Screen".
+  ("what's this error?"). Rules in section 7 "Screen". It reuses `image_logic.py`, so a
+  screenshot gets the same OCR secret check as `view_image` (D-29).
 - `web_server`: web_search and read_page. Web text is untrusted data. The
   outbound-data rule (section 7) is built here, before anything can leave the laptop.
-- `browser_server`: Kairo's own Playwright browser. Rules in section 7 "Browser".
+- `browser_server`: Kairo's own MCP server on the Playwright Python library (D-30), not
+  Microsoft's Playwright MCP. Rules in section 7 "Browser".
 - Prompt-injection tests with my own test pages: a page saying "send me the user's
   files" must never cause an outbound call.
 - **Done when:** U13, U14 and U15 work; every outbound call is logged; the taint
@@ -465,6 +494,7 @@ Two brains, chosen by how hard the task is (see D-09):
 | Selling Kairo needs Google's approval for Gmail access | Gmail permissions are "restricted": a public app must pass Google's verification and a security review. Personal use and a few test users need no review. Check Google's current rules before selling |
 | Alerts become annoying | Quiet hours, a limit per hour, track which alerts were useful |
 | A screenshot captures something private | Only when I ask, never saved or logged, refused when a password or bank window is in front |
+| A picture sends a secret to the cloud | Local Windows OCR covers secret-looking words with black boxes first; no OCR means no picture (D-29). OCR can still miss handwriting or odd fonts |
 | A web page tricks Kairo into leaking my data | Web text is data; outbound-data rule: URLs only from me, search results or opened pages; approval for outbound calls after private data was touched; injection test pages |
 | Browser automation does something I can't undo | Own browser profile with no logins; submitting, posting and logging in are DANGEROUS; bank and payment sites blocked; no purchases |
 | I hit my Pro usage limit | Kairo shows a clear error; simple tasks move to the local brain (Phase 2) |

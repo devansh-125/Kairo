@@ -1,8 +1,10 @@
 """Smoke tests: build the real desktop app windows (hidden) with a FAKE brain, and check what they show.
 
-Cases D-05, C-01 to C-04 and A-01 to A-03 in TEST_CASES.md. No real Claude is ever called.
+Cases D-05, C-01 to C-04, A-01 to A-03 and AP-20 to AP-25 in TEST_CASES.md. No real Claude
+is ever called, and approval tests delete only in a temporary sandbox with a fake Recycle Bin.
 """
 
+import gc
 import json
 import queue
 import time
@@ -13,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
+from agent import approvals
+from agent.approvals import Ticket
 from agent.brain import BrainError, Reply
+from interfaces import approval_card
 from interfaces.chat_view import ChatView, plain_text
 from interfaces.dashboard import COLORS
 from interfaces.desktop_app import KairoApp
@@ -31,11 +36,17 @@ def tk_engine() -> Iterator[tk.Tk]:
 
 @pytest.fixture
 def root(tk_engine: tk.Tk) -> Iterator[tk.Toplevel]:
-    """A fresh, hidden window for each test."""
+    """A fresh, hidden window for each test.
+
+    Afterwards, Python's garbage collector runs HERE, in the main thread. Otherwise it runs later
+    in whatever thread is busy (the trash clean-up, a fake brain): freeing a tkinter image there
+    stalls that thread for 1 second per image, because tests never run mainloop (see DEVLOG).
+    """
     window = tk.Toplevel(tk_engine)
     window.withdraw()
     yield window
     window.destroy()
+    gc.collect()
 
 
 def wait_until(root: tk.Misc, condition, seconds: float = 3.0) -> None:
@@ -381,3 +392,88 @@ def test_panel_empties_old_kairo_trash_when_it_starts(root: tk.Toplevel, tempora
     app.launcher.window.withdraw()
     wait_until(root, lambda: not old.exists(), seconds=5)
     assert new.exists()
+
+
+# ---------- Approval cards (D-25) ----------
+
+
+@pytest.fixture
+def quick_arming(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Approve arms after 0.05 s instead of 1 s, so the tests stay fast."""
+    monkeypatch.setattr(approval_card, "ARM_DELAY_MS", 50)
+
+
+def chat_with_a_card(root: tk.Misc) -> tuple[ChatView, Ticket]:
+    """A chat whose (fake) brain answered "delete my notes" with a ticket, like the real one does."""
+    ticket = approvals.create("delete", {"paths": ["Docs/notes.txt"]})
+    chat = ChatView(root, lambda question, session_id: Reply("I'll delete notes.txt once you approve.", "s", [ticket]))
+    chat.submit("delete my notes")
+    wait_until(root, lambda: ticket.id in chat.cards)
+    return chat, ticket
+
+
+def test_card_shows_the_plan_and_approve_runs_it(root: tk.Toplevel, write_sandbox: Path, fake_windows: dict,
+                                                 quick_arming: None) -> None:
+    """AP-20 and AP-21: the card's plan comes from the ticket; Approve only works after the arming delay."""
+    chat, ticket = chat_with_a_card(root)
+    card = chat.cards[ticket.id]
+    plan = card.plan_text.get("1.0", "end")
+    assert str(write_sandbox / "Docs" / "notes.txt") in plan and "Windows Recycle Bin" in plan
+    card.approve_button.invoke()  # too early: the button is not armed yet
+    card.approve_clicked()        # ...and the click itself checks it too
+    assert approvals.get(ticket.id).status == "waiting" and (write_sandbox / "Docs" / "notes.txt").exists()
+    wait_until(root, lambda: card.armed)
+    card.approve_button.invoke()
+    wait_until(root, lambda: "Recycle Bin" in card.outcome.cget("text"))
+    assert "notes.txt went to the Recycle Bin" in card.outcome.cget("text")
+    assert not (write_sandbox / "Docs" / "notes.txt").exists()
+    assert approvals.get(ticket.id).decided_by == "panel"
+
+
+def test_dont_changes_nothing(root: tk.Toplevel, write_sandbox: Path, fake_windows: dict) -> None:
+    """AP-22"""
+    chat, ticket = chat_with_a_card(root)
+    card = chat.cards[ticket.id]
+    card.deny_button.invoke()
+    assert "nothing was changed" in card.outcome.cget("text")
+    assert (write_sandbox / "Docs" / "notes.txt").exists()
+    assert approvals.get(ticket.id).status == "denied"
+
+
+def test_enter_can_never_approve(root: tk.Toplevel, write_sandbox: Path, fake_windows: dict) -> None:
+    """AP-23: the card's buttons never take keyboard focus, so Enter in the chat cannot press them."""
+    chat, ticket = chat_with_a_card(root)
+    card = chat.cards[ticket.id]
+    assert str(card.approve_button.cget("takefocus")) == "0" and str(card.deny_button.cget("takefocus")) == "0"
+
+
+def call_with_a_card(root: tk.Misc) -> tuple[KairoApp, Ticket]:
+    app = KairoApp(root, ask_function=lambda question, session_id, spoken=False: Reply("ok", "s"),
+                   voice_factory=lambda: FakeVoice())
+    app.launcher.window.withdraw()
+    app.choose_mode("Call")
+    ticket = approvals.create("delete", {"paths": ["Docs/notes.txt"]})
+    app.chat.show_approval(ticket)
+    return app, ticket
+
+
+def test_in_a_call_the_card_is_on_the_call_screen_then_back_in_the_chat(
+        root: tk.Toplevel, write_sandbox: Path, fake_windows: dict) -> None:
+    """AP-24: during a call the card shows under the orb; hanging up brings an undecided card to the chat."""
+    app, ticket = call_with_a_card(root)
+    assert len(app.call_view.approval_area.winfo_children()) == 1 and ticket.id not in app.chat.cards
+    app.call_view.end_clicked()  # hang up without deciding
+    assert app.call_view.approval_area.winfo_children() == []
+    assert ticket.id in app.chat.cards and approvals.get(ticket.id).status == "waiting"
+
+
+def test_deciding_on_the_call_screen_leaves_the_outcome_in_the_chat(
+        root: tk.Toplevel, write_sandbox: Path, fake_windows: dict) -> None:
+    """AP-25: the outcome becomes Kairo's caption, and a line in the chat for later."""
+    app, ticket = call_with_a_card(root)
+    [card] = app.call_view.approval_area.winfo_children()
+    card.deny_button.invoke()
+    assert "nothing was changed" in app.call_view.kairo_caption.cget("text")
+    assert "nothing was changed" in transcript(app.chat)
+    app.call_view.end_clicked()
+    assert ticket.id not in app.chat.cards  # already decided: nothing comes back

@@ -181,6 +181,144 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-30: The browser will be our own MCP server on the Playwright library (2026-11-28)
+- **Decision:** For Phase 10 (build order step 7), Kairo gets its own `browser_server` (stdio),
+  built on the Playwright Python LIBRARY, the same engine Microsoft's Playwright MCP uses. Every
+  open, click, type and submit goes through Kairo's rules: its own browser profile with no saved
+  logins, blocked bank and payment sites, the URL rule (only URLs I typed, from search results,
+  or links on a page already open), submit/post/log in as DANGEROUS approval tickets (D-25) with
+  a screenshot on the card, the activity log, and the same picture cleaning as `view_image` (D-29)
+  for screenshots. This replaces "borrow Playwright MCP" in D-10. Microsoft's Playwright MCP may
+  still be tried at my desk, in Claude Code, to learn how it works; never inside Kairo.
+- **Other options:** Microsoft's ready-made Playwright MCP inside Kairo (`npx @playwright/mcp`:
+  fast to start and very capable); try the ready-made one first and build later.
+- **Why:** My choice. Kairo's safety lives in its own code. A ready-made server is a black box
+  to it: it can open any URL (a page could hide my data in a link it makes Kairo open), click
+  Submit with no approval ticket, and its calls never reach Kairo's log or panel. Browser + my
+  files + the web is the "lethal trifecta" (PROJECT_PLAN section 7), so this is where Kairo
+  needs its strictest rules, not someone else's.
+- **Trade-off:** More work than one `npx` line, and fewer abilities at first (no file uploads,
+  no tabs). I can copy good ideas from Playwright MCP, like reading a page as an accessibility
+  snapshot instead of pixels.
+
+### D-29: Kairo can see pictures; secrets in them are covered on the laptop first (2026-11-28)
+- **Decision:** A new READ tool, `view_image` (kairo-files), sends a picture to the brain as an
+  MCP image. Before it leaves the laptop, `servers/image_logic.py`: (1) turns it upright (EXIF
+  orientation); (2) reads its words with Windows' built-in OCR (`Windows.Media.Ocr` through
+  `pywinrt`), on a sharp copy of up to 4000 px; (3) shrinks it to 1568 px on the long side;
+  (4) covers every word that is part of a secret with a SOLID black box, using the same patterns
+  as `read_file` (moved to `servers/secret_text.py`) plus a "looks like a key" rule (24+
+  characters with letters and digits and none of `. : \`); (5) saves only the pixels as a new
+  JPEG, so EXIF (GPS position, camera), comments and colour profiles stay behind. The words are
+  returned too (`text_in_image`, secrets replaced). If Windows OCR is missing, the picture is
+  refused: fail closed. Types: .jpg .jpeg .png .gif (first frame) .webp .bmp .tif .tiff;
+  max 80 megapixels and 20 MB. The log says only the sizes and how many words were covered.
+- **Other options:** A local vision model in Ollama (qwen2.5vl, ~6 GB) that describes the picture,
+  so only text leaves (private, but slower and weaker, and a download my network may block);
+  both, chosen per question; send pictures with no secret check (breaks the D-20 promise);
+  refuse any picture with a secret (simpler, but then I cannot ask about the rest of it);
+  blur instead of solid boxes (blurred text can sometimes be read back); OCR the shrunk copy
+  (the brain reads small text better than Windows OCR, so a secret could slip through).
+- **Why:** My choice: the cloud brain is far better at photos, charts, handwriting and
+  screenshots, and costs nothing extra on my Pro plan. D-20 promised that secrets inside files
+  never reach the cloud; local OCR keeps that promise for pictures. Windows' OCR is built in,
+  fast (0.1-0.3 s) and needs no download. The same module will clean screenshots in Phase 10.
+- **Trade-off:** The picture itself leaves the laptop (faces, places, documents), like file text
+  already does. OCR can miss a secret it cannot read (handwriting, a strange font, rotated text),
+  and the "looks like a key" rule sometimes covers a harmless long code. HEIC (iPhone) photos and
+  scanned PDFs cannot be seen yet. 1568 px uses about 1,600 tokens per picture; newer models
+  could take 2576 px, at about 3x the cost.
+
+### D-28: Big deletes are ONE approval, chosen by a rule (2026-11-27)
+- **Decision:** A new DANGEROUS tool, `delete_matching(folder, name_contains, extension,
+  older_than_days, keep_newest, include_subfolders)`. Kairo's code picks the files, not the AI,
+  and makes ONE ticket for up to 20,000 files (`MAX_ITEMS`). The ticket stores the exact list,
+  so a screenshot taken after I was asked is never touched. The card shows the rule, the files
+  kept (by name), what was skipped (system files like desktop.ini), the total, and every file on
+  one line, grouped by folder. The AI hears counts and 10 examples, never thousands of paths.
+  Undo can put back everything one approval deleted (`undo_delete(approval=N)`): each journal row
+  now remembers its approval. Doing it fast: the Recycle Bin gets 500 items per Windows call (like
+  selecting them all in File Explorer), Kairo looks in the bin once per group and reads its info
+  files 16 at a time, and the journal writes all rows in one go. A group bigger than the Recycle
+  Bin itself is refused, because Windows would silently erase the oldest part of it.
+- **Other options:** Raise the 100-item limit (the AI would still have to type every path, and
+  search_files only gives 200 names); one approval per folder; a "trust me" mode with no card.
+- **Why:** Real use: cleaning 3,900 old screenshots needed 39 approvals in a row. One rule that I
+  read once is both safer (I check one clear card, not 39) and what I actually want.
+- **Trade-off:** A long card. In the terminal the first 40 lines show, and `list` shows all.
+  Windows itself needs about 15 ms per file to recycle, so 3,900 files take about a minute.
+
+### D-27: Two zones: delete anywhere with my approval, change freely only on the Desktop (2026-11-27)
+- **Decision:** Kairo's permissions are two zones in `config.py`:
+  1. `APPROVAL_ROOTS` = everywhere READ can look (C:\ and D:\ minus the blocked areas): DANGEROUS
+     actions like delete, which ask me EVERY time with the exact plan (D-25).
+  2. `WRITE_ROOTS` = the sandbox and my Desktop (D-26): WRITE tools that will change things
+     WITHOUT asking (move, rename, create folder; logged and undoable).
+  Because delete can now reach my whole PC, `agent/trash.py` adds guards: never a whole drive;
+  never one of Windows' main folders itself (home, Desktop, Documents, Downloads, Pictures,
+  Music, Videos, OneDrive), asked from Windows itself (SHGetKnownFolderPath), because my
+  Pictures and Music really live inside OneDrive; what is INSIDE them is fine. Never a file
+  Windows marks as "system" (desktop.ini, pagefile.sys). Never a folder that holds part of
+  Kairo or a folder I put in `EXTRA_BLOCKED`. Never a link (symlink or junction, like "My Music"
+  inside Documents): paths are followed to where they point, so deleting a link would delete
+  the folder it points to. And when the Recycle Bin cannot keep an item from
+  another drive, the copy into Kairo's trash on C: is refused if it would leave less than 2 GB free.
+  Undo stays WRITE (no approval): it only puts back what I approved deleting, to the same place.
+- **Other options:** One zone for both (then move and rename would change my whole PC without
+  asking); keep delete on the Desktop only (safe, but not the assistant I want); protect main
+  folders by name only (would have missed my OneDrive Pictures and Music).
+- **Why:** My choice: Kairo should be able to clean up anything on my PC, but only with my
+  permission. The more Kairo can reach, the stricter the rules around it.
+- **Trade-off:** One careless click can now move real files from anywhere (they stay
+  restorable in the Recycle Bin, or for 24 hours in Kairo's trash). Measuring a huge folder for
+  the card can take a few seconds. Folders I never want touched go in `EXTRA_BLOCKED`.
+
+### D-26: Kairo may change my Desktop too, never anything that holds Kairo (2026-11-27)
+- **Decision:** `WRITE_ROOTS` = the sandbox and my Desktop (`Path.home() / "Desktop"`). The
+  sandbox stays first, so relative paths still mean the sandbox. D-16's condition is met: the
+  undo journal (D-24), the activity log and approval tickets (D-25) all exist. Kairo's own folder
+  sits on my Desktop, so delete also refuses any folder that HOLDS part of Kairo (its code and
+  rules, or its data in AppData), on top of the protected zone (D-14) and "never a whole allowed
+  folder" (so never the whole Desktop). The brain's and the server's instructions now read the
+  places from `config.py`, so they can never go stale.
+- **Other options:** Downloads first (my suggestion); my whole home folder; keep sandbox-only.
+- **Why:** My choice: I want Kairo to clean up my real Desktop. Every delete still needs my
+  click on a card that shows the full paths, and goes to the Recycle Bin.
+- **Trade-off:** A careless approval now moves real files (they can still be restored). The
+  WRITE tools still to come (move, rename, create folder) will work on my Desktop WITHOUT asking
+  (logged and undoable), so the bulk limit must be built before or with them.
+
+### D-25: Approval tickets: the AI asks, I decide in Kairo's window, Kairo runs it (2026-11-26)
+- **Decision:** A DANGEROUS tool never acts. `delete_files` makes the exact plan with a dry
+  run and stores it as a ticket in `%LOCALAPPDATA%\Kairo\approvals.db` (AppData: Kairo's
+  tools can never open it). The answer comes back with its tickets: each question gets an
+  id that its MCP servers receive (`--request <id>`), so each window shows only its own.
+  The panel shows a card, and the terminal a box, built FROM THE TICKET, never from the AI's
+  words. Only my click on Approve or my typed "yes" decides; there is no MCP tool to approve.
+  Then Kairo's window (not the AI, not the MCP server) runs it, but only if the ticket is
+  still waiting (it works once, even with a double click or two windows), is under 10 minutes
+  old (`APPROVAL_MINUTES`), and a fresh dry run gives exactly the same plan (if the file grew,
+  or a folder got a new file, nothing runs and Kairo must ask again). My decision reaches the
+  AI as a note before my next question ("[Kairo: approval 3 ...: Approved and done ...]").
+  I can approve in the panel too (my choice), with three guards: the card only shows the
+  ticket's plan, Approve works only after 1 second, and its buttons never take keyboard
+  focus (Enter can never approve). In a call, the card shows under the orb; saying "yes"
+  never approves (anyone, or Kairo's own echo, could say it). Undo is WRITE: it only
+  reverses Kairo's own change, by number, and never overwrites. A new DANGEROUS action
+  (send an email, close a program) is one more entry in `ACTIONS`: prepare, run, describe, outcome.
+- **Other options:** Claude Code's `--permission-prompt-tool` (the answer waits mid-way for
+  my click: natural, but it ties safety to one brain, keeps Claude running while I decide,
+  and hits the 5-minute brain timeout); letting the AI pass on my "yes" from the chat (the
+  AI could be tricked into saying it); terminal only (safest, but slow when I use the panel
+  or a call).
+- **Why:** The approval never travels through the model, so no prompt injection can approve
+  anything. It works the same for any brain (Claude Code now, my own loop later) and any
+  window (Telegram later). Re-checking the plan at approval time stops "approve now, run
+  something different later" (a time-of-check to time-of-use gap).
+- **Trade-off:** The AI hears the result only at my next question, not in the same answer.
+  One more small database. A ticket waits for me at the panel or terminal and expires after
+  10 minutes. Voice approval with my PIN still comes later (Phase 7).
+
 ### D-24: Delete = Windows Recycle Bin, with Kairo's 24-hour trash as the fallback (2026-11-26)
 - **Decision:** Kairo never erases a file itself. "Delete" sends it to the Windows Recycle
   Bin, so I can restore it there like anything I delete. Kairo first checks the bin can
@@ -346,7 +484,8 @@ One entry per important choice. These are interview answers.
   same tools and the same safety rules. Only one copy runs (a Windows mutex).
   This extends D-12: the dashboard is no longer only a viewer, but it still can
   never change settings, folders, blocked areas or limits, and (for now) it
-  cannot approve DANGEROUS actions.
+  cannot approve DANGEROUS actions. (Update: since D-25 it can, only through a
+  ticket's card.)
 - **Other options:** Keep the read-only window plus the terminal for chat;
   a web page (needs a network port, forbidden); a Windows tray icon only.
 - **Why:** I want Kairo always one click away, like an assistant on my desktop,
