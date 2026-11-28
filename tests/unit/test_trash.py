@@ -1,14 +1,14 @@
-"""Unit tests for agent/trash.py, Kairo's "delete" and undo. Cases T-01 to T-17 in docs/TEST_CASES.md.
+"""Unit tests for agent/trash.py, Kairo's "delete" and undo. Cases T-01 to T-22 in docs/TEST_CASES.md.
 
-The Windows Recycle Bin is FAKED with a folder: the fake moves the item there as $R...,
-and writes a $I... file in exactly Windows' format. The real Recycle Bin is never used
-(tests/conftest.py makes that fail), except read-only questions to Windows at the end.
+The Windows Recycle Bin is FAKED with a folder (the fake_windows fixture, tests/fakes.py).
+The real Recycle Bin is never used (tests/conftest.py makes that fail), except read-only
+questions to Windows at the end.
 """
 
+import ctypes
 import inspect
-import secrets
-import shutil
-import struct
+import os
+import stat
 import subprocess
 import sys
 import time
@@ -19,18 +19,11 @@ import pytest
 
 from agent import journal, trash
 from agent.trash import TrashError, can_recycle, delete, purge_old_trash, read_bin_info, undo
+from config import PROJECT_ROOT
 from servers.path_safety import PathNotAllowedError
+from tests.fakes import bin_info
 
 NOW = datetime(2026, 11, 26, 14, 30, 0)
-
-
-def bin_info(original: Path, deleted_at: float, version: int = 2, size: int = 5) -> bytes:
-    """A $I file exactly like Windows writes one."""
-    filetime = int(deleted_at * 10_000_000) + trash.FILETIME_TO_UNIX
-    if version == 2:
-        path = (str(original) + "\0").encode("utf-16-le")
-        return struct.pack("<qqqi", 2, size, filetime, len(path) // 2) + path
-    return struct.pack("<qqq", 1, size, filetime) + str(original).encode("utf-16-le").ljust(520, b"\0")
 
 
 @pytest.fixture
@@ -40,25 +33,6 @@ def sandbox(tmp_path: Path) -> Path:
     (root / "Docs" / "notes.txt").write_text("hello")
     (root / "Docs" / "plan.txt").write_text("plan")
     return root
-
-
-@pytest.fixture
-def fake_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
-    """A fixed drive with a 1,000 MB Recycle Bin, and a fake Recycle Bin folder."""
-    recycle_folder = tmp_path / "$Recycle.Bin" / "S-1-5-21-test"
-    recycle_folder.mkdir(parents=True)
-    windows = {"type": trash.DRIVE_FIXED, "settings": (1000, False), "bin": recycle_folder}
-
-    def fake_send(path: Path) -> None:
-        code = secrets.token_hex(3).upper()
-        shutil.move(str(path), str(recycle_folder / f"$R{code}{path.suffix}"))
-        (recycle_folder / f"$I{code}{path.suffix}").write_bytes(bin_info(path, time.time()))
-
-    monkeypatch.setattr(trash, "drive_type", lambda root: windows["type"])
-    monkeypatch.setattr(trash, "bin_settings", lambda root: windows["settings"])
-    monkeypatch.setattr(trash, "recycle_bin_folder", lambda drive: recycle_folder)
-    monkeypatch.setattr(trash, "send_to_recycle_bin", fake_send)
-    return windows
 
 
 def in_bin(windows: dict) -> list[str]:
@@ -103,7 +77,7 @@ def test_finds_its_own_item_among_many(sandbox: Path, fake_windows: dict) -> Non
 def test_recycled_but_not_found_is_a_clear_error(sandbox: Path, fake_windows: dict,
                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     """T-17: if Windows says "done" but the item is not in the bin, say so; never journal a guess."""
-    monkeypatch.setattr(trash, "send_to_recycle_bin", lambda path: path.unlink())
+    monkeypatch.setattr(trash, "send_to_recycle_bin", lambda paths: [path.unlink() for path in paths])
     with pytest.raises(TrashError, match="cannot find it there"):
         delete("Docs/notes.txt", allowed_roots=[sandbox])
     assert journal.latest() == []
@@ -174,11 +148,18 @@ def test_undo_never_overwrites(sandbox: Path, fake_windows: dict) -> None:
 
 
 def test_dry_run_changes_nothing(sandbox: Path, fake_windows: dict) -> None:
-    """T-11: says where it WOULD go and why; the file stays and nothing is journaled."""
+    """T-11: says what it is, where it WOULD go and why; the file stays and nothing is journaled."""
     result = delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])
-    assert result == {"dry_run": True, "path": str(sandbox / "Docs" / "notes.txt"), "place": "recycle_bin",
+    assert result == {"dry_run": True, "path": str(sandbox / "Docs" / "notes.txt"), "kind": "file",
+                      "size_bytes": len("hello"), "place": "recycle_bin",
                       "why": "the Recycle Bin on " + sandbox.drive.upper() + " can keep it"}
     assert (sandbox / "Docs" / "notes.txt").exists() and journal.latest() == []
+
+
+def test_dry_run_of_a_folder_says_how_much_it_holds(sandbox: Path, fake_windows: dict) -> None:
+    """T-11 (D-25): before I approve deleting a folder, I see how many files and bytes are inside."""
+    result = delete("Docs", dry_run=True, allowed_roots=[sandbox])
+    assert (result["kind"], result["files"], result["size_bytes"]) == ("folder", 2, len("hello") + len("plan"))
 
 
 @pytest.mark.parametrize(("path", "error", "reason"), [
@@ -191,6 +172,123 @@ def test_delete_refusals(sandbox: Path, fake_windows: dict, path: str, error: ty
     """T-12: same gate as every tool, and never a whole allowed folder."""
     with pytest.raises(error, match=reason):
         delete(path, allowed_roots=[sandbox])
+
+
+def test_never_deletes_a_folder_that_holds_kairo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-18 (D-26): a folder around Kairo's data (or around Kairo itself) is refused, even inside a
+    folder Kairo may change: deleting it would take Kairo and its rules with it."""
+    data = tmp_path / "outer" / "kairo-data"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("KAIRO_DATA_DIR", str(data))
+    with pytest.raises(TrashError, match="holds part of Kairo"):
+        delete("outer", dry_run=True, allowed_roots=[tmp_path])
+    home = PROJECT_ROOT.parent.parent  # if Kairo could ever change my whole home folder...
+    with pytest.raises(TrashError, match="holds part of Kairo"):
+        delete(str(PROJECT_ROOT.parent), dry_run=True, allowed_roots=[home])  # ...my Desktop holds Kairo
+
+
+def test_never_a_main_windows_folder_itself(sandbox: Path, fake_windows: dict,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-19 (D-27): what is INSIDE Documents can go; Documents itself never."""
+    monkeypatch.setattr(trash, "main_folders", lambda: frozenset({os.path.normcase(str(sandbox / "Docs"))}))
+    with pytest.raises(TrashError, match="main Windows folders"):
+        delete("Docs", dry_run=True, allowed_roots=[sandbox])
+    assert delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])["place"] == "recycle_bin"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the system mark is a Windows feature")
+def test_never_a_windows_system_file(sandbox: Path, fake_windows: dict) -> None:
+    """T-20 (D-27): files Windows marks as its own (like desktop.ini) are refused."""
+    ctypes.windll.kernel32.SetFileAttributesW(str(sandbox / "Docs" / "notes.txt"), stat.FILE_ATTRIBUTE_SYSTEM)
+    with pytest.raises(TrashError, match="Windows system file"):
+        delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])
+
+
+def test_never_a_copy_that_would_fill_the_drive(sandbox: Path, fake_windows: dict,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-21 (D-27): from another drive, Kairo's trash needs a full copy. Refused if that would leave
+    the drive almost full; fine with room to spare."""
+    fake_windows["type"] = 2  # the Recycle Bin cannot keep it, so it would go to Kairo's trash...
+    monkeypatch.setattr(trash, "trash_dir", lambda: Path("Z:/Kairo/Trash"))  # ...which is on another drive
+    monkeypatch.setattr(trash, "free_bytes", lambda root: 1024**3)  # 1 GB free
+    with pytest.raises(TrashError, match="almost full"):
+        delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])
+    monkeypatch.setattr(trash, "free_bytes", lambda root: 50 * 1024**3)
+    assert delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])["place"] == "kairo_trash"
+
+
+def test_never_a_folder_around_one_i_blocked(sandbox: Path, fake_windows: dict,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-22 (D-27): a folder in EXTRA_BLOCKED cannot be deleted by deleting the folder around it."""
+    private = sandbox / "Docs" / "Private"
+    private.mkdir()
+    monkeypatch.setattr(trash, "EXTRA_BLOCKED", [private])
+    with pytest.raises(TrashError, match="which you blocked"):
+        delete("Docs", dry_run=True, allowed_roots=[sandbox])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
+def test_never_a_link_because_it_would_delete_its_target(sandbox: Path, fake_windows: dict) -> None:
+    """T-24 (D-27): Documents holds links like "My Music". Paths are followed to where they point,
+    so deleting a link would delete the folder it points to. Links are refused; the real folder is fine."""
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(sandbox / "link to Docs"), str(sandbox / "Docs")],
+                   check=True, capture_output=True)
+    with pytest.raises(TrashError, match="is a link to"):
+        delete("link to Docs", dry_run=True, allowed_roots=[sandbox])
+    with pytest.raises(TrashError, match="is a link to"):
+        delete(str(sandbox / "link to Docs"), dry_run=True, allowed_roots=[sandbox])
+    assert delete("Docs", dry_run=True, allowed_roots=[sandbox])["kind"] == "folder"
+
+
+def test_many_items_go_in_a_few_windows_calls(sandbox: Path, fake_windows: dict,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-26 (D-28): with groups of 5, 12 files take 3 Windows calls (5 + 5 + 2), not 12 (for real:
+    groups of 500), and every item is journaled with its exact place in the bin and its approval."""
+    monkeypatch.setattr(trash, "RECYCLE_GROUP", 5)
+    shots = sandbox / "Shots"
+    shots.mkdir()
+    for number in range(12):
+        (shots / f"shot{number:02}.png").write_bytes(b"x")
+    result = trash.delete_many([str(path) for path in sorted(shots.iterdir())], allowed_roots=[sandbox], approval=7)
+    assert len(result["done"]) == 12 and result["failed"] == []
+    assert fake_windows["calls"] == [5, 5, 2]
+    assert not any(shots.iterdir())
+    changes = journal.for_approval(7)
+    assert len(changes) == 12 and all(change.new_path.name.startswith("$R") for change in changes)
+
+
+def test_undo_everything_from_one_approval(sandbox: Path, fake_windows: dict) -> None:
+    """T-27 (D-28): "undo that" after a big delete puts every item back, each to its own place."""
+    paths = [str(sandbox / "Docs" / name) for name in ("notes.txt", "plan.txt")]
+    trash.delete_many(paths, allowed_roots=[sandbox], approval=7)
+    assert trash.undo_approval(7, allowed_roots=[sandbox]) == {"approval": 7, "restored_count": 2, "failed": []}
+    assert (sandbox / "Docs" / "notes.txt").read_text() == "hello" and (sandbox / "Docs" / "plan.txt").exists()
+    with pytest.raises(TrashError, match="Nothing from approval 7 is left to undo"):
+        trash.undo_approval(7, allowed_roots=[sandbox])
+
+
+def test_undo_of_an_approval_never_overwrites(sandbox: Path, fake_windows: dict) -> None:
+    """T-28 (D-28): something new took one old name: that item stays in the bin and is reported;
+    the others still come back."""
+    paths = [str(sandbox / "Docs" / name) for name in ("notes.txt", "plan.txt")]
+    trash.delete_many(paths, allowed_roots=[sandbox], approval=7)
+    (sandbox / "Docs" / "plan.txt").write_text("a new plan")
+    result = trash.undo_approval(7, allowed_roots=[sandbox])
+    assert result["restored_count"] == 1 and "never overwrites" in result["failed"][0]["error"]
+    assert (sandbox / "Docs" / "notes.txt").read_text() == "hello"
+    assert (sandbox / "Docs" / "plan.txt").read_text() == "a new plan"
+
+
+def test_one_look_at_the_bin_finds_a_whole_group(fake_windows: dict, tmp_path: Path) -> None:
+    """T-29 (D-28): one scan of the bin finds every item deleted since a time; older ones are left out."""
+    folder = fake_windows["bin"]
+    (folder / "$ROLD.txt").write_text("old")
+    (folder / "$IOLD.txt").write_bytes(bin_info(tmp_path / "a.txt", time.time() - 3600))
+    for name in ("a", "b"):
+        (folder / f"$R{name.upper()}1.txt").write_text(name)
+        (folder / f"$I{name.upper()}1.txt").write_bytes(bin_info(tmp_path / f"{name}.txt", time.time()))
+    found = trash.recycle_bin_items("C:", since=time.time() - 60)
+    assert {Path(key).name: item.name for key, item in found.items()} == {"a.txt": "$RA1.txt", "b.txt": "$RB1.txt"}
 
 
 @pytest.mark.parametrize(("change_id", "reason"), [(None, "nothing to undo"), (99, "no change number 99")])
@@ -233,6 +331,15 @@ def test_folder_size_never_follows_junctions(sandbox: Path, tmp_path: Path) -> N
     subprocess.run(["cmd", "/c", "mklink", "/J", str(sandbox / "Docs" / "link"), str(elsewhere)],
                    check=True, capture_output=True)
     assert trash.size_of(sandbox / "Docs") == len("hello") + len("plan")
+
+
+def test_main_folders_come_from_windows() -> None:
+    """T-19 (read-only, real Windows): Windows says where my main folders really are (Pictures may
+    live in OneDrive), and home, Documents and Downloads are all protected."""
+    documents = trash.known_folder(trash.MAIN_FOLDERS["Documents"])
+    assert documents is not None and documents.exists()
+    for folder in (documents, Path.home(), Path.home() / "Downloads"):
+        assert os.path.normcase(str(folder.resolve())) in trash.main_folders()
 
 
 def test_can_recycle_reads_real_windows_settings() -> None:

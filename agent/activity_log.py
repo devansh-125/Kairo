@@ -24,6 +24,9 @@ MAX_LOG_BYTES = 5_000_000
 # Long text (a long question, a long path) is cut, so one line stays small.
 MAX_TEXT = 200
 
+# A long list (like 100 paths to delete) keeps only its first items.
+MAX_LIST = 10
+
 
 def log_file() -> Path:
     """Where the log lives. Tests point KAIRO_LOG_FILE at a temporary file, never the real log."""
@@ -45,9 +48,12 @@ def log_event(event: str, **fields: Any) -> None:
 
 
 def _clean(value: Any) -> Any:
-    """Keep numbers, True/False and None. Cut long text. Clean every value inside a dict."""
+    """Keep numbers, True/False and None. Cut long text and long lists. Clean every value inside."""
     if isinstance(value, dict):
         return {key: _clean(inner) for key, inner in value.items()}
+    if isinstance(value, list):
+        kept = [_clean(inner) for inner in value[:MAX_LIST]]
+        return kept + ([f"... {len(value) - MAX_LIST} more"] if len(value) > MAX_LIST else [])
     if value is None or isinstance(value, (bool, int, float)):
         return value
     text = str(value)

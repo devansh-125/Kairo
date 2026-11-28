@@ -14,7 +14,7 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
-from config import ALLOWED_ROOTS, EXTRA_BLOCKED, WRITE_ROOTS
+from config import ALLOWED_ROOTS, APPROVAL_ROOTS, EXTRA_BLOCKED, SANDBOX, WRITE_ROOTS
 
 MAX_ROWS = 100
 
@@ -29,7 +29,13 @@ COLORS = {
 FONT = "Segoe UI"
 
 # Short status words with a symbol, so the Status column stays narrow.
-STATUS_LABELS = {"ok": "✓ ok", "refused": "✗ refused", "error": "! error"}
+STATUS_LABELS = {"ok": "✓ ok", "refused": "✗ refused", "error": "! error",
+                 # approvals (D-25): asked, then what I decided and what happened
+                 "waiting": "⏳ waiting", "done": "✓ done", "denied": "✗ you said no", "expired": "⌛ expired",
+                 "changed": "! changed", "failed": "! failed"}
+# Row colors in the Activity table. Anything not listed is the normal text color.
+ROW_COLORS = {"refused": "refused", "error": "error", "question": "question", "waiting": "error",
+              "changed": "error", "failed": "error", "denied": "muted", "expired": "muted"}
 
 
 def ui_scale(widget: tk.Misc) -> float:
@@ -115,6 +121,9 @@ def describe_event(event: dict[str, Any]) -> tuple[str, str, str, str]:
         return (when, event.get("tool", "?"), label, f"{target}  →  {event.get('summary', '')}")
     if kind == "voice":
         return (when, "🎤 voice", "", voice_details(event))
+    if kind == "approval":
+        who = f"  (by {event['by']})" if event.get("by") else ""
+        return (when, f"approval {event.get('ticket', '?')}", label, f"{event.get('summary', '')}{who}")
     return (when, kind, "", "")
 
 
@@ -147,7 +156,8 @@ def access_lines() -> list[tuple[str, str]]:
         blocked += "  ·  " + "  ·  ".join(_short(str(folder)) for folder in EXTRA_BLOCKED)
     return [
         ("Can look in", "   ".join(str(root) for root in ALLOWED_ROOTS[1:])),
-        ("Can change", "   ".join(_short(str(root)) for root in WRITE_ROOTS)),
+        ("Can delete", "   ".join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX) + "   (only after your OK)"),
+        ("Can change", "   ".join(_short(str(root)) for root in WRITE_ROOTS) + "   (without asking)"),
         ("Always blocked", blocked),
     ]
 
@@ -160,6 +170,9 @@ def _short(text: str) -> str:
 
 def _target(args: dict[str, Any]) -> str:
     """The main thing a tool looked at, like 'C:\\Users\\Acer\\Downloads  (name: report)'."""
+    paths = args.get("paths")
+    if isinstance(paths, list) and paths:  # delete_files: the first item, and how many more
+        return str(paths[0]) + (f"  (+{len(paths) - 1} more)" if len(paths) > 1 else "")
     place = args.get("path") or args.get("folder") or ""
     filters = [f"{label}: {args[key]}" for key, label in
                [("name_contains", "name"), ("extension", "type"), ("modified_within_days", "days")]
@@ -217,7 +230,8 @@ def access_box(parent: tk.Misc, wrap_pixels: int) -> tk.Frame:
     scale = ui_scale(parent)
     box = tk.Frame(parent, bg=COLORS["panel"], padx=round(12 * scale), pady=round(8 * scale))
     box.columnconfigure(2, weight=1)
-    dot_colors = [COLORS["busy"], COLORS["error"], COLORS["refused"]]  # look = green, change = amber, blocked = red
+    # look = green, delete after my OK = purple, change = amber, blocked = red
+    dot_colors = [COLORS["busy"], COLORS["accent_light"], COLORS["error"], COLORS["refused"]]
     for row, ((label, value), dot) in enumerate(zip(access_lines(), dot_colors, strict=True)):
         tk.Label(box, text="●", font=(FONT, 8), fg=dot, bg=COLORS["panel"]).grid(
             row=row, column=0, sticky="w", padx=(0, round(8 * scale)), pady=2)
@@ -246,8 +260,8 @@ class ActivityView(tk.Frame):
             self.table.heading(column, text=title, anchor="w")
             self.table.column(column, width=round(width * scale), minwidth=round(width * scale),
                               anchor="w", stretch=column == "details")
-        for tag in ("refused", "error", "question"):
-            self.table.tag_configure(tag, foreground=COLORS[tag])
+        for tag, color in ROW_COLORS.items():
+            self.table.tag_configure(tag, foreground=COLORS[color])
         scrollbar = ttk.Scrollbar(table_area, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")

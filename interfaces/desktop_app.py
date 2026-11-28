@@ -4,7 +4,8 @@ screen, and a side panel to chat with Kairo and watch what it does, live.
 Layer 5 (interface). Click the button to open or hide the panel. Drag the button
 up or down to move it. Right-click it to quit. The panel can be moved, resized
 or closed; the button stays. Only one copy runs at a time. It can never change
-Kairo's settings (D-17). Starts with Windows through a shortcut in the Startup folder.
+Kairo's settings (D-17). I can approve DANGEROUS actions here, but only by clicking
+Approve on a card built from the ticket (D-25). Starts with Windows (Startup folder).
 Because it is always running, it also empties Kairo's own trash of items older than
 24 hours, at start and every hour (D-24).
 Run:  .\\dashboard     (or: uv run python -m interfaces.desktop_app)
@@ -216,7 +217,7 @@ class KairoApp:
         """The End button: the chat ends the call, then tells us ("ended") to switch the screen back."""
         self.chat.end_call()
 
-    def _on_call_event(self, kind: str, text: str) -> None:
+    def _on_call_event(self, kind: str, text: Any) -> None:
         self.call_view.handle(kind, text)
         if kind == "ended":
             self._show_tabs()

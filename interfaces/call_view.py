@@ -7,7 +7,9 @@ which tells this screen what is happening through `handle(kind, text)`.
   speaking = ripples go out from it; muted = grey.
 - Tap the orb while Kairo speaks to interrupt it (or just start talking).
 - Live captions of what you said and what Kairo said, a call timer, Mute and End.
-Tests: K-01 to K-05 in TEST_CASES.md.
+- An approval card under the orb when Kairo asks for my OK (D-25). Saying "yes" never
+  approves (anyone, or Kairo's own echo, could say it); only tapping Approve does.
+Tests: K-01 to K-05 and AP-24 in TEST_CASES.md.
 """
 
 import math
@@ -131,6 +133,9 @@ class CallView(tk.Frame):
         self.kairo_caption.pack(fill="x", pady=(round(4 * scale), 0))
         captions.bind("<Configure>", self._rewrap)
 
+        self.approval_area = tk.Frame(self, bg=COLORS["background"])  # approval cards appear here (D-25)
+        self.approval_area.pack(side="bottom", fill="x", pady=(0, round(6 * scale)))
+
         self.hint = tk.Label(self, text="", font=(FONT, 9), fg=COLORS["muted"], bg=COLORS["background"])
         self.hint.pack(side="bottom")
         self.state_label = tk.Label(self, text="", font=(FONT, 15, "bold"), fg=COLORS["text"],
@@ -164,6 +169,7 @@ class CallView(tk.Frame):
         self.you_caption.configure(text="")
         self.kairo_caption.configure(text="Hi! I'm listening. Ask me about your files or your laptop.")
         self._set_mute_look(muted=False)
+        self._clear_cards()
         self._show_state()
         if not self.running:
             self.running = True
@@ -171,9 +177,14 @@ class CallView(tk.Frame):
 
     def stop(self) -> None:
         self.running = False
+        self._clear_cards()  # the chat puts any undecided card back into the conversation
 
-    def handle(self, kind: str, text: str) -> None:
-        """Called by the chat: ('state', 'listening'), ('you', words), ('kairo', answer), ('error', ...)."""
+    def handle(self, kind: str, text: Any) -> None:
+        """Called by the chat: ('state', 'listening'), ('you', words), ('kairo', answer), ('error', ...),
+        ('approval', ticket)."""
+        if kind == "approval":
+            self.chat.make_card(self.approval_area, text, compact=True).pack(fill="x")
+            return
         if kind == "state":
             self.state = text
         elif kind == "you":
@@ -196,6 +207,10 @@ class CallView(tk.Frame):
 
     def end_clicked(self) -> None:
         self.on_hang_up()
+
+    def _clear_cards(self) -> None:
+        for card in self.approval_area.winfo_children():
+            card.destroy()
 
     def _set_mute_look(self, muted: bool) -> None:
         self.mute_button.set_look("🔇" if muted else "🎤", COLORS["error"] if muted else COLORS["raised"])

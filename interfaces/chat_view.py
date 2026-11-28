@@ -11,7 +11,9 @@ Three modes (D-18, D-19):
          listening until you say "bye" or hang up. Talk over it to interrupt.
          The mic stays open for the whole call (D-21); Voice mode closes it after each question.
          The call screen (call_view.py) shows it; this class runs the conversation.
-Tests: C-01 to C-07 and V-15 to V-22 in TEST_CASES.md.
+When an answer asks for a DANGEROUS action, an approval card shows the plan from the
+ticket (approval_card.py, D-25): in the chat, or on the call screen during a call.
+Tests: C-01 to C-07, V-15 to V-22 and AP-20 to AP-25 in TEST_CASES.md.
 """
 
 import queue
@@ -20,8 +22,12 @@ import threading
 import time
 import tkinter as tk
 from collections.abc import Callable
+from typing import Any
 
+from agent import approvals
+from agent.approvals import Ticket
 from agent.brain import BrainError, Reply, ask
+from interfaces.approval_card import ApprovalCard
 from interfaces.dashboard import COLORS, FONT, ui_scale
 from interfaces.voice import VoiceSession, is_stop_phrase
 
@@ -51,15 +57,21 @@ class ChatView(tk.Frame):
     """The chat tab: messages, suggestion chips, an input box, Send and New chat."""
 
     def __init__(self, parent: tk.Misc, ask_function: Callable[[str, str | None], Reply] = ask,
-                 voice_factory: Callable[[], VoiceSession] = VoiceSession) -> None:
+                 voice_factory: Callable[[], VoiceSession] = VoiceSession,
+                 approve_function: Callable[..., dict[str, Any]] = approvals.approve,
+                 deny_function: Callable[..., None] = approvals.deny) -> None:
         super().__init__(parent, bg=COLORS["panel"])
         self.ask_function = ask_function  # tests pass a fake brain here
         self.voice_factory = voice_factory  # ...and a fake microphone here
+        self.approve_function = approve_function  # used by the approval cards (D-25)
+        self.deny_function = deny_function
+        self.cards: dict[int, ApprovalCard] = {}  # approval cards shown in the chat, by ticket number
+        self.cards_on_call_screen: set[int] = set()  # tickets whose card is on the call screen right now
         self.voice: VoiceSession | None = None  # created the first time Voice or Call is used
         self.mode = "chat"
         self.voice_busy = False  # Voice mode: listening or transcribing right now
         # Call mode (D-19)
-        self.on_call_event: Callable[[str, str], None] | None = None  # the call screen listens here
+        self.on_call_event: Callable[[str, Any], None] | None = None  # the call screen listens here
         self.muted = False
         self.listening = False
         self.call_started = 0.0
@@ -71,8 +83,10 @@ class ChatView(tk.Frame):
         self.scale = ui_scale(self)
         self._build()
         self._add_message("Kairo", "Hi! I can find files anywhere on your PC and read what is inside them "
-                                   "(text, code, PDF and Word), except secrets and system folders. I can also check "
-                                   "your battery, memory, disk space and busy programs. "
+                                   "(text, code, PDF and Word), look at your photos and screenshots, "
+                                   "except secrets and system folders. I can also check "
+                                   "your battery, memory, disk space and busy programs, and delete files "
+                                   "anywhere I can look, but only after you approve. "
                                    "Try a suggestion below, or type your own question.", "kairo")
 
     # ---------- Layout ----------
@@ -228,6 +242,8 @@ class ChatView(tk.Frame):
             self.session_id = payload.session_id
             answer = plain_text(payload.text)
             self._add_message("Kairo", answer, "kairo")
+            for ticket in payload.tickets:  # DANGEROUS actions waiting for my OK (D-25)
+                self.show_approval(ticket)
         else:
             answer = f"Sorry, something went wrong. {payload}"
             self._add_message("Kairo", answer, "error")
@@ -277,6 +293,9 @@ class ChatView(tk.Frame):
         self._write(f"📞  Call ended ({minutes}:{seconds:02d}).\n", "muted")
         self.mode = "chat"
         self.voice_status.configure(text="")
+        for ticket_id in sorted(self.cards_on_call_screen):  # undecided cards come back to the chat
+            self._move_to_chat(ticket_id)
+        self.cards_on_call_screen.clear()
         if notify:
             self._emit("ended", "")
 
@@ -301,10 +320,64 @@ class ChatView(tk.Frame):
         if self.mode == "call" and self.busy and question_number == self._question_number and self.voice:
             self.voice.say(FILLERS[question_number % len(FILLERS)])
 
-    def _emit(self, kind: str, text: str) -> None:
-        """Tell the call screen what is happening (it shows the orb, the state and live captions)."""
+    def _emit(self, kind: str, text: Any) -> None:
+        """Tell the call screen what is happening (the orb, the state, live captions, approval cards)."""
         if self.on_call_event:
             self.on_call_event(kind, text)
+
+    # ---------- Approvals (D-25) ----------
+
+    def show_approval(self, ticket: Ticket) -> None:
+        """A DANGEROUS action waits for my OK: show its card in the chat, or on the call screen in a call."""
+        if self.mode == "call" and self.on_call_event:
+            self.cards_on_call_screen.add(ticket.id)
+            self._emit("approval", ticket)
+        else:
+            self._add_card(ticket)
+
+    def make_card(self, parent: tk.Misc, ticket: Ticket, compact: bool = False) -> ApprovalCard:
+        """The one place cards are made, so the chat and the call screen behave the same."""
+        return ApprovalCard(parent, ticket, on_decided=self._approval_decided, compact=compact,
+                            approve_function=self.approve_function, deny_function=self.deny_function)
+
+    def _add_card(self, ticket: Ticket) -> None:
+        """Put the card into the conversation, under Kairo's answer."""
+        card = self.make_card(self.transcript, ticket)
+        self.cards[ticket.id] = card
+        bubble = round(10 * self.scale)
+        self.transcript.configure(state="normal")
+        self.transcript.window_create("end", window=card, padx=bubble, pady=round(6 * self.scale))
+        self.transcript.insert("end", "\n")
+        self.transcript.configure(state="disabled")
+        # Scroll only after Tk has measured the card: before that it counts as tiny, and the
+        # chat stopped at the card's top edge, hiding the plan and the buttons (see DEVLOG).
+        self.transcript.update_idletasks()
+        self.transcript.yview_moveto(1.0)
+        self.transcript.see(str(card))  # ...and then its top line too, when it fits
+
+    def _approval_decided(self, ticket: Ticket, message: str, done: bool) -> None:
+        """A card reports what happened. A card on the call screen also leaves a line in the chat."""
+        if ticket.id in self.cards_on_call_screen:
+            self.cards_on_call_screen.discard(ticket.id)
+            self._write(f"{'✓' if done else '✗'}  {message}\n", "muted")
+            self._emit("kairo", message)  # shown as Kairo's caption on the call screen
+        elif ticket.id in self.cards and self._is_last_in_chat(self.cards[ticket.id]):
+            self.transcript.update_idletasks()
+            self.transcript.yview_moveto(1.0)  # the card grew with its outcome: keep it in view
+
+    def _is_last_in_chat(self, card: ApprovalCard) -> bool:
+        """True if nothing was written under this card since it appeared."""
+        return bool(self.transcript.compare(self.transcript.index(str(card)), ">=", "end-2l"))
+
+    def _move_to_chat(self, ticket_id: int) -> None:
+        """The call ended before I decided: the card comes back in the chat (or what happened to it)."""
+        ticket = approvals.get(ticket_id)
+        if ticket is None:
+            return
+        if ticket.status == "waiting":
+            self._add_card(ticket)
+        else:
+            self._write(f"Approval {ticket.id}: {approvals.status_text(ticket)}\n", "muted")
 
     def mic_clicked(self) -> None:
         """Start listening (works in every mode), or stop whatever voice work is going on."""

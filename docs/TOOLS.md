@@ -19,16 +19,21 @@ How to read the tables:
 
 | Tool | What it does | Level | Phase | v1? |
 |---|---|---|---|---|
-| `list_folder` | Lists files and folders in a folder | READ | 1 | v1 |
-| `file_info` | Size, type and dates of one file | READ | 1 | v1 |
-| `search_files` | Finds files by name, type or date | READ | 1 | v1 |
+| `list_folder` | Lists files and folders in a folder | READ | 1 | ✅ |
+| `file_info` | Size, type and dates of one file | READ | 1 | ✅ |
+| `search_files` | Finds files by name, type or date | READ | 1 | ✅ |
+| `read_file` | Reads text, code, PDF and Word files, secrets hidden (D-20) | READ | 1 | ✅ |
+| `view_image` | Shows a picture (photo, screenshot, scan) to the brain: shrunk, hidden data removed, secret-looking words covered with black boxes after Windows OCR reads it on the laptop (D-29) | READ | 1 | ✅ |
 | `create_folder` | Makes a new folder | WRITE | 1 | v1 |
 | `move_file` | Moves a file (`dry_run`, `create_folders`) | WRITE | 1 | v1 |
 | `rename_file` | Renames a file, never overwriting | WRITE | 1 | Wait |
-| `delete_file` | Moves a file to `_trash/` (never really deletes) | DANGEROUS | 3 | Wait |
-| `restore_from_trash` | Puts a trashed file back where it was | WRITE | 3 | Wait |
-| `undo_last` | Reverses the last WRITE using the undo journal | WRITE | 3 | Wait |
-| `read_text_file` | Reads a small text file's contents (treated as data only) | READ | 4 | Wait |
+| `delete_files` | Asks me to approve deleting up to 100 items anywhere Kairo can look (never Windows' main folders themselves, system files or Kairo): makes a ticket, deletes nothing itself. After my OK they go to the Recycle Bin, or Kairo's 24-hour trash (D-24, D-25, D-27) | DANGEROUS | 3 | ✅ |
+| `delete_matching` | Asks me to approve deleting MANY files at once, chosen by a rule (folder, name, type, age, keep the N newest): ONE card lists every file, up to 20,000 (D-28) | DANGEROUS | 3 | ✅ |
+| `undo_delete` | Puts deleted items back: one by its journal number, or everything one approval deleted (D-28); never overwrites | WRITE | 3 | ✅ |
+| `recent_changes` | What Kairo changed, newest first, from the undo journal | READ | 3 | ✅ |
+
+There is no tool that approves: only Kairo's own window (panel card or terminal) can,
+after my click or typed "yes" (D-25).
 
 ### system_server
 
@@ -77,6 +82,16 @@ Windows Credential Manager, never in code and never on my servers.
 | `send_email` | Sends an email | DANGEROUS | 6 | Wait |
 | `accept_meeting` | Accepts a calendar invite | DANGEROUS | 6 | Wait |
 
+### screen_server, web_server and browser_server (Phase 10, our own)
+
+| Tool | What it does | Level | Phase | v1? |
+|---|---|---|---|---|
+| `take_screenshot` | A picture of my screen, only when I ask in that message; cleaned like `view_image` (D-29) | READ | 10 | Wait |
+| `web_search` | Searches the web; the query is shown in the panel (outbound) | READ | 10 | Wait |
+| `read_page` | Reads a page as text (untrusted data); only URLs from me, search results or an open page | READ | 10 | Wait |
+| `browser_open` / `browser_click` / `browser_type` | Kairo's own browser (Playwright library, own profile, no logins) | WRITE | 10 | Wait |
+| `browser_submit` | Submits a form, posts or logs in: an approval ticket with a screenshot (D-25, D-30) | DANGEROUS | 10 | Wait |
+
 ### Memory tools (inside the agent core, Layer 3, not an MCP server)
 
 | Tool | What it does | Level | Phase | v1? |
@@ -96,7 +111,7 @@ All are READ or WRITE. None is DANGEROUS.
 |---|---|---|---|---|---|
 | Context7 | Upstash | Up-to-date library docs while I learn | READ | Now (desk only) | Known company, open source, widely used, only reads public docs |
 | Fetch | Official MCP project | Reads a web page as text | READ (untrusted content) | Later | Made by the people who created MCP, small and open source |
-| Playwright MCP | Microsoft | Controls a real browser: open, click, fill forms | DANGEROUS for clicks and forms | Later, after Phase 3 | Made and maintained by Microsoft, open source, heavily used |
+| Playwright MCP | Microsoft | Controls a real browser: open, click, fill forms | DANGEROUS for clicks and forms | Desk only, to learn how it works. Never inside Kairo: Kairo gets its own `browser_server` on the Playwright library (D-30) | Made and maintained by Microsoft, open source, heavily used |
 | GitHub MCP server | GitHub | My repos, issues and pull requests | READ (WRITE for issues) | Optional | Official, made by the company that runs the service |
 | Gmail, Google Calendar, Drive connectors | Anthropic, inside Claude | Email, calendar and files at my desk | READ (sending is DANGEROUS) | Now (desk only, temporary) | First-party, log in through Google itself, no password stored. Never a dependency of Kairo itself |
 

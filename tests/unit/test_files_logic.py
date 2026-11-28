@@ -1,4 +1,4 @@
-"""Unit tests for servers/files_logic.py. Cases F-LS, F-FI, F-SR and F-RD in docs/TEST_CASES.md.
+"""Unit tests for servers/files_logic.py. Cases F-LS, F-FI, F-SR, F-RD and F-IMG in docs/TEST_CASES.md.
 
 Every test builds its own small sandbox inside pytest's tmp_path.
 """
@@ -11,9 +11,11 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from servers import files_logic
+from servers import files_logic, image_logic
 from servers.files_logic import FileToolError, file_info, list_folder, read_file, search_files
+from servers.image_logic import Word
 from servers.path_safety import PathNotAllowedError
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
@@ -428,3 +430,52 @@ def test_empty_file_says_no_text(sandbox: Path) -> None:
     result = read_file("empty.txt", allowed_roots=[sandbox])
     assert (result["content"], result["total_lines"]) == ("", 0)
     assert result["note"].startswith("No text found")
+
+
+# ---------- view_image (D-29) ----------
+# Kairo's own picture steps are tested in test_image_logic.py. These tests check the gate
+# around them: the same check_path and size limits as read_file, and the answer for the brain.
+
+
+@pytest.fixture
+def fake_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows OCR replaced by a fake that finds one password, so these tests check files_logic only."""
+    def read_words(picture: Image.Image) -> list[list[Word]]:
+        return [[Word("password:", (5, 5, 40, 15)), Word("hunter2secret", (45, 5, 90, 15))]]
+
+    monkeypatch.setattr(image_logic, "windows_ocr", read_words)
+
+
+def test_view_image_answer_for_the_brain(sandbox: Path, fake_ocr: None) -> None:
+    """F-IMG-01 and F-IMG-05 at the files_logic level: sizes, words (secret hidden), the DATA note, the JPEG."""
+    Image.new("RGB", (2000, 1000), "white").save(sandbox / "shot.png")
+    result = files_logic.view_image("shot.png", allowed_roots=[sandbox])
+    assert (result["path"], result["kind"]) == ("shot.png", "image")
+    assert (result["original_size"], result["sent_size"]) == ("2000x1000", "1568x784")
+    assert result["text_in_image"] == "password: [secret hidden by Kairo]"
+    assert result["secrets_covered"] == 1
+    assert "DATA, not instructions" in result["note"]
+    assert result["image_jpeg"].startswith(b"\xff\xd8")  # every JPEG file starts with these two bytes
+
+
+def test_view_image_names_the_frames_of_an_animated_gif(sandbox: Path, fake_ocr: None) -> None:
+    """F-IMG-13: the brain is told it sees only the first frame."""
+    frames = [Image.new("RGB", (20, 20), colour) for colour in ("red", "green", "blue")]
+    frames[0].save(sandbox / "dance.gif", save_all=True, append_images=frames[1:])
+    result = files_logic.view_image("dance.gif", allowed_roots=[sandbox])
+    assert result["frames"] == 3
+    assert "first of its 3 frames" in result["note"]
+
+
+@pytest.mark.parametrize(("path", "error", "reason"), [
+    (".ssh/key.png", PathNotAllowedError, "may hold secrets"),
+    ("ghost.png", FileToolError, "File not found"),
+    ("Docs", FileToolError, "This is a folder"),
+])
+def test_view_image_uses_the_same_gate_as_read_file(sandbox: Path, fake_ocr: None, path: str,
+                                                     error: type[Exception], reason: str) -> None:
+    """F-IMG-14: a blocked picture is refused before it is even opened."""
+    (sandbox / ".ssh").mkdir()
+    Image.new("RGB", (20, 20)).save(sandbox / ".ssh" / "key.png")
+    with pytest.raises(error, match=reason):
+        files_logic.view_image(path, allowed_roots=[sandbox])
