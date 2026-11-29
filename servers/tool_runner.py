@@ -8,13 +8,20 @@ so its log line says "waiting", never "ok".
 
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
+from agent import killswitch
 from agent.activity_log import log_event
 from servers.path_safety import PathNotAllowedError
+
+# When this server process started. Each question starts its own servers, so a server that
+# started before the latest kill-switch press belongs to a stopped question (D-31).
+STARTED = datetime.now()
+STALE_SERVER = "This question was stopped by the kill switch, so nothing was done. Ask again."
 
 # Hints for the client (like Claude Code). Only hints: Kairo's own rules still decide (D-25).
 # READ tools only look. WRITE tools change something that can be undone.
@@ -28,13 +35,16 @@ DANGEROUS_LEVEL = {"kairo_level": "DANGEROUS"}
 
 
 def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,
-             summarize: Callable[[dict[str, Any]], str], **arguments: Any) -> dict[str, Any]:
+             summarize: Callable[[dict[str, Any]], str], /, **arguments: Any) -> dict[str, Any]:
     """Run one logic function and write one line to the activity log.
+
+    The "/" makes the first four positional-only, so a tool's own argument may have any name:
+    set_volume's "level" once clashed with the permission level here (DEVLOG 2026-11-28).
 
     `summarize` turns the result into a few words for the log (never file contents).
     A refused path becomes "refused"; other expected errors (ValueError, OSError) become
     "error". Both reach the model as a ToolError with a clear message. A result that
-    needs my approval is logged as "waiting".
+    needs my approval is logged as "waiting". While the kill switch is on, nothing runs: "stopped".
     """
     started = time.monotonic()
 
@@ -43,6 +53,11 @@ def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,
         log_event("tool", server=server, tool=function.__name__, level=level, args=arguments,
                   status=status, summary=summary, ms=milliseconds)
 
+    if killswitch.stopped_since(STARTED):  # the kill switch: no tool runs, whatever it is (D-31)
+        current = killswitch.state()
+        reason = killswitch.message(current) if current.stopped else STALE_SERVER
+        log("stopped", reason)
+        raise ToolError(reason)
     try:
         result = function(**arguments)
     except PathNotAllowedError as error:
@@ -51,5 +66,9 @@ def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,
     except (ValueError, OSError) as error:  # FileToolError and SystemToolError are ValueErrors
         log("error", str(error))
         raise ToolError(str(error)) from error
+    except Exception as error:  # a bug in Kairo: still logged, and the AI gets a reason, not just "error"
+        reason = f"Kairo hit an unexpected problem ({type(error).__name__}: {error}). Nothing more was done."
+        log("error", reason)
+        raise ToolError(reason) from error
     log("waiting" if result.get("needs_approval") else "ok", summarize(result))
     return result

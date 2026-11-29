@@ -1,0 +1,226 @@
+"""Unit tests for servers/desktop_logic.py (D-33, D-34). Cases DK-01 to DK-15 in docs/TEST_CASES.md.
+
+The parts that touch Windows are replaced by fakes that only record what would have happened:
+no app opens, my volume does not change, no key is pressed, the laptop is not locked.
+"""
+
+import pytest
+
+from servers import desktop_logic
+from servers.desktop_logic import DesktopToolError
+
+APPS = {"VS Code": "Microsoft.VisualStudioCode", "Notepad": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}
+
+
+@pytest.fixture
+def windows(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A fake Windows: records started apps, pressed keys and locks; speakers at 45, not muted."""
+    fake: dict = {"started": [], "keys": [], "locked": 0, "volume": 45, "muted": True}
+    monkeypatch.setattr(desktop_logic, "start_app", fake["started"].append)
+    monkeypatch.setattr(desktop_logic, "press_key", fake["keys"].append)
+    monkeypatch.setattr(desktop_logic, "lock_workstation", lambda: fake.update(locked=fake["locked"] + 1))
+    monkeypatch.setattr(desktop_logic, "read_volume", lambda: (fake["volume"], fake["muted"]))
+
+    def write_volume(level: int, unmute: bool = False) -> None:
+        fake["volume"] = level
+        fake["muted"] = fake["muted"] and not unmute
+
+    monkeypatch.setattr(desktop_logic, "write_volume", write_volume)
+    return fake
+
+
+@pytest.mark.parametrize("name", ["VS Code", "vs code", "  VS CODE "])
+def test_open_an_app_from_the_list(windows: dict, name: str) -> None:
+    """DK-01: any letter case; Windows gets the app ID from the list, never a path."""
+    assert desktop_logic.open_app(name, apps=APPS) == {"dry_run": False, "opened": "VS Code"}
+    assert windows["started"] == ["Microsoft.VisualStudioCode"]
+
+
+@pytest.mark.parametrize("name", ["cmd", "powershell", r"C:\x.exe", "notepad & calc", "Microsoft.VisualStudioCode", ""])
+def test_anything_not_on_the_list_is_refused(windows: dict, name: str) -> None:
+    """DK-02: nothing starts, and the error lists what CAN be opened."""
+    with pytest.raises(DesktopToolError, match="not on Kairo's list of apps. It can open: VS Code, Notepad"):
+        desktop_logic.open_app(name, apps=APPS)
+    assert windows["started"] == []
+
+
+def test_open_app_dry_run(windows: dict) -> None:
+    """DK-03"""
+    assert desktop_logic.open_app("notepad", dry_run=True, apps=APPS) == {"dry_run": True, "would_open": "Notepad"}
+    assert windows["started"] == []
+
+
+def test_the_real_list_has_my_apps() -> None:
+    """The list in config.py: every group I chose, and only Windows app IDs (no paths to .exe files)."""
+    names = desktop_logic.app_names()
+    for name in ("VS Code", "Chrome", "Word", "WhatsApp", "VLC", "Notepad", "Task Manager"):
+        assert name in names
+    assert len(names) == len({name.casefold() for name in names})  # no two names differ only in case
+
+
+def test_set_volume_says_before_and_after_and_unmutes(windows: dict) -> None:
+    """DK-04"""
+    assert desktop_logic.set_volume(30) == {"dry_run": False, "volume_before": 45, "volume_after": 30, "muted": False}
+
+
+def test_volume_dry_run_and_zero(windows: dict) -> None:
+    """DK-04: a dry run changes nothing; 0 is silent but does not unmute."""
+    assert desktop_logic.set_volume(80, dry_run=True)["volume_after"] == 80
+    assert windows["volume"] == 45
+    assert desktop_logic.set_volume(0)["muted"] is True
+
+
+@pytest.mark.parametrize("level", [-1, 101, 50.5, True, "30"])
+def test_bad_volume(windows: dict, level: object) -> None:
+    """DK-05"""
+    with pytest.raises(DesktopToolError, match="whole number from 0 to 100"):
+        desktop_logic.set_volume(level)  # type: ignore[arg-type]
+    assert windows["volume"] == 45
+
+
+@pytest.mark.parametrize(("action", "code"), [("play_pause", 0xB3), ("next", 0xB0), ("previous", 0xB1), ("stop", 0xB2)])
+def test_media_keys(windows: dict, action: str, code: int) -> None:
+    """DK-06"""
+    assert desktop_logic.media_control(action)["dry_run"] is False
+    assert windows["keys"] == [code]
+
+
+def test_unknown_media_action(windows: dict) -> None:
+    with pytest.raises(DesktopToolError, match="Unknown media action 'rewind'"):
+        desktop_logic.media_control("rewind")
+    assert windows["keys"] == []
+
+
+def test_lock_screen(windows: dict) -> None:
+    """DK-07: a dry run does nothing."""
+    assert desktop_logic.lock_screen(dry_run=True) == {"dry_run": True, "would_lock": True}
+    assert windows["locked"] == 0
+    assert desktop_logic.lock_screen() == {"dry_run": False, "locked": True}
+    assert windows["locked"] == 1
+
+
+def test_reading_the_real_volume_works() -> None:
+    """Only READS my real speakers (never changes them): proves the Windows audio part works."""
+    level, muted = desktop_logic.read_volume()
+    assert 0 <= level <= 100 and isinstance(muted, bool)
+
+
+# ---------- show_in_explorer and open_file (D-34) ----------
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A fake File Explorer and a fake double-click: they only record what would have opened."""
+    fake: dict = {"explorer": [], "files": []}
+    monkeypatch.setattr(desktop_logic, "launch_explorer", fake["explorer"].append)
+    monkeypatch.setattr(desktop_logic, "start_file", fake["files"].append)
+    return fake
+
+
+@pytest.fixture
+def home(tmp_path):
+    """A pretend allowed root with a folder, a PDF and a program."""
+    (tmp_path / "Downloads" / "Resume").mkdir(parents=True)
+    (tmp_path / "Downloads" / "Resume" / "cv.pdf").write_text("pdf")
+    (tmp_path / "Downloads" / "setup.exe").write_text("exe")
+    return tmp_path
+
+
+def test_show_a_folder_opens_explorer_at_it(opened: dict, home) -> None:
+    """DK-10: the exact folder, quoted, so a name with spaces or commas stays one path."""
+    folder = home / "Downloads" / "Resume"
+    result = desktop_logic.show_in_explorer(str(folder), allowed_roots=[home])
+    assert result == {"dry_run": False, "shown": {"folder": str(folder)}}
+    assert opened["explorer"] == [f'"{folder}"'] and opened["files"] == []
+
+
+def test_show_a_file_selects_it_and_never_opens_it(opened: dict, home) -> None:
+    """DK-11: a program can be SHOWN (selected in its folder), never run."""
+    program = home / "Downloads" / "setup.exe"
+    result = desktop_logic.show_in_explorer(str(program), allowed_roots=[home])
+    assert result["shown"] == {"folder": str(program.parent), "selected": "setup.exe"}
+    assert opened["explorer"] == [f'/select,"{program}"'] and opened["files"] == []
+
+
+@pytest.mark.parametrize("name", ["cv.pdf", "Notes.DOCX", "photo.JPG", "song.mp3", "clip.mp4", "list.csv", "plan.md"])
+def test_open_a_safe_file_in_its_usual_app(opened: dict, home, name: str) -> None:
+    """DK-12: documents, pictures, music and video open, in any letter case."""
+    file = home / name
+    file.write_text("x")
+    assert desktop_logic.open_file(str(file), allowed_roots=[home]) == {"dry_run": False, "opened": str(file)}
+    assert opened["files"] == [file]
+
+
+@pytest.mark.parametrize("name", ["setup.exe", "run.bat", "run.cmd", "script.ps1", "install.msi", "app.lnk",
+                                  "site.url", "page.html", "page.htm", "logo.svg", "old.doc", "macro.docm",
+                                  "sheet.xls", "sheet.xlsm", "cv.pdf.exe", "a.vbs", "a.js", "a.jar", "a.reg",
+                                  "a.scr", "a.hta", "a.py", "README"])
+def test_programs_scripts_and_macro_files_are_never_opened(opened: dict, home, name: str) -> None:
+    """DK-13: an allow list, so anything that can run code (or anything odd) is refused."""
+    file = home / name
+    file.write_text("x")
+    with pytest.raises(DesktopToolError, match="Use show_in_explorer"):
+        desktop_logic.open_file(str(file), allowed_roots=[home])
+    assert opened["files"] == []
+
+
+def test_a_name_ending_in_a_dot_is_never_opened(opened: dict, home) -> None:
+    """DK-13: Windows drops a final dot, so "a.exe." means a.exe: still a program, still refused."""
+    (home / "a.exe").write_text("x")
+    with pytest.raises(DesktopToolError, match="Refused"):
+        desktop_logic.open_file(str(home / "a.exe."), allowed_roots=[home])
+    assert opened["files"] == []
+
+
+@pytest.mark.parametrize("make, path, message", [
+    (lambda home: (home / ".ssh").mkdir(), ".ssh", "secrets"),
+    (lambda home: (home / "keys.pem").write_text("k"), "keys.pem", "secrets"),
+    (lambda home: None, r"C:\Windows\System32\notepad.exe", "Windows system folder"),
+    (lambda home: None, "missing.pdf", "Not found"),
+    (lambda home: (home / "cv.pdf").write_text("x"), "cv.pdf:hidden", "only allowed after a drive letter"),
+])
+def test_the_same_gate_as_read_tools(opened: dict, home, make, path: str, message: str) -> None:
+    """DK-14: blocked areas, data streams and missing files are refused by both tools."""
+    make(home)
+    target = path if ":" in path[:2] else str(home / path)
+    for tool in (desktop_logic.show_in_explorer, desktop_logic.open_file):
+        with pytest.raises(ValueError, match=message):
+            tool(target, allowed_roots=[home])
+    assert opened == {"explorer": [], "files": []}
+
+
+def test_kairo_itself_is_never_shown_or_opened(opened: dict) -> None:
+    """DK-14 (D-14): not even its own config.py in an editor."""
+    from config import PROJECT_ROOT
+    for tool in (desktop_logic.show_in_explorer, desktop_logic.open_file):
+        with pytest.raises(ValueError, match="part of Kairo itself"):
+            tool(str(PROJECT_ROOT / "config.py"), allowed_roots=[PROJECT_ROOT.parent])
+    assert opened == {"explorer": [], "files": []}
+
+
+def test_outside_the_allowed_roots_or_a_link_is_refused(opened: dict, home, tmp_path_factory) -> None:
+    """DK-14: outside the roots; a junction (it would open the folder it points to)."""
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    with pytest.raises(ValueError, match="outside the allowed folders"):
+        desktop_logic.show_in_explorer(str(elsewhere), allowed_roots=[home])
+    import _winapi
+    _winapi.CreateJunction(str(home / "Downloads"), str(home / "link"))
+    with pytest.raises(DesktopToolError, match="is a link"):
+        desktop_logic.show_in_explorer(str(home / "link"), allowed_roots=[home])
+    assert opened == {"explorer": [], "files": []}
+
+
+def test_open_file_on_a_folder_says_to_show_it(opened: dict, home) -> None:
+    """DK-14"""
+    with pytest.raises(DesktopToolError, match="is a folder. Use show_in_explorer"):
+        desktop_logic.open_file(str(home / "Downloads"), allowed_roots=[home])
+
+
+def test_dry_run_opens_nothing(opened: dict, home) -> None:
+    """DK-15"""
+    pdf = home / "Downloads" / "Resume" / "cv.pdf"
+    assert desktop_logic.open_file(str(pdf), dry_run=True, allowed_roots=[home]) == {
+        "dry_run": True, "would_open": str(pdf)}
+    assert desktop_logic.show_in_explorer(str(pdf), dry_run=True, allowed_roots=[home])["would_show"] == {
+        "folder": str(pdf.parent), "selected": "cv.pdf"}
+    assert opened == {"explorer": [], "files": []}

@@ -119,6 +119,12 @@ def test_approval_rows_say_what_happened_and_who_decided() -> None:
     assert expired[1:] == ("approval 4", "⌛ expired", "Not decided...")
 
 
+def test_panel_error_rows_say_what_and_where() -> None:
+    """A-08: an error inside the panel gets its own row, never just a blank 'panel_error'."""
+    row = describe_event(event("panel_error", status="error", error="KeyError: 'move'", where="approval card 15"))
+    assert row[1:] == ("⚠ panel", "! error", "KeyError: 'move'  (approval card 15)")
+
+
 def test_today_counts() -> None:
     events = [
         event("question"), event("tool", status="ok"), event("tool", status="refused"),

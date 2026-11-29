@@ -1,4 +1,4 @@
-"""Unit tests for agent/trash.py, Kairo's "delete" and undo. Cases T-01 to T-22 in docs/TEST_CASES.md.
+"""Unit tests for agent/trash.py, Kairo's "delete" and undo. Cases T-01 to T-34 in docs/TEST_CASES.md.
 
 The Windows Recycle Bin is FAKED with a folder (the fake_windows fixture, tests/fakes.py).
 The real Recycle Bin is never used (tests/conftest.py makes that fail), except read-only
@@ -17,8 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from agent import journal, trash
-from agent.trash import TrashError, can_recycle, delete, purge_old_trash, read_bin_info, undo
+from agent import approvals, installed_apps, journal, trash
+from agent.trash import TrashError, can_recycle, delete, purge_old_trash, read_bin_info
+from agent.undo import UndoError, undo, undo_approval
 from config import PROJECT_ROOT
 from servers.path_safety import PathNotAllowedError
 from tests.fakes import bin_info
@@ -204,6 +205,52 @@ def test_never_a_windows_system_file(sandbox: Path, fake_windows: dict) -> None:
         delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])
 
 
+WSA_PACKAGE = "MicrosoftCorporationII.WindowsSubsystemForAndroid_0001_x64__8wekyb3d8bbwe"
+
+
+@pytest.fixture
+def android_app(sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Like my real Desktop: a downloaded folder that Windows Subsystem for Android RUNS FROM (D-35)."""
+    app_folder = sandbox / "WSA_Release" / "WSA_x64"
+    app_folder.mkdir(parents=True)
+    (app_folder / "WsaClient.exe").write_text("app")
+    app = installed_apps.InstalledApp(app_folder, "ms-resource:WsaDisplayName", WSA_PACKAGE)
+    monkeypatch.setattr(installed_apps, "installed_apps", lambda: [app])
+    return app_folder
+
+
+@pytest.mark.parametrize("path, relation", [("WSA_Release", "holds"), ("WSA_Release/WSA_x64", "is the folder of"),
+                                            ("WSA_Release/WSA_x64/WsaClient.exe", "is part of")])
+def test_never_the_folder_an_installed_app_runs_from(sandbox: Path, fake_windows: dict, android_app: Path,
+                                                     path: str, relation: str) -> None:
+    """T-33 (D-35): refused BEFORE any card, with the app's name and how to uninstall it, never "error 124"."""
+    with pytest.raises(TrashError, match=f"{relation} Windows Subsystem For Android, an installed app") as refused:
+        delete(path, dry_run=True, allowed_roots=[sandbox])
+    assert "Uninstall it first: Settings → Apps → Installed apps → Windows Subsystem For Android" in str(refused.value)
+    assert delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])["place"] == "recycle_bin"  # others: fine
+
+
+def test_an_app_folder_never_becomes_a_card(write_sandbox: Path, fake_windows: dict,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-33: the AI gets the reason at once; I never approve something Windows will refuse."""
+    app = installed_apps.InstalledApp(write_sandbox / "Docs", "Some App")
+    monkeypatch.setattr(installed_apps, "installed_apps", lambda: [app])
+    with pytest.raises(TrashError, match="Some App, an installed app"):
+        approvals.create("delete", {"paths": ["Docs"]})
+    assert approvals.waiting() == []
+
+
+def test_general_folders_never_count_as_an_app(sandbox: Path, fake_windows: dict,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-34: a junk entry naming one of my main folders (or Program Files) blocks nothing."""
+    monkeypatch.setattr(trash, "main_folders", lambda: frozenset({os.path.normcase(str(sandbox / "Docs"))}))
+    monkeypatch.setattr(installed_apps, "installed_apps", lambda: [installed_apps.InstalledApp(sandbox / "Docs", "Junk")])
+    assert delete("Docs/notes.txt", dry_run=True, allowed_roots=[sandbox])["place"] == "recycle_bin"
+    general = trash._too_general_for_apps()
+    assert os.path.normcase(os.environ["ProgramFiles"]) + "\\" in general
+    assert os.path.normcase(os.environ["LOCALAPPDATA"]) + "\\" in general
+
+
 def test_never_a_copy_that_would_fill_the_drive(sandbox: Path, fake_windows: dict,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """T-21 (D-27): from another drive, Kairo's trash needs a full copy. Refused if that would leave
@@ -261,10 +308,10 @@ def test_undo_everything_from_one_approval(sandbox: Path, fake_windows: dict) ->
     """T-27 (D-28): "undo that" after a big delete puts every item back, each to its own place."""
     paths = [str(sandbox / "Docs" / name) for name in ("notes.txt", "plan.txt")]
     trash.delete_many(paths, allowed_roots=[sandbox], approval=7)
-    assert trash.undo_approval(7, allowed_roots=[sandbox]) == {"approval": 7, "restored_count": 2, "failed": []}
+    assert undo_approval(7, allowed_roots=[sandbox]) == {"approval": 7, "restored_count": 2, "failed": []}
     assert (sandbox / "Docs" / "notes.txt").read_text() == "hello" and (sandbox / "Docs" / "plan.txt").exists()
-    with pytest.raises(TrashError, match="Nothing from approval 7 is left to undo"):
-        trash.undo_approval(7, allowed_roots=[sandbox])
+    with pytest.raises(UndoError, match="Nothing from approval 7 is left to undo"):
+        undo_approval(7, allowed_roots=[sandbox])
 
 
 def test_undo_of_an_approval_never_overwrites(sandbox: Path, fake_windows: dict) -> None:
@@ -273,7 +320,7 @@ def test_undo_of_an_approval_never_overwrites(sandbox: Path, fake_windows: dict)
     paths = [str(sandbox / "Docs" / name) for name in ("notes.txt", "plan.txt")]
     trash.delete_many(paths, allowed_roots=[sandbox], approval=7)
     (sandbox / "Docs" / "plan.txt").write_text("a new plan")
-    result = trash.undo_approval(7, allowed_roots=[sandbox])
+    result = undo_approval(7, allowed_roots=[sandbox])
     assert result["restored_count"] == 1 and "never overwrites" in result["failed"][0]["error"]
     assert (sandbox / "Docs" / "notes.txt").read_text() == "hello"
     assert (sandbox / "Docs" / "plan.txt").read_text() == "a new plan"
@@ -294,7 +341,7 @@ def test_one_look_at_the_bin_finds_a_whole_group(fake_windows: dict, tmp_path: P
 @pytest.mark.parametrize(("change_id", "reason"), [(None, "nothing to undo"), (99, "no change number 99")])
 def test_undo_with_nothing_to_undo(sandbox: Path, change_id: int | None, reason: str) -> None:
     """T-13"""
-    with pytest.raises(TrashError, match=reason):
+    with pytest.raises(UndoError, match=reason):
         undo(change_id, allowed_roots=[sandbox])
 
 
@@ -302,7 +349,7 @@ def test_undo_twice_is_refused(sandbox: Path, fake_windows: dict) -> None:
     """T-13"""
     change_id = delete("Docs/notes.txt", allowed_roots=[sandbox])["change_id"]
     undo(change_id, allowed_roots=[sandbox])
-    with pytest.raises(TrashError, match="already undone"):
+    with pytest.raises(UndoError, match="already undone"):
         undo(change_id, allowed_roots=[sandbox])
 
 

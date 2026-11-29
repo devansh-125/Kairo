@@ -21,11 +21,15 @@ the laptop without a rule allowing it, and it can never change its own safety ru
   CPU/memory, top programs, disk); shared tool runner; activity log; desktop panel
   (chat, activity, live status, approval cards); terminal; Voice mode and Call mode
   (local Whisper, barge-in, echo protection); undo journal and safe delete (D-24);
-  approval tickets (D-25); delete anywhere with my OK, change freely only on my Desktop (D-26, D-27). The brain is
+  approval tickets (D-25); delete anywhere with my OK, change freely only on my Desktop (D-26, D-27);
+  the latched kill switch (D-31); move, rename and new folders with the bulk limit and undo for every
+  change (D-32); `desktop_server`: open apps, volume, media keys, lock (D-33). The brain is
   Claude Code on my Pro plan, locked down (D-15).
-  396 automated tests.
+  567 automated tests.
 - **Ahead of plan:** most of Phase 7 (voice) and the panel (D-17 to D-21).
-- **Next:** the rest of the Phase 3 safety core: kill switch and bulk limit (see "Build order" in section 8).
+- **Next:** the rest of build step 4 (bank cleanup, GitHub Actions, `real_requests.md`), then the voice
+  rest (step 5). Safety core leftovers: secrets into Credential Manager comes with the first real
+  secret (Telegram); more prompt-injection tests with each new kind of untrusted content.
 - **Decided early:** the browser (Phase 10) will be Kairo's own server on the Playwright library,
   not Microsoft's ready-made Playwright MCP, so every click goes through Kairo's rules (D-30).
 
@@ -107,7 +111,8 @@ kairo/
 │   ├── secret_text.py     # ✅ what counts as a secret (shared by read_file and view_image)
 │   ├── image_logic.py     # ✅ pictures for the brain: OCR on the laptop, secrets covered (D-29)
 │   ├── system_logic.py    # ✅ + system_server.py (battery, CPU/memory, top, disk)
-│   ├── desktop_server.py  # open apps, volume, media, lock screen
+│   ├── desktop_logic.py   # ✅ + desktop_server.py (open apps from a fixed list, volume, media keys, lock; D-33;
+│   │                      #    show a folder in File Explorer, open safe files; D-34)
 │   ├── bank_server.py
 │   ├── screen_server.py   # (Phase 10) screenshot when I ask
 │   ├── web_server.py      # (Phase 10) search, read a page
@@ -118,9 +123,11 @@ kairo/
 │   ├── brain.py           # ✅ Claude Code (Pro plan) in the background, locked down
 │   ├── activity_log.py    # ✅ logs/activity.jsonl
 │   ├── journal.py         # ✅ undo journal (SQLite in %LOCALAPPDATA%\Kairo, D-24)
-│   ├── trash.py           # ✅ delete = Recycle Bin, or Kairo's 24-hour trash; undo
+│   ├── trash.py           # ✅ delete = Recycle Bin, or Kairo's 24-hour trash
+│   ├── moves.py           # ✅ move, rename, new folders: at once on the Desktop, else one card (D-32)
+│   ├── undo.py            # ✅ undo any change by its journal number (D-32)
 │   ├── approvals.py       # ✅ approval tickets with the dry_run plan (D-25)
-│   ├── killswitch.py      # (Phase 3) stops everything at once
+│   ├── killswitch.py      # ✅ stops everything at once and stays stopped until Resume (D-31)
 │   ├── loop.py            # (Phase 2) my own agent loop
 │   ├── model.py           # (Phase 2) one interface: Claude Code, Ollama, or a fake for tests
 │   ├── planner.py         # (Phase 2) plan first, then act
@@ -128,7 +135,8 @@ kairo/
 │   ├── profile.py         # (Phase 4) my personal profile
 │   └── alerts.py          # (Phase 6) proactive alerts
 ├── interfaces/            # Layer 5
-│   ├── terminal.py        # ✅ (asks me "yes or no" for a ticket)
+│   ├── terminal.py        # ✅ (asks me "yes or no" for a ticket; Ctrl+C / stop / resume)
+│   ├── hotkey.py          # ✅ the Ctrl+Alt+K kill-switch key (D-31)
 │   ├── desktop_app.py     # ✅ the K button and side panel
 │   ├── chat_view.py       # ✅ chat, Voice and Call logic
 │   ├── approval_card.py   # ✅ the Approve / Don't card for a ticket (D-25)
@@ -159,7 +167,7 @@ kairo/
 | Level | Examples | Rule |
 |---|---|---|
 | READ | search_files, list_folder, read_file, view_image, battery, read_calendar, read_email, take_screenshot (only when I ask), web_search, read_page | Allowed |
-| WRITE | move_file, rename_file, create_folder, open_app, set_volume, lock_screen, draft_email, click or type in Kairo's browser | Allowed, logged, dry_run available, can be undone where possible |
+| WRITE | move_files, rename_file, create_folder, undo_change, open_app, set_volume, media_control, lock_screen, draft_email, click or type in Kairo's browser | Allowed, logged, dry_run available, can be undone where possible. File changes outside the Desktop, or over the bulk limit, become ONE card (D-32) |
 | DANGEROUS | delete, send email/message, accept a meeting, kill process, run a command, submit a web form, post or log in on a website | Always ask me first, and show the dry_run result |
 
 ### Outbound data (the lethal-trifecta rule)
@@ -234,16 +242,17 @@ Together these let a malicious page trick Kairo into leaking my data, so:
   folders and other users' folders are blocked the same way.
   No tool can change `ALLOWED_ROOTS`, permission levels or limits.
   Only I can, by editing the files myself.
-- **Kill switch:** a hotkey, the words "Kairo stop", or `/stop` on Telegram
-  stops every running task at once.
+- **Kill switch (D-31):** `Ctrl+Alt+K`, the panel's Stop button, Ctrl+C or `stop` in the terminal
+  (later "Kairo stop" and `/stop` on Telegram) stops every running task at once, cancels waiting
+  cards, and LATCHES: nothing runs until I press Resume. Work from before a stop never goes on.
 - **Desktop panel (D-17):** it shows what Kairo can reach and live activity, and
   has a chat that uses the same brain and rules as the terminal. It shows approval
   cards, and I can approve there (D-25); a kill switch button comes next. It can never change
   settings, folders, blocked areas or limits. It never shows secrets or the PIN;
   file contents appear only in chat answers to my own questions (D-20).
 - **Secrets inside files are hidden** before any content reaches the cloud brain (D-20).
-- **Bulk limit:** a task that would change more than 20 files needs my
-  approval, with the full list, even if each change is only WRITE.
+- **Bulk limit (D-32):** a question that would change more than 20 things without asking gets ONE
+  card with the full list instead, even on my Desktop. Counted in the undo journal per question.
 - **Secrets** (API keys, Telegram token, Google login) live in Windows
   Credential Manager through the `keyring` library. Never in code, never in `.env`.
 - **Cost cap:** a daily money limit for model APIs, set in `config.py`.
@@ -298,8 +307,8 @@ and nothing that changes or sends anything is built before it.
 |---|---|---|
 | 1 | Phase 0: setup | ✅ done |
 | 2 | Phase 1, read side: path safety, files (incl. read_file and view_image, D-29), system, log, panel | ✅ done |
-| 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run (✅ D-25), delete anywhere with my OK (✅ D-27), big deletes as one approval (✅ D-28), kill switch, bulk limit for WRITE tools | ▶ **in progress** |
-| 4 | Phase 1, rest: WRITE file tools, `desktop_server`, bank cleanup, GitHub Actions, `real_requests.md` | |
+| 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run (✅ D-25), delete anywhere with my OK (✅ D-27), big deletes as one approval (✅ D-28), kill switch (✅ D-31), bulk limit for WRITE tools (✅ D-32) | ✅ done (keyring with the first secret) |
+| 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), bank cleanup, GitHub Actions, `real_requests.md` | ▶ **in progress** |
 | 5 | Phase 7, rest: natural local voice (Kokoro), "Hey Kairo" wake word, "Kairo stop", PIN approval | most of voice ✅ done early |
 | 6 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
 | 7 | Phase 10: screen, web, browser | |
@@ -317,11 +326,11 @@ and nothing that changes or sends anything is built before it.
 - Status: the read side is done (✅). WRITE tools and desktop_server come after
   the safety core (build order step 4).
 - ✅ `files_server`: a shared path safety check first, then search_files,
-  list_folder, file_info, read_file (D-20), view_image (D-29). Still to do: move_file, create_folder,
-  rename_file (all with dry_run, journaled).
+  list_folder, file_info, read_file (D-20), view_image (D-29), and the WRITE tools move_files,
+  rename_file, create_folder, all with dry_run, journaled and undoable (D-32).
 - ✅ `system_server`: cpu_memory_usage, top_processes, battery, disk_space (D-22).
-- `desktop_server`: open_app (fixed list of apps), set_volume,
-  media_play_pause, lock_screen.
+- ✅ `desktop_server`: open_app (fixed list of apps in config.py), set_volume,
+  media_control, lock_screen (D-33).
 - `bank_server`: clean up my existing server, add tests.
 - All servers use stdio only.
 - ✅ Activity log: every tool call writes one line to `logs/activity.jsonl`
@@ -356,9 +365,9 @@ and nothing that changes or sends anything is built before it.
 - ✅ **The model can never approve (D-25).** A DANGEROUS tool only makes an approval
   ticket with the dry_run plan; Kairo's own window (panel card or terminal) shows it and
   runs it after I approve, if the plan is unchanged. The approval never travels through the model.
-- Kill switch (hotkey first; voice and Telegram come in later phases).
-  The dashboard gets a kill switch button. Stopping also cancels waiting tickets.
-- Bulk limit, and the rule that Kairo can never change its own rules.
+- ✅ Kill switch (D-31): Ctrl+Alt+K, the panel's Stop/Resume button, Ctrl+C or `stop` in the
+  terminal. It latches; stopping also cancels waiting tickets. Voice and Telegram come later.
+- ✅ Bulk limit (D-32), and the rule that Kairo can never change its own rules (D-07, D-14).
 - Secrets move to Windows Credential Manager (`keyring`).
 - Prompt-injection tests.
 - **Done when:** all safety test cases pass.

@@ -181,6 +181,121 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-35: Never delete or move the folder an installed app runs from (2026-11-29)
+- **Decision:** A fourth guard next to D-27's, `refuse_installed_apps` in `agent/trash.py`, used by
+  delete and by move/rename (D-32). It reads Windows' own two lists of installed apps from the registry
+  (`agent/installed_apps.py`, read-only): packaged apps (`PackageRootFolder`, which also covers apps
+  registered from a folder, like Windows Subsystem for Android on my Desktop) and classic programs
+  (`InstallLocation`). A path that IS an app's folder, is inside it, or holds it is refused while
+  planning, so no card is made, with the app's real name and "Uninstall it first: Settings → Apps →
+  Installed apps → <name> → Uninstall". Junk entries never block everything: a drive root, Windows'
+  main folders, Program Files, ProgramData, the Windows folder and AppData never count (one entry on my
+  laptop names `C:\Windows\System32`). The lists are kept for 30 s, so a big delete reads them once.
+- **Other options:** Leave it to Windows (the old way: I approved, then Windows said only "error 124"
+  and the AI guessed "too big"); check only whether the app is RUNNING (it still breaks when it is not);
+  let Kairo uninstall apps (much more power: an uninstaller is a program).
+- **Why:** My choice. A delete I approve should either work or be refused BEFORE I approve, with a
+  reason I can act on. Breaking an installed app is never what "delete that old folder" means.
+- **Trade-off:** About 0.2 s more per 1,000 files in a big delete. An app that does not say where it
+  lives (no InstallLocation) is not known; Windows still refuses those while they run.
+
+### D-34: Show any folder in File Explorer; open only files that cannot run code (2026-11-29)
+- **Decision:** Two WRITE tools in kairo-desktop (`servers/desktop_logic.py`), each with `dry_run`:
+  `show_in_explorer(path)` opens File Explorer AT a folder, or at a file's folder with the file
+  selected (`explorer.exe /select,"<file>"`); it never opens the file. `open_file(path)` opens a file
+  in its usual app, like a double-click, but ONLY from an allow list (`SAFE_TO_OPEN`): documents (.pdf,
+  .docx, .xlsx, .pptx, OpenDocument, .txt, .md, .csv), pictures, music and video. Never programs,
+  scripts, installers, shortcuts (.lnk, .url), web pages and .svg (they run code in the browser), or
+  Office files that can hold macros (.doc, .xls, .ppt, .docm...): for those it says "use
+  show_in_explorer", and I open them myself. Both take paths through the READ gate (`check_path`:
+  allowed roots, blocked areas such as Kairo itself and secrets, no `:` streams), never a link, and
+  the path must exist. No card: nothing on disk changes. Logged like every tool.
+- **Other options:** Only show in File Explorer (safest, but "open my resume" would still need me);
+  open anything, with a card for programs (an approved program is still a program, and an injected
+  "open setup.exe" would reach a card); a block list of bad types (anything new or odd would slip
+  through; an allow list fails closed).
+- **Why:** My choice. Real use: Kairo found the right folder but could only say "click Desktop on the
+  left, then find the folder near the bottom". A personal assistant should show me the exact place.
+  Opening a PDF or a picture cannot run code; opening a program can.
+- **Trade-off:** Old Office files (.doc, .xls) and web pages do not open directly. A document can still
+  carry an exploit for its reader app; Windows' own protections (Protected View) stay on.
+
+### D-33: desktop_server: open apps from a fixed list, volume, media keys, lock (2026-11-28)
+- **Decision:** A third MCP server, `kairo-desktop` (`servers/desktop_server.py` + `desktop_logic.py`),
+  with four WRITE tools, each with `dry_run`: `open_app(name)`, `set_volume(level)`,
+  `media_control(action)` (play_pause, next, previous, stop) and `lock_screen()`. `open_app` only
+  knows the names in `config.py`'s `APPS` (29 apps I chose, in four groups) and starts the app by its
+  Windows app ID (`explorer.exe shell:AppsFolder\<AppID>`, like the Start menu): never a path, a
+  command or a shell. The volume uses `pycaw` (Windows' audio API) in a fresh thread, because Windows'
+  audio (COM) must be set up in the thread that uses it and MCP runs tools in worker threads. Media
+  keys are real key presses (`keybd_event`), so they work for any player. The parts that touch Windows
+  are four tiny functions that `tests/conftest.py` replaces, so tests never open apps, change my
+  volume, press keys or lock my laptop. One plan change: `media_play_pause` became `media_control`
+  (one general tool, D-10).
+- **Other options:** `os.startfile` or a list of .exe paths (paths change with updates, and a path is
+  one step from "run anything"); changing the volume with volume-key presses (no exact level, and no
+  "before" number to set it back); one tool per media key.
+- **Why:** Use case U9 ("open VS Code and play my music"). A fixed list in a file only I can edit
+  means a prompt injection can at most open an app I chose. The answer gives `volume_before`, so the
+  AI can set it back: that is this server's undo.
+- **Trade-off:** A new app needs one line in `config.py` (its ID from `Get-StartApps`). No undo
+  journal for desktop changes (there is nothing to put back for an opened app or a pressed key).
+
+### D-32: Move, rename and new folders: at once on my Desktop, else ONE card; the bulk limit; undo any change (2026-11-28)
+- **Decision:** Three WRITE tools in kairo-files: `move_files(moves, create_folders, dry_run)` (a list
+  of {path, to}, so a whole "organize by type" is ONE call), `rename_file` and `create_folder`. The
+  logic is in `agent/moves.py`. Every call is PLANNED in full first and changes nothing, so one bad
+  item means nothing happens at all. Then:
+  1. At once, without asking: every path is on my Desktop or in the sandbox (`WRITE_ROOTS`, D-27),
+     and the question stays within the **bulk limit**: at most `BULK_LIMIT` (20) changes without asking.
+  2. Otherwise ONE approval card with the full plan (new folders, then every move grouped by where
+     it comes from and goes to). With my OK it may reach anywhere delete can (the approval zone).
+  The bulk count is kept in the undo journal per question (a new `request` column), so a new server
+  process for the same question still sees it. Each move, rename and new folder is one change (one
+  journal row). Never overwrites: a taken name becomes "a (1).txt"; a rename to a taken name is
+  refused; just before each move Kairo checks again that the new name is still free. The same guards
+  as delete (never a link, a whole drive, Windows' main folders themselves, system files, anything
+  holding Kairo), made public in `trash.py` with a verb, so the message says "move", not "delete".
+  Undo moved to `agent/undo.py` and works for every change by its number: a delete comes back from
+  the Recycle Bin, a move or rename goes back, a new folder is removed only while it is empty (undo
+  never deletes my files); a whole approval is undone newest first. The tool `undo_delete` became
+  `undo_change`.
+- **Other options:** Refuse moves outside the Desktop (safer, but "organize my Downloads", U1, would
+  not work); one card per call (a big task would mean many cards, the D-28 lesson); count the bulk
+  limit in the server's memory (a restarted server would forget it); count files inside moved folders
+  (moving one folder is one change, and one undo).
+- **Why:** My choice: moving files anywhere is useful, but outside my Desktop I want to see the list
+  first. The bulk limit stops a confused or tricked AI from quietly rearranging my whole Desktop.
+- **Trade-off:** Creating a single folder in Downloads needs a card. A task over 20 changes needs a
+  card even on the Desktop. Moving to another drive copies first (slow for big folders).
+
+### D-31: The kill switch latches, like an emergency-stop button (2026-11-28)
+- **Decision:** One press stops everything, and Kairo STAYS stopped until I press Resume (my choice).
+  The switch is one small file, `%LOCALAPPDATA%\Kairo\stop.json` (`agent/killswitch.py`), so every
+  Kairo process sees it: the panel, the terminal, every MCP server. One rule, checked everywhere:
+  **nothing new starts while stopped, and nothing that began before the latest stop may go on**, even
+  after Resume. So: the brain checks it 4 times a second while Claude answers, and kills Claude Code
+  with everything it started (its MCP servers: the whole process tree, with `psutil`); every tool of
+  every server refuses (`tool_runner.py`, logged as "stopped"); a server that started before the stop
+  refuses forever (it belongs to a stopped question); approval cards made before the stop are
+  cancelled and can never be approved; a big approved delete or move stops between groups. Ways to
+  press it: `Ctrl+Alt+K` from anywhere (Windows' RegisterHotKey, while the desktop app runs; set in
+  `config.py`), the Stop button in the panel (it then says Resume), Ctrl+C while Kairo answers in the
+  terminal, or typing `stop`. Resume: the button, or typing `resume`. No MCP tool can stop or resume,
+  and the stop file is in AppData, which Kairo's tools can never open. Also fixed on the way: a timeout
+  or Ctrl+C used to leave Claude Code running; now any end of an answer kills the whole family.
+- **Other options:** "Stop now, then ready again" (simpler, but anything that starts a moment later,
+  like a scheduled task in Phase 6, would not be blocked); killing only the brain (a stray server or a
+  half-done approved job would go on); a flag in memory (the terminal and the panel are separate
+  processes).
+- **Why:** Safety engineering: an emergency stop must latch, and starting again must be a separate,
+  deliberate act (the idea behind ISO 13850). A file is the simplest thing every process can see.
+  "Began before the latest stop" handles the hard case: a quick Stop-then-Resume must still end the
+  old work.
+- **Trade-off:** One extra click (Resume) after every stop. A stop takes up to 0.25 s to reach a running
+  answer. Tool calls that already finished are not undone by the stop (they are in the undo journal).
+  "Kairo stop" by voice and `/stop` on Telegram come with Phases 7 and 6.
+
 ### D-30: The browser will be our own MCP server on the Playwright library (2026-11-28)
 - **Decision:** For Phase 10 (build order step 7), Kairo gets its own `browser_server` (stdio),
   built on the Playwright Python LIBRARY, the same engine Microsoft's Playwright MCP uses. Every

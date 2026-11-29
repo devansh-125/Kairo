@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from agent import trash
+from agent import installed_apps, trash
+from servers import desktop_logic
 from tests.fakes import install_fake_windows
 
 
@@ -31,6 +32,24 @@ def no_real_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"A test tried to use the real Recycle Bin with {paths}")
 
     monkeypatch.setattr(trash, "send_to_recycle_bin", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests must never open apps, change my volume, press media keys or lock my laptop (D-33).
+    A test that needs one of these gives its own fake."""
+    def refuse(*arguments: object, **options: object) -> None:
+        raise AssertionError(f"A test tried to use the real desktop with {arguments}")
+
+    for name in ("start_app", "write_volume", "press_key", "lock_workstation", "launch_explorer", "start_file"):
+        monkeypatch.setattr(desktop_logic, name, refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_installed_apps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never depend on what is installed on my laptop (D-35). A test that needs apps gives fakes;
+    test_installed_apps.py reads the real lists on purpose, by calling the readers directly."""
+    monkeypatch.setattr(installed_apps, "installed_apps", lambda: [])
 
 
 @pytest.fixture

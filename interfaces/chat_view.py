@@ -13,7 +13,7 @@ Three modes (D-18, D-19):
          The call screen (call_view.py) shows it; this class runs the conversation.
 When an answer asks for a DANGEROUS action, an approval card shows the plan from the
 ticket (approval_card.py, D-25): in the chat, or on the call screen during a call.
-Tests: C-01 to C-07, V-15 to V-22 and AP-20 to AP-25 in TEST_CASES.md.
+Tests: C-01 to C-07, V-15 to V-22 and AP-20 to AP-27 in TEST_CASES.md.
 """
 
 import queue
@@ -25,6 +25,7 @@ from collections.abc import Callable
 from typing import Any
 
 from agent import approvals
+from agent.activity_log import log_event
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply, ask
 from interfaces.approval_card import ApprovalCard
@@ -238,16 +239,18 @@ class ChatView(tk.Frame):
             self.after(CHECK_REPLY_MS, self._check_reply)
             return
         self._remove_thinking()
-        if kind == "ok" and isinstance(payload, Reply):
-            self.session_id = payload.session_id
-            answer = plain_text(payload.text)
-            self._add_message("Kairo", answer, "kairo")
-            for ticket in payload.tickets:  # DANGEROUS actions waiting for my OK (D-25)
-                self.show_approval(ticket)
-        else:
-            answer = f"Sorry, something went wrong. {payload}"
-            self._add_message("Kairo", answer, "error")
-        self._set_busy(False)
+        try:
+            if kind == "ok" and isinstance(payload, Reply):
+                self.session_id = payload.session_id
+                answer = plain_text(payload.text)
+                self._add_message("Kairo", answer, "kairo")
+                for ticket in payload.tickets:  # DANGEROUS actions waiting for my OK (D-25)
+                    self.show_approval(ticket)
+            else:  # a kill-switch stop explains itself; anything else is a real problem
+                answer = str(payload) if "kill switch" in str(payload) else f"Sorry, something went wrong. {payload}"
+                self._add_message("Kairo", answer, "error")
+        finally:  # the answer is here: whatever went wrong showing it, never stay on "Wait..." (see DEVLOG)
+            self._set_busy(False)
         if self.mode == "call" and self.voice:
             self._emit("kairo", answer)
             if self.muted:
@@ -299,6 +302,19 @@ class ChatView(tk.Frame):
         if notify:
             self._emit("ended", "")
 
+    def on_stopped(self, who: str) -> None:
+        """The kill switch was pressed (D-31): hang up, stop talking and listening, and say so."""
+        if self.mode == "call":
+            self.end_call()
+        elif self.voice:
+            self._stop_voice()
+        self._write(f"■  Kairo stopped ({who}). Everything it was doing has ended, and waiting approvals "
+                    "were cancelled. Press Resume to go on.\n", "error")
+
+    def note(self, text: str) -> None:
+        """A line from Kairo's window itself, not from the AI (like "Kairo was updated")."""
+        self._write(f"⟳  {text}\n", "error")
+
     def toggle_mute(self) -> bool:
         """Mute or unmute the mic during a call. Returns True if now muted."""
         self.muted = not self.muted
@@ -328,12 +344,28 @@ class ChatView(tk.Frame):
     # ---------- Approvals (D-25) ----------
 
     def show_approval(self, ticket: Ticket) -> None:
-        """A DANGEROUS action waits for my OK: show its card in the chat, or on the call screen in a call."""
-        if self.mode == "call" and self.on_call_event:
-            self.cards_on_call_screen.add(ticket.id)
-            self._emit("approval", ticket)
-        else:
-            self._add_card(ticket)
+        """A DANGEROUS action waits for my OK: show its card in the chat, or on the call screen in a call.
+
+        A card that cannot be built (a kind this window does not know, or any bug) never breaks the
+        chat, the other cards or the call: Kairo says so in one line instead (see DEVLOG 2026-11-28).
+        """
+        try:
+            if self.mode == "call" and self.on_call_event:
+                self.cards_on_call_screen.add(ticket.id)
+                self._emit("approval", ticket)
+            else:
+                self._add_card(ticket)
+        except Exception as error:  # noqa: BLE001 - one bad card must never freeze the panel
+            self.cards_on_call_screen.discard(ticket.id)
+            self._card_failed(ticket, error)
+
+    def _card_failed(self, ticket: Ticket, error: Exception) -> None:
+        """Nothing runs without my OK, so a card that cannot be shown simply waits, then expires."""
+        log_event("panel_error", status="error", error=f"{type(error).__name__}: {error}",
+                  where=f"approval card {ticket.id}")
+        self._write(f"⚠  Approval {ticket.id} could not be shown here ({error}). Nothing happens without "
+                    "your OK. If Kairo was just updated, restart the panel: right-click the K button → Quit "
+                    "Kairo desktop, then run .\\dashboard, and ask again.\n", "error")
 
     def make_card(self, parent: tk.Misc, ticket: Ticket, compact: bool = False) -> ApprovalCard:
         """The one place cards are made, so the chat and the call screen behave the same."""
@@ -375,7 +407,7 @@ class ChatView(tk.Frame):
         if ticket is None:
             return
         if ticket.status == "waiting":
-            self._add_card(ticket)
+            self.show_approval(ticket)  # the chat again by now; a card that fails never stops the hang-up
         else:
             self._write(f"Approval {ticket.id}: {approvals.status_text(ticket)}\n", "muted")
 

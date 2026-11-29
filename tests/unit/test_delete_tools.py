@@ -1,5 +1,5 @@
 """Unit tests for the file tools that change things (servers/files_logic.py): delete_files,
-delete_matching, undo_delete and recent_changes. Cases F-DEL-01 to F-DEL-13 in docs/TEST_CASES.md.
+delete_matching, undo_change and recent_changes. Cases F-DEL-01 to F-DEL-13 in docs/TEST_CASES.md.
 
 Nothing real is deleted: a temporary sandbox (write_sandbox) and a fake Recycle Bin (fake_windows).
 """
@@ -48,7 +48,7 @@ def test_recent_changes_then_undo(write_sandbox: Path, fake_windows: dict) -> No
     notes = str(write_sandbox / "Docs" / "notes.txt")
     assert (change["action"], change["path"], change["went_to"], change["undone"]) == (
         "delete", notes, "Windows Recycle Bin", False)
-    assert files_logic.undo_delete(change["change_id"])["restored"] == notes
+    assert files_logic.undo_change(change["change_id"])["restored"] == notes
     assert (write_sandbox / "Docs" / "notes.txt").read_text() == "hello"
     assert files_logic.recent_changes()["changes"][0]["undone"] is True
 
@@ -154,7 +154,7 @@ def test_undo_a_whole_approval(write_sandbox: Path, fake_windows: dict) -> None:
     shots = make_shots(write_sandbox / "Screenshots", 12)
     ticket = files_logic.delete_matching("Screenshots", keep_newest=2)["ticket"]
     approvals.approve(ticket, by="panel")
-    assert files_logic.undo_delete(approval=ticket) == {"approval": ticket, "restored_count": 10, "failed": []}
+    assert files_logic.undo_change(approval=ticket) == {"approval": ticket, "restored_count": 10, "failed": []}
     assert all(shot.exists() for shot in shots)
     with pytest.raises(FileToolError, match="not both"):
-        files_logic.undo_delete(change_id=1, approval=ticket)
+        files_logic.undo_change(change_id=1, approval=ticket)
