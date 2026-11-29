@@ -40,6 +40,9 @@ class ApprovalCard(tk.Frame):
                  on_decided: Callable[[Ticket, str, bool], None] | None = None,
                  approve_function: Callable[..., dict[str, Any]] = approvals.approve,
                  deny_function: Callable[..., None] = approvals.deny, compact: bool = False) -> None:
+        # First, before any widget exists: a ticket this window cannot describe (a kind it does not
+        # know) raises here and leaves nothing half-built behind (see DEVLOG 2026-11-28).
+        description = approvals.describe(ticket)  # from the ticket, never from the AI's answer
         super().__init__(parent, bg=COLORS["raised"], highlightthickness=1, highlightbackground=COLORS["error"])
         self.ticket = ticket
         self.on_decided = on_decided
@@ -52,13 +55,12 @@ class ApprovalCard(tk.Frame):
         self.scale = ui_scale(self)
         self.pad = round(10 * self.scale)
         self._jobs: list[str] = []
-        self._build()
+        self._build(description)
         self._later(ARM_DELAY_MS, self._arm)
 
     # ---------- Layout ----------
 
-    def _build(self) -> None:
-        description = approvals.describe(self.ticket)  # from the ticket, never from the AI's answer
+    def _build(self, description: approvals.Description) -> None:
         pad, wrap = self.pad, round(520 * self.scale)
         # One line for what it is and that it waits for me, so a tall card still fits the chat (D-28).
         header = tk.Frame(self, bg=COLORS["raised"])

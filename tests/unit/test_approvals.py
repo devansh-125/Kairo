@@ -257,7 +257,7 @@ def test_a_big_delete_is_one_card_and_one_short_sentence(write_sandbox: Path, fa
         f"Approved and done. 30 items went to the Recycle Bin (undo numbers {min(numbers)} to {max(numbers)}).")
     approvals.link_to_conversation("q1", "session-1")
     note = approvals.with_notes("all good?", approvals.news_for("session-1"))
-    assert f"call undo_delete with approval={ticket.id}" in note
+    assert f"call undo_change with approval={ticket.id}" in note
 
 
 # ---------- In words ----------

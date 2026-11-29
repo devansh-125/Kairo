@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent import approvals
+from agent import approvals, killswitch
 from agent.approvals import Ticket
 from agent.brain import Reply
 from interfaces import terminal
@@ -90,3 +90,39 @@ def test_the_chat_loop_asks_about_each_ticket(write_sandbox: Path, fake_windows:
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
     terminal.main()
     assert not (write_sandbox / "Docs" / "notes.txt").exists()
+
+
+# ---------- The kill switch in the terminal (K-13, D-31) ----------
+
+
+def run_terminal(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], questions: list,
+                 ask: object) -> str:
+    """Run the chat loop with these typed lines and this fake brain; return what it printed."""
+    typed = iter([*questions, None])
+    monkeypatch.setattr(terminal, "read_question", lambda: next(typed))
+    monkeypatch.setattr(terminal, "ask", ask)
+    terminal.main()
+    return capsys.readouterr().out
+
+
+def test_ctrl_c_while_kairo_works_stops_everything(monkeypatch: pytest.MonkeyPatch,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """K-13: Ctrl+C during an answer presses the kill switch; the next question is refused."""
+    def brain(question: str, session_id: str | None) -> Reply:
+        if question == "slow task":
+            raise KeyboardInterrupt
+        return ask_for_real(question, session_id)
+
+    from agent.brain import ask as ask_for_real
+    printed = run_terminal(monkeypatch, capsys, ["slow task", "what now?"], brain)
+    assert killswitch.state().by == "terminal"
+    assert "Stopped. Everything Kairo was doing has ended" in printed
+    assert "Kairo is stopped: the kill switch was pressed (Ctrl+C in the terminal" in printed
+
+
+def test_typing_stop_and_resume(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """K-13: "stop" presses the switch, "resume" goes on, a second "resume" is harmless."""
+    printed = run_terminal(monkeypatch, capsys, ["stop", "resume", "resume"],
+                           lambda question, session_id: pytest.fail("the brain was asked"))
+    assert "Stopped." in printed and "Running again." in printed and "Kairo is not stopped." in printed
+    assert killswitch.is_stopped() is False

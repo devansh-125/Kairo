@@ -24,16 +24,16 @@ How to read the tables:
 | `search_files` | Finds files by name, type or date | READ | 1 | ✅ |
 | `read_file` | Reads text, code, PDF and Word files, secrets hidden (D-20) | READ | 1 | ✅ |
 | `view_image` | Shows a picture (photo, screenshot, scan) to the brain: shrunk, hidden data removed, secret-looking words covered with black boxes after Windows OCR reads it on the laptop (D-29) | READ | 1 | ✅ |
-| `create_folder` | Makes a new folder | WRITE | 1 | v1 |
-| `move_file` | Moves a file (`dry_run`, `create_folders`) | WRITE | 1 | v1 |
-| `rename_file` | Renames a file, never overwriting | WRITE | 1 | Wait |
+| `move_files` | Moves files and folders, many in ONE call (`dry_run`, `create_folders`); never overwrites ("a (1).txt"). At once on the Desktop and in the sandbox, up to 20 changes per question (bulk limit); otherwise ONE card (D-32) | WRITE | 3 | ✅ |
+| `rename_file` | Renames one file or folder, never overwriting; same zones (D-32) | WRITE | 3 | ✅ |
+| `create_folder` | Makes a folder and any missing ones around it; same zones (D-32) | WRITE | 3 | ✅ |
 | `delete_files` | Asks me to approve deleting up to 100 items anywhere Kairo can look (never Windows' main folders themselves, system files or Kairo): makes a ticket, deletes nothing itself. After my OK they go to the Recycle Bin, or Kairo's 24-hour trash (D-24, D-25, D-27) | DANGEROUS | 3 | ✅ |
 | `delete_matching` | Asks me to approve deleting MANY files at once, chosen by a rule (folder, name, type, age, keep the N newest): ONE card lists every file, up to 20,000 (D-28) | DANGEROUS | 3 | ✅ |
-| `undo_delete` | Puts deleted items back: one by its journal number, or everything one approval deleted (D-28); never overwrites | WRITE | 3 | ✅ |
+| `undo_change` | Undoes any change by its journal number (delete, move, rename, new folder), or everything one approval did, newest first; never overwrites, never deletes my files (D-32) | WRITE | 3 | ✅ |
 | `recent_changes` | What Kairo changed, newest first, from the undo journal | READ | 3 | ✅ |
 
-There is no tool that approves: only Kairo's own window (panel card or terminal) can,
-after my click or typed "yes" (D-25).
+There is no tool that approves, stops or resumes: only Kairo's own window (panel card or
+terminal) can, after my click or typed "yes" (D-25). The kill switch is not a tool (D-31).
 
 ### system_server
 
@@ -50,10 +50,12 @@ after my click or typed "yes" (D-25).
 
 | Tool | What it does | Level | Phase | v1? |
 |---|---|---|---|---|
-| `open_app` | Opens an app from a fixed list | WRITE | 1 | v1 |
-| `set_volume` | Sets the volume (0–100) | WRITE | 1 | v1 |
-| `media_play_pause` | Plays or pauses music and video | WRITE | 1 | v1 |
-| `lock_screen` | Locks the laptop | WRITE | 1 | Wait |
+| `open_app` | Opens an app from the fixed list in `config.py` (29 apps), by its Windows app ID (D-33) | WRITE | 1 | ✅ |
+| `set_volume` | Sets the volume (0–100); says the old level so it can be set back | WRITE | 1 | ✅ |
+| `media_control` | Media keys: play/pause, next, previous, stop (was `media_play_pause`) | WRITE | 1 | ✅ |
+| `lock_screen` | Locks the laptop, only when I ask | WRITE | 1 | ✅ |
+| `show_in_explorer` | Opens File Explorer AT a folder, or at a file's folder with the file selected; never opens the file (D-34) | WRITE | 1 | ✅ |
+| `open_file` | Opens a document, picture, song or video in its usual app; only an allow list of types that cannot run code, never programs, scripts, shortcuts, web pages or macro files (D-34) | WRITE | 1 | ✅ |
 
 ### bank_server
 

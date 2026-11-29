@@ -3,6 +3,8 @@
 Layer 5 (interface). It only talks to you; the thinking happens in agent/brain.py.
 When an answer asks for a DANGEROUS action, the terminal shows the plan from the
 ticket and asks me. Only my typed "yes" approves (D-25).
+The kill switch (D-31): Ctrl+C while Kairo works, or typing "stop", stops everything (also what
+the panel is doing); typing "resume" goes on.
 Run from the kairo folder:   uv run python -m interfaces.terminal   (or just: kairo)
 """
 
@@ -10,12 +12,16 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 
-from agent import approvals
+from agent import approvals, killswitch
 from agent.approvals import ApprovalError, Ticket
 from agent.brain import BrainError, Reply, ask
-from config import ALLOWED_ROOTS, APPROVAL_ROOTS, SANDBOX, WRITE_ROOTS
+from config import ALLOWED_ROOTS, APPROVAL_ROOTS, BULK_LIMIT, SANDBOX, WRITE_ROOTS
 
 EXIT_WORDS = {"exit", "quit", "bye"}
+STOP_WORDS = {"stop"}
+RESUME_WORDS = {"resume"}
+STOPPED_NOTE = ("Stopped. Everything Kairo was doing has ended, and waiting approvals were cancelled. "
+                "Type resume to go on.")
 YES_WORDS = {"yes", "y"}
 TERMINAL_LINES = 40  # a long plan shows this many lines first
 
@@ -34,17 +40,35 @@ def main() -> None:
             break
         if not question:
             continue
-        print("Kairo is thinking...")
+        if question.lower() in STOP_WORDS | RESUME_WORDS:
+            print(f"Kairo: {press_switch(question.lower())}\n")
+            continue
+        print("Kairo is thinking... (Ctrl+C stops everything)")
         try:
             reply: Reply = ask(question, session_id)
+        except KeyboardInterrupt:  # Ctrl+C while Kairo works = the kill switch (D-31)
+            killswitch.stop("terminal")
+            print(f"\nKairo: {STOPPED_NOTE}\n")
+            continue
         except BrainError as error:
-            print(f"Kairo: Sorry, something went wrong. {error}\n")
+            print(f"Kairo: {error}\n" if "kill switch" in str(error) else f"Kairo: Sorry, something went wrong. {error}\n")
             continue
         session_id = reply.session_id  # remember the conversation for the next question
         print(f"Kairo: {reply.text}\n")
         for ticket in reply.tickets:  # DANGEROUS actions waiting for my OK (D-25)
             decide(ticket)
     print("Kairo: Bye!")
+
+
+def press_switch(word: str) -> str:
+    """Typed "stop" or "resume": press the kill switch, or go on (D-31)."""
+    if word in STOP_WORDS:
+        killswitch.stop("terminal")
+        return STOPPED_NOTE
+    if not killswitch.is_stopped():
+        return "Kairo is not stopped."
+    killswitch.resume("terminal")
+    return "Running again. Ask me anything."
 
 
 def decide(ticket: Ticket, read: Callable[[str], str] | None = None) -> None:
@@ -90,7 +114,9 @@ def print_welcome() -> None:
     print(f"  Can look in:    {', '.join(str(root) for root in ALLOWED_ROOTS[1:])}")
     print(f"  Can delete:     {', '.join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX)}"
           " (only after you type yes)")
-    print(f"  Can change:     {', '.join(str(root) for root in WRITE_ROOTS)} (without asking)")
+    print(f"  Can change:     {', '.join(str(root) for root in WRITE_ROOTS)} (without asking, up to "
+          f"{BULK_LIMIT} changes per question; more, or anywhere else, only after you type yes)")
+    print("  Kill switch:    Ctrl+C while Kairo works, or type stop. Type resume to go on.")
     print("  Always blocked: secrets, Windows system folders, other users, Kairo itself")
     print()
 

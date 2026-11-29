@@ -5,7 +5,8 @@ Layer 3 (safety). What happens when Kairo deletes something (always after my app
    the blocked areas, D-27). Never a whole drive or allowed folder, never one of Windows' main
    folders itself (home, Desktop, Documents, Downloads...: what is INSIDE them is fine), never a
    Windows system file, never a link (it would delete what the link points to), and never a
-   folder that holds part of Kairo or a folder I blocked.
+   folder that holds part of Kairo or a folder I blocked, and never the folder an installed app
+   runs from (D-35: the app would break, and Windows refuses while it runs).
 2. The Windows Recycle Bin, if it can SAFELY keep the item: a normal fixed drive, its bin
    is not set to "delete immediately", and the item is smaller than the bin's size limit.
    (Windows does not refuse what does not fit: it silently deletes it for good. See DEVLOG.)
@@ -13,9 +14,11 @@ Layer 3 (safety). What happens when Kairo deletes something (always after my app
 3. Otherwise Kairo's own trash, %LOCALAPPDATA%\\Kairo\\Trash (outside the kairo folder, never
    on GitHub), where it is removed for good after TRASH_KEEP_HOURS (24 hours). From another
    drive that means copying it first, so it is refused if the copy would leave C: too full.
-Every delete is written to the undo journal, and undo() puts the item back. delete_many() and
-undo_approval() do the same for thousands of items at once, fast (D-28).
-Tests: T-01 to T-29 in TEST_CASES.md. Tests never use the real Recycle Bin (tests/conftest.py).
+Every delete is written to the undo journal; agent/undo.py puts items back (restore_deleted).
+delete_many() does the same for thousands of items at once, fast (D-28).
+The guards (refuse_links, refuse_too_much, refuse_windows_files, refuse_installed_apps) are shared
+with moves (D-32).
+Tests: T-01 to T-35 in TEST_CASES.md. Tests never use the real Recycle Bin (tests/conftest.py).
 """
 
 import ctypes
@@ -35,7 +38,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from agent import journal
+from agent import installed_apps, journal, killswitch
 from agent.activity_log import log_event
 from config import APPROVAL_ROOTS, EXTRA_BLOCKED, PROJECT_ROOT, TRASH_KEEP_HOURS
 from servers.path_safety import check_path
@@ -75,12 +78,14 @@ RECYCLE_GROUP = 500
 # How many Recycle Bin info files are read at the same time (see recycle_bin_items).
 BIN_READERS = 16
 
+STOPPED = "stopped by the kill switch before Kairo got to it, so it was not touched"
+
 
 class TrashError(ValueError):
     """An expected problem, like deleting a whole allowed folder. The message is written for the model."""
 
 
-# ---------- Delete and undo ----------
+# ---------- Delete ----------
 
 
 def delete(path: str, dry_run: bool = False, allowed_roots: list[Path] | None = None,
@@ -91,11 +96,12 @@ def delete(path: str, dry_run: bool = False, allowed_roots: list[Path] | None = 
     """
     roots = APPROVAL_ROOTS if allowed_roots is None else allowed_roots
     full_path = check_path(path, roots)
-    _refuse_links(path, roots)
-    _refuse_too_much(full_path, roots)
+    refuse_links(path, roots)
+    refuse_too_much(full_path, roots)
     if not full_path.exists():
         raise TrashError(f"Not found: {full_path}")
-    _refuse_windows_files(full_path)
+    refuse_windows_files(full_path)
+    refuse_installed_apps(full_path)
     files, size = measure(full_path)
     recyclable, why = can_recycle(full_path, size)
     if not recyclable:
@@ -120,7 +126,9 @@ def delete_many(paths: list[str], allowed_roots: list[Path] | None = None, now: 
                 approval: int | None = None) -> dict[str, Any]:
     """Delete many items with the same checks as delete(), but fast (D-28): the Recycle Bin gets them
     in groups (one Windows call per group, like selecting them all in File Explorer), Kairo looks in
-    the bin once per group, and the journal writes them all at once. One failure never stops the rest."""
+    the bin once per group, and the journal writes them all at once. One failure never stops the rest.
+    The kill switch does (D-31): after a press, no new group starts, and the rest is reported."""
+    started = datetime.now()
     plans, failed = [], []
     for path in paths:
         try:
@@ -131,8 +139,14 @@ def delete_many(paths: list[str], allowed_roots: list[Path] | None = None, now: 
     moved: list[tuple[Path, Path, str]] = []
     known: dict[str, tuple[Path, float] | None] = {}  # Recycle Bin info files already read
     for group in _recycle_groups([plan for plan in plans if plan["place"] == "recycle_bin"]):
+        if killswitch.stopped_since(started):
+            failed += [{"path": plan["path"], "error": STOPPED} for plan in group]
+            continue
         moved += _recycle_group(group, failed, known)
     for plan in (plan for plan in plans if plan["place"] == "kairo_trash"):
+        if killswitch.stopped_since(started):
+            failed.append({"path": plan["path"], "error": STOPPED})
+            continue
         try:
             moved.append((Path(plan["path"]), _move_to_kairo_trash(Path(plan["path"]), now), "kairo_trash"))
         except OSError as error:
@@ -140,41 +154,6 @@ def delete_many(paths: list[str], allowed_roots: list[Path] | None = None, now: 
     ids = journal.record_many([("delete", old, new, place) for old, new, place in moved], now, approval)
     done = [{"path": str(old), "place": place, "change_id": number} for (old, _new, place), number in zip(moved, ids)]
     return {"done": done, "failed": failed}
-
-
-def undo(change_id: int | None = None, allowed_roots: list[Path] | None = None,
-         now: datetime | None = None) -> dict[str, Any]:
-    """Put a deleted item back where it was. Without a number: the newest delete not undone yet.
-
-    It takes a journal number, never a path, so it can only ever move back what Kairo itself moved
-    (after my approval), to exactly where it was. That is why it needs no approval itself.
-    """
-    roots = APPROVAL_ROOTS if allowed_roots is None else allowed_roots
-    change = _change_to_undo(change_id)
-    _restore(change, roots)
-    journal.mark_undone(change.id, now)
-    return {"restored": str(change.old_path), "from": change.place, "change_id": change.id}
-
-
-def undo_approval(approval: int, allowed_roots: list[Path] | None = None,
-                  now: datetime | None = None) -> dict[str, Any]:
-    """Put back EVERYTHING one approval deleted (like "undo that" after deleting 3,000 screenshots).
-    Each item follows the same rules as undo(): same place, never overwriting. One that cannot come
-    back is reported; the others still come back."""
-    roots = APPROVAL_ROOTS if allowed_roots is None else allowed_roots
-    changes = [change for change in journal.for_approval(approval) if not change.undone]
-    if not changes:
-        raise TrashError(f"Nothing from approval {approval} is left to undo.")
-    restored, failed = [], []
-    for change in changes:
-        try:
-            _restore(change, roots)
-        except (ValueError, OSError) as error:
-            failed.append({"path": str(change.old_path), "error": str(error)})
-        else:
-            restored.append(change.id)
-    journal.mark_undone_many(restored, now)
-    return {"approval": approval, "restored_count": len(restored), "failed": failed}
 
 
 def purge_old_trash(now: datetime | None = None, folder: Path | None = None) -> int:
@@ -451,13 +430,13 @@ def _recycle_group(group: list[dict[str, Any]], failed: list[dict[str, Any]],
     return moved
 
 
-def _restore(change: journal.Change, roots: list[Path]) -> None:
-    """Move one deleted item back to exactly where it was. Never overwrites anything."""
+def restore_deleted(change: journal.Change, roots: list[Path]) -> None:
+    """Move one deleted item back to exactly where it was. Never overwrites anything (agent/undo.py)."""
     check_path(str(change.old_path), roots)  # the old place must still be one Kairo may change
     if change.old_path.exists():
         raise TrashError(f"Cannot undo: something is already at {change.old_path}. Kairo never overwrites.")
     if not change.new_path.exists():
-        raise TrashError(_gone_message(change))
+        raise TrashError(gone_message(change))
     change.old_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(change.new_path), str(change.old_path))
     if change.place == "recycle_bin":
@@ -475,19 +454,20 @@ def _move_to_kairo_trash(path: Path, now: datetime | None) -> Path:
     return target
 
 
-def _refuse_too_much(full_path: Path, roots: list[Path]) -> None:
+def refuse_too_much(full_path: Path, roots: list[Path], verb: str = "delete") -> None:
     """Never a whole drive or allowed folder; never a folder that holds part of Kairo (Kairo's folder
-    sits on my Desktop, D-26) or a folder I blocked; never one of Windows' main folders itself (D-27)."""
+    sits on my Desktop, D-26) or a folder I blocked; never one of Windows' main folders itself (D-27).
+    verb: "delete" or "move", for the message."""
     if full_path.parent == full_path or any(full_path == _resolved(str(root)) for root in roots):
-        raise TrashError(f"Refused: {full_path} is a whole allowed folder or drive. Kairo will not delete it.")
+        raise TrashError(f"Refused: {full_path} is a whole allowed folder or drive. Kairo will not {verb} it.")
     for part in (PROJECT_ROOT, journal.data_dir()):
         if _resolved(str(part)).is_relative_to(full_path):
-            raise TrashError(f"Refused: {full_path} holds part of Kairo ({part}). Kairo will not delete it.")
+            raise TrashError(f"Refused: {full_path} holds part of Kairo ({part}). Kairo will not {verb} it.")
     for blocked in EXTRA_BLOCKED:
         if _resolved(str(blocked)).is_relative_to(full_path):
             raise TrashError(f"Refused: {full_path} holds {blocked}, which you blocked in config.py.")
     if os.path.normcase(str(full_path)) in main_folders():
-        raise TrashError(f"Refused: {full_path} is one of your main Windows folders. Kairo can delete "
+        raise TrashError(f"Refused: {full_path} is one of your main Windows folders. Kairo can {verb} "
                          "what is inside it, never the folder itself.")
 
 
@@ -498,20 +478,46 @@ def _resolved(folder: str) -> Path:
     return Path(folder).resolve()
 
 
-def _refuse_links(path: str, roots: list[Path]) -> None:
-    """Never delete a link (a symlink or junction, like "My Music" inside Documents). check_path
-    follows links to where they point, so Kairo would delete the FOLDER IT POINTS TO, not the link."""
+def refuse_links(path: str, roots: list[Path], verb: str = "delete") -> None:
+    """Never delete or move a link (a symlink or junction, like "My Music" inside Documents). check_path
+    follows links to where they point, so Kairo would change the FOLDER IT POINTS TO, not the link."""
     given = Path(path)
     candidate = given if given.is_absolute() else roots[0] / given
     if candidate.is_symlink() or candidate.is_junction():
-        raise TrashError(f"Refused: {candidate} is a link to {candidate.resolve()}. Kairo does not delete links, "
-                         "because that would delete the folder the link points to.")
+        raise TrashError(f"Refused: {candidate} is a link to {candidate.resolve()}. Kairo does not {verb} links, "
+                         f"because that would {verb} the folder the link points to.")
 
 
-def _refuse_windows_files(full_path: Path) -> None:
+def refuse_windows_files(full_path: Path, verb: str = "delete") -> None:
     """Never a file or folder Windows marks as its own (the "system" mark: desktop.ini, pagefile.sys...)."""
     if os.stat(full_path, follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_SYSTEM:
-        raise TrashError(f"Refused: {full_path} is a Windows system file. Kairo will not delete it.")
+        raise TrashError(f"Refused: {full_path} is a Windows system file. Kairo will not {verb} it.")
+
+
+def refuse_installed_apps(full_path: Path, verb: str = "delete") -> None:
+    """Never the folder an installed app runs from, anything inside it, or a folder that holds it (D-35).
+    The app would break, and Windows refuses while it runs: it only said "error 124" (see DEVLOG)."""
+    app = installed_apps.app_holding(full_path, installed_apps.installed_apps(), _too_general_for_apps())
+    if app is None:
+        return
+    name = installed_apps.readable_name(app)
+    here, folder = os.path.normcase(str(full_path)).rstrip("\\"), os.path.normcase(str(app.folder)).rstrip("\\")
+    relation = "is the folder of" if here == folder else "is part of" if here.startswith(folder) else "holds"
+    raise TrashError(f"Refused: {full_path} {relation} {name}, an installed app ({app.folder}). Kairo will not "
+                     f"{verb} it: the app would break, and Windows refuses while the app runs. Uninstall it "
+                     f"first: Settings → Apps → Installed apps → {name} → Uninstall. Then ask again.")
+
+
+def _too_general_for_apps() -> set[str]:
+    """Folders a junk app entry may name (one on my laptop says C:\\Windows\\System32): they never count,
+    or one bad entry would block everything in them. Windows' main folders, Program Files, AppData..."""
+    general = set(main_folders())
+    for variable, inside in [("ProgramFiles", ""), ("ProgramFiles(x86)", ""), ("ProgramData", ""),
+                             ("SystemRoot", ""), ("SystemRoot", "System32"), ("APPDATA", ""),
+                             ("LOCALAPPDATA", ""), ("LOCALAPPDATA", "Programs"), ("USERPROFILE", "AppData")]:
+        if os.environ.get(variable):
+            general.add(os.path.normcase(str(Path(os.environ[variable]) / inside)))
+    return {folder.rstrip("\\") + "\\" for folder in general}
 
 
 def _check_room_in_kairo_trash(full_path: Path, size: int) -> None:
@@ -527,23 +533,7 @@ def _check_room_in_kairo_trash(full_path: Path, size: int) -> None:
                          f"free, it needs {size / 1024**3:,.1f} GB). Kairo only deletes what it can put back.")
 
 
-def _change_to_undo(change_id: int | None) -> journal.Change:
-    if change_id is None:
-        deletes = [change for change in journal.latest(limit=50) if change.action == "delete"]
-        if not deletes:
-            raise TrashError("There is nothing to undo.")
-        return deletes[0]
-    change = journal.get(change_id)
-    if change is None:
-        raise TrashError(f"There is no change number {change_id} in the undo journal.")
-    if change.undone:
-        raise TrashError(f"Change {change_id} was already undone.")
-    if change.action != "delete":
-        raise TrashError(f"Change {change_id} is a '{change.action}', which cannot be undone yet.")
-    return change
-
-
-def _gone_message(change: journal.Change) -> str:
+def gone_message(change: journal.Change) -> str:
     if change.place == "recycle_bin":
         return (f"Cannot undo: {change.old_path.name} is no longer in the Recycle Bin "
                 "(it was restored from there, or the Recycle Bin was emptied).")

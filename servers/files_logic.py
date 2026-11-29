@@ -4,13 +4,15 @@ Layer 1 (plain functions). No MCP here, so everything can be unit-tested.
 Every function passes each path through check_path() before touching the disk,
 and lists and searches hide anything in a blocked area (see path_safety.py).
 delete_files never deletes: it only asks for my approval (agent/approvals.py, D-25).
+move_files, rename_file and create_folder act at once on my Desktop, else ask on ONE card (D-32).
 view_image hands pictures to servers/image_logic.py, which covers secrets before they leave (D-29).
-Tests: F-LS, F-FI, F-SR, F-RD, F-IMG and F-DEL in TEST_CASES.md.
+Tests: F-LS, F-FI, F-SR, F-RD, F-IMG, F-DEL, F-MV, F-RN, F-CF and BL in TEST_CASES.md.
 """
 
 import codecs
 import os
 import re
+import secrets
 import time
 import zipfile
 from collections.abc import Iterator
@@ -20,7 +22,7 @@ from typing import Any
 from stat import FILE_ATTRIBUTE_SYSTEM
 from xml.etree import ElementTree
 
-from agent import approvals, journal, trash
+from agent import approvals, journal, moves, trash, undo
 from config import ALLOWED_ROOTS, APPROVAL_MINUTES
 from servers import image_logic
 from servers.path_safety import blocked_reason, check_path
@@ -63,9 +65,15 @@ MAX_CHANGES = 50
 EXAMPLES_FOR_AI = 10     # after a big delete the AI hears counts and a few examples, never every path
 KEPT_NAMES_SHOWN = 20    # delete_matching: how many kept files the card names
 PLACE_NAMES = {"recycle_bin": "Windows Recycle Bin", "kairo_trash": "Kairo's trash"}
-APPROVAL_NOTE = ("Nothing has been deleted. The user sees this exact plan in Kairo's window and approves or "
+APPROVAL_NOTE = ("Nothing has been {done} yet. The user sees this exact plan in Kairo's window and approves or "
                  "refuses it there. You cannot approve it. Tell the user in one short sentence what will "
                  "happen, and that it waits for their OK in Kairo's window.")
+BULK_NOTE = (" Next time, put ALL the changes a task needs into ONE call, so the user approves them on one "
+             "card. Never split a task into many calls or many approvals.")
+
+# Changes made WITHOUT asking count towards the bulk limit per question (D-32). brain.py gives each
+# question an id; a server started by hand (the MCP Inspector) gets its own id instead.
+PROCESS_REQUEST = f"by-hand-{os.getpid()}-{secrets.token_hex(4)}"
 
 
 class FileToolError(ValueError):
@@ -257,16 +265,57 @@ def delete_matching(folder: str, name_contains: str = "", extension: str = "", o
     return _ticket_answer(ticket)
 
 
-def undo_delete(change_id: int | None = None, approval: int | None = None,
+def move_files(moves_to_make: list[dict[str, Any]], create_folders: bool = False, dry_run: bool = False,
+               request: str = "", allowed_roots: list[Path] | None = None,
+               write_roots: list[Path] | None = None) -> dict[str, Any]:
+    """WRITE: move files and folders, each {"path": ..., "to": folder}. On my Desktop and in the
+    sandbox, up to the bulk limit, it happens at once (undoable). Otherwise ONE card asks me (D-32)."""
+    plan = moves.plan_moves(moves_to_make, create_folders, allowed_roots)
+    return _change_or_ask("move", {"moves": moves_to_make, "create_folders": create_folders}, plan,
+                          dry_run, request, allowed_roots, write_roots)
+
+
+def rename_file(path: str, new_name: str, dry_run: bool = False, request: str = "",
+                allowed_roots: list[Path] | None = None, write_roots: list[Path] | None = None) -> dict[str, Any]:
+    """WRITE: give one file or folder a new name in the same folder. Never overwrites."""
+    plan = moves.plan_rename(path, new_name, allowed_roots)
+    return _change_or_ask("rename", {"path": path, "new_name": new_name}, plan, dry_run, request,
+                          allowed_roots, write_roots)
+
+
+def create_folder(path: str, dry_run: bool = False, request: str = "", allowed_roots: list[Path] | None = None,
+                  write_roots: list[Path] | None = None) -> dict[str, Any]:
+    """WRITE: make a folder (and any missing folders around it)."""
+    plan = moves.plan_new_folder(path, allowed_roots)
+    return _change_or_ask("create_folder", {"path": path}, plan, dry_run, request, allowed_roots, write_roots)
+
+
+def undo_change(change_id: int | None = None, approval: int | None = None,
                 allowed_roots: list[Path] | None = None) -> dict[str, Any]:
-    """WRITE: put deleted items back: one item by its undo number, or EVERYTHING one approval deleted.
-    No approval needed: it only reverses Kairo's own changes, by number (never a path), and never
-    overwrites anything."""
+    """WRITE: undo one change by its undo number, or EVERYTHING one approval did. No approval needed:
+    it only reverses Kairo's own changes, by number (never a path), and never overwrites anything."""
     if approval is not None:
         if change_id is not None:
-            raise FileToolError("Give change_id (one item) or approval (everything from one approval), not both.")
-        return trash.undo_approval(approval, allowed_roots=allowed_roots)
-    return trash.undo(change_id, allowed_roots=allowed_roots)
+            raise FileToolError("Give change_id (one change) or approval (everything from one approval), not both.")
+        return undo.undo_approval(approval, allowed_roots=allowed_roots)
+    return undo.undo(change_id, allowed_roots=allowed_roots)
+
+
+def _change_or_ask(action: str, arguments: dict[str, Any], plan: dict[str, Any], dry_run: bool, request: str,
+                   allowed_roots: list[Path] | None, write_roots: list[Path] | None) -> dict[str, Any]:
+    """Act now (WRITE), or make ONE approval card when the plan leaves my Desktop or passes the bulk limit."""
+    request = request or PROCESS_REQUEST
+    reason = moves.approval_reason(plan, request, write_roots)
+    if dry_run:
+        return {"dry_run": True, **plan, "changes": moves.count_changes(plan), "would_need_approval": reason}
+    if reason is None:
+        return {"dry_run": False, **moves.run(plan, request=request, allowed_roots=allowed_roots)}
+    ticket = approvals.create(action, arguments, request=request, allowed_roots=allowed_roots)
+    answer = _ticket_answer(ticket)
+    answer["why"] = reason
+    if "bulk limit" in reason:
+        answer["note"] += BULK_NOTE
+    return answer
 
 
 def recent_changes(limit: int = 10) -> dict[str, Any]:
@@ -284,18 +333,24 @@ def recent_changes(limit: int = 10) -> dict[str, Any]:
 
 def _ticket_answer(ticket: approvals.Ticket) -> dict[str, Any]:
     """What the AI hears after asking: counts and a few examples, never thousands of paths (D-28)."""
-    items = ticket.plan["items"]
+    plan = ticket.plan
+    items = plan["items"]
+    is_delete = ticket.action == "delete"
     answer: dict[str, Any] = {
-        "needs_approval": True, "ticket": ticket.id, "items": len(items),
+        "needs_approval": True, "ticket": ticket.id,
+        "items": len(items) if is_delete else moves.count_changes(plan),
         "total_bytes": sum(item["size_bytes"] for item in items),
-        "examples": [item["path"] for item in items[:EXAMPLES_FOR_AI]],
-        "expires_in_minutes": APPROVAL_MINUTES, "note": APPROVAL_NOTE,
+        "examples": [item["path"] if is_delete else f"{item['path']} -> {item['to']}" for item in items[:EXAMPLES_FOR_AI]],
+        "expires_in_minutes": APPROVAL_MINUTES,
+        "note": APPROVAL_NOTE.format(done="deleted" if is_delete else "changed"),
     }
-    elsewhere = [{"path": item["path"], "why": item["why"]} for item in items if item["place"] != "recycle_bin"]
+    if plan.get("folders"):
+        answer["new_folders"] = plan["folders"][:EXAMPLES_FOR_AI]
+    elsewhere = [{"path": item["path"], "why": item["why"]} for item in items if item.get("place") == "kairo_trash"]
     if elsewhere:
         answer["not_to_recycle_bin"] = elsewhere[:EXAMPLES_FOR_AI]
-    if "about" in ticket.plan:
-        answer["about"] = ticket.plan["about"]
+    if "about" in plan:
+        answer["about"] = plan["about"]
     return answer
 
 

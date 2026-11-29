@@ -6,6 +6,7 @@ is ever called, and approval tests delete only in a temporary sandbox with a fak
 
 import gc
 import json
+import os
 import queue
 import time
 import tkinter as tk
@@ -15,13 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from agent import approvals
+from agent import approvals, killswitch
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply
 from interfaces import approval_card
 from interfaces.chat_view import ChatView, plain_text
 from interfaces.dashboard import COLORS
-from interfaces.desktop_app import KairoApp
+from interfaces.desktop_app import KairoApp, newest_code_time
 
 
 @pytest.fixture(scope="module")
@@ -477,3 +478,134 @@ def test_deciding_on_the_call_screen_leaves_the_outcome_in_the_chat(
     assert "nothing was changed" in transcript(app.chat)
     app.call_view.end_clicked()
     assert ticket.id not in app.chat.cards  # already decided: nothing comes back
+
+
+def card_from_a_newer_kairo() -> Ticket:
+    """A waiting ticket of a kind this window does not know. The real bug (DEVLOG 2026-11-28): a panel
+    started before moves existed got a "move" card from a new server, and could not build it."""
+    ticket = approvals.create("delete", {"paths": ["Docs/notes.txt"]})
+    database = approvals._connect()
+    with database:
+        database.execute("UPDATE tickets SET action = 'teleport' WHERE id = ?", (ticket.id,))
+    database.close()
+    return approvals.get(ticket.id)
+
+
+def test_a_card_that_cannot_be_shown_never_freezes_the_chat(root: tk.Toplevel, write_sandbox: Path,
+                                                            fake_windows: dict) -> None:
+    """AP-26: the other card still shows, a clear line explains, and the chat is not stuck on "Wait..."."""
+    good, unknown = approvals.create("delete", {"paths": ["Docs/notes.txt"]}), card_from_a_newer_kairo()
+    chat = ChatView(root, lambda question, session_id: Reply("Two cards for you.", "s", [unknown, good]))
+    chat.submit("tidy my downloads")
+    wait_until(root, lambda: not chat.busy)
+    assert good.id in chat.cards and unknown.id not in chat.cards
+    assert f"Approval {unknown.id} could not be shown here" in transcript(chat)
+    assert chat.send_button.cget("text") == "Send  ➤"
+    assert chat.submit("have you done it") is True
+
+
+def test_any_error_while_showing_an_answer_never_leaves_the_chat_on_wait(
+        root: tk.Toplevel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """AP-26: the last line of defence: whatever fails while an answer is shown, typing works again."""
+    import interfaces.chat_view as chat_view_module
+
+    def broken(text: str) -> str:
+        raise ValueError("a bug while showing the answer")
+
+    monkeypatch.setattr(chat_view_module, "plain_text", broken)
+    monkeypatch.setattr(root._root(), "report_callback_exception", lambda *error: None)  # expected: keep quiet
+    chat = ChatView(root, lambda question, session_id: Reply("hello", "s"))
+    chat.submit("hi")
+    wait_until(root, lambda: not chat.busy)
+    assert chat.send_button.cget("text") == "Send  ➤"
+
+
+def test_in_a_call_a_card_that_cannot_be_shown_never_breaks_the_call_or_hanging_up(
+        root: tk.Toplevel, write_sandbox: Path, fake_windows: dict) -> None:
+    """AP-27: Kairo still answers out loud and listens again; ONE hang-up really ends the call."""
+    good, unknown = approvals.create("delete", {"paths": ["Docs/notes.txt"]}), card_from_a_newer_kairo()
+    fake = FakeVoice(heard=["clean my downloads"])
+    app = KairoApp(root, ask_function=lambda question, session_id, spoken=False: Reply("Two cards.", "s",
+                                                                                       [good, unknown]),
+                   voice_factory=lambda: fake)
+    app.launcher.window.withdraw()
+    app.choose_mode("Call")
+    wait_until(root, lambda: fake.spoken == ["Two cards."])  # answered out loud, and listening again
+    assert not app.chat.busy
+    assert len(app.call_view.approval_area.winfo_children()) == 1  # the good card, and no half-built one
+    app.call_view.end_clicked()
+    assert app.tabs.winfo_manager() == "pack" and app.chat.mode == "chat"
+    assert transcript(app.chat).count("Call ended") == 1
+    assert good.id in app.chat.cards
+    assert f"Approval {unknown.id} could not be shown here" in transcript(app.chat)
+
+
+# ---------- The panel itself (A-08, A-09) ----------
+
+
+def test_a_panel_error_is_logged_and_shown_never_lost(root: tk.Toplevel, temporary_activity_log: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A-08: pythonw has no console, so an error in a window callback used to vanish (see DEVLOG)."""
+    engine = root._root()
+    monkeypatch.setattr(engine, "report_callback_exception", engine.report_callback_exception)  # put back after
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    app.catch_errors()
+    root.after(0, lambda: {}["move"])  # the real bug's error: KeyError: 'move'
+    wait_until(root, lambda: "KeyError" in app.footer.cget("text"))
+    [line] = [json.loads(text) for text in temporary_activity_log.read_text(encoding="utf-8").splitlines()
+              if '"panel_error"' in text]
+    assert line["error"] == "KeyError: 'move'" and line["status"] == "error"
+    assert "test_dashboard_window.py" in line["where"]
+    assert "right-click the K button" in app.footer.cget("text")
+
+
+def test_newest_code_time_looks_only_at_kairos_code(tmp_path: Path) -> None:
+    """A-09: agent, interfaces, servers and config.py count; docs and tests do not."""
+    for name, when in [("agent/a.py", 100), ("servers/b.py", 300), ("config.py", 200), ("docs/c.py", 900),
+                       ("tests/d.py", 900)]:
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x")
+        os.utime(path, (when, when))
+    assert newest_code_time(tmp_path) == 300
+
+
+def test_panel_says_once_when_kairo_was_updated(root: tk.Toplevel) -> None:
+    """A-09: a panel that keeps running old code while the servers run new code was the real bug."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    app.check_for_update()
+    assert "updated" not in app.footer.cget("text")
+    app.code_time -= 60  # as if Kairo's files changed after this panel started
+    app.check_for_update()
+    app.check_for_update()
+    assert "Kairo was updated" in app.footer.cget("text")
+    assert transcript(app.chat).count("Kairo was updated") == 1
+
+
+def test_stop_and_resume_buttons(root: tk.Toplevel) -> None:
+    """K-12: Stop latches (badge, button, a note in the chat); the same button is then Resume."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    assert app.stop_button.cget("text") == "■  Stop"
+    assert str(app.stop_button.cget("takefocus")) == "0"  # Enter or Space can never press it
+    app.press_stop_button()
+    app.refresh()
+    assert killswitch.state().by == "panel"
+    assert app.stop_button.cget("text") == "▶  Resume"
+    assert app.badge.cget("text") == "■  Stopped"
+    assert "Kairo stopped (the Stop button)" in app.chat.transcript.get("1.0", "end")
+    app.press_stop_button()
+    app.refresh()
+    assert killswitch.is_stopped() is False and app.stop_button.cget("text") == "■  Stop"
+
+
+def test_a_stop_from_elsewhere_shows_in_the_panel(root: tk.Toplevel) -> None:
+    """The key or the terminal pressed it: the panel sees it within a second (its refresh)."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    killswitch.stop("hotkey")
+    app.refresh()
+    assert app.stop_button.cget("text") == "▶  Resume"
+    assert "Kairo stopped (the Ctrl+Alt+K key)" in app.chat.transcript.get("1.0", "end")

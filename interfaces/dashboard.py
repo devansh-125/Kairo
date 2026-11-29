@@ -32,10 +32,13 @@ FONT = "Segoe UI"
 STATUS_LABELS = {"ok": "✓ ok", "refused": "✗ refused", "error": "! error",
                  # approvals (D-25): asked, then what I decided and what happened
                  "waiting": "⏳ waiting", "done": "✓ done", "denied": "✗ you said no", "expired": "⌛ expired",
-                 "changed": "! changed", "failed": "! failed"}
+                 "changed": "! changed", "failed": "! failed",
+                 # the kill switch (D-31): a refused tool, a cancelled card, the switch itself
+                 "stopped": "■ stopped", "stop": "■ STOP", "resume": "▶ resume"}
 # Row colors in the Activity table. Anything not listed is the normal text color.
 ROW_COLORS = {"refused": "refused", "error": "error", "question": "question", "waiting": "error",
-              "changed": "error", "failed": "error", "denied": "muted", "expired": "muted"}
+              "changed": "error", "failed": "error", "denied": "muted", "expired": "muted",
+              "stopped": "refused", "stop": "refused"}
 
 
 def ui_scale(widget: tk.Misc) -> float:
@@ -124,6 +127,11 @@ def describe_event(event: dict[str, Any]) -> tuple[str, str, str, str]:
     if kind == "approval":
         who = f"  (by {event['by']})" if event.get("by") else ""
         return (when, f"approval {event.get('ticket', '?')}", label, f"{event.get('summary', '')}{who}")
+    if kind == "killswitch":
+        action = event.get("action", "")
+        return (when, "kill switch", STATUS_LABELS.get(action, action), f"by {event.get('by', '?')}")
+    if kind == "panel_error":  # a bug inside the panel itself, never lost (see DEVLOG 2026-11-28)
+        return (when, "⚠ panel", label, f"{event.get('error', '')}  ({event.get('where', '')})")
     return (when, kind, "", "")
 
 
@@ -276,7 +284,8 @@ class ActivityView(tk.Frame):
     def show(self, new_events: list[dict[str, Any]], all_events: list[dict[str, Any]]) -> None:
         """Add new events to the top of the table and update today's counts."""
         for event in new_events:
-            tag = "question" if event["event"] == "question" else event.get("status", "")
+            tag = {"question": "question", "killswitch": event.get("action", "")}.get(event["event"],
+                                                                                   event.get("status", ""))
             self.table.insert("", 0, values=describe_event(event), tags=(tag,))
         for extra_row in self.table.get_children()[MAX_ROWS:]:
             self.table.delete(extra_row)

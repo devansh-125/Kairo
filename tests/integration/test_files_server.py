@@ -25,7 +25,8 @@ pytestmark = pytest.mark.anyio
 
 # Every tool declares its permission level (CLAUDE.md). Only READ tools are marked read-only.
 LEVELS = {"list_folder": "READ", "file_info": "READ", "search_files": "READ", "read_file": "READ",
-          "view_image": "READ", "recent_changes": "READ", "undo_delete": "WRITE", "delete_files": "DANGEROUS",
+          "view_image": "READ", "recent_changes": "READ", "undo_change": "WRITE", "move_files": "WRITE", "rename_file": "WRITE",
+          "create_folder": "WRITE", "delete_files": "DANGEROUS",
           "delete_matching": "DANGEROUS"}
 
 
@@ -45,14 +46,15 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 async def test_server_offers_its_tools_with_their_levels() -> None:
-    """Each tool says READ, WRITE or DANGEROUS. AP-08: no tool can approve anything."""
+    """Each tool says READ, WRITE or DANGEROUS. AP-08 and K-03: no tool can approve, stop or resume."""
     async with Client(mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
     assert {name: tool.meta["kairo_level"] for name, tool in tools.items()} == LEVELS
     for name, tool in tools.items():
         assert tool.annotations.read_only_hint is (LEVELS[name] == "READ")
     assert tools["delete_files"].annotations.destructive_hint is True
-    assert not any(word in name for name in tools for word in ("approve", "deny", "ticket"))
+    # AP-08 and K-03: no tool can approve, refuse, stop or resume anything. Only Kairo's own windows can.
+    assert not any(word in name for name in tools for word in ("approve", "deny", "ticket", "stop", "resume", "kill"))
 
 
 async def test_delete_through_mcp_only_makes_a_ticket(write_sandbox: Path, fake_windows: dict,
@@ -75,7 +77,7 @@ async def test_after_my_approval_the_model_can_list_and_undo(write_sandbox: Path
         result = await client.call_tool("delete_files", {"paths": ["Docs/notes.txt"]})
         approvals.approve(result.structured_content["ticket"], by="panel")  # my click, never the model
         changes = (await client.call_tool("recent_changes", {})).structured_content["changes"]
-        undone = await client.call_tool("undo_delete", {"change_id": changes[0]["change_id"]})
+        undone = await client.call_tool("undo_change", {"change_id": changes[0]["change_id"]})
     assert undone.is_error is False
     assert (write_sandbox / "Docs" / "notes.txt").read_text() == "hello"
 

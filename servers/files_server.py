@@ -5,6 +5,7 @@ files_logic.py through run_tool() (tool_runner.py), which logs the call and turn
 expected errors into clear messages. Talks over stdio only, never a network port.
 delete_files is DANGEROUS: it only makes an approval ticket, and deletes nothing (D-25).
 view_image returns two things: the facts as text, then the picture itself (D-29).
+move_files, rename_file and create_folder are WRITE: at once on my Desktop, else ONE card (D-32).
 
 Try it by hand:   uv run mcp dev servers/files_server.py
 Used by Claude Code through .mcp.json in the kairo folder.
@@ -14,7 +15,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 # MCP starts this file directly, so Python only knows the servers/ folder.
 # Add the kairo folder, so "import config" and "from servers import ..." work.
@@ -69,6 +70,13 @@ def _summarize(result: dict[str, Any]) -> str:
     if result.get("needs_approval"):
         count = result["items"]
         return f"waiting for your approval (ticket {result['ticket']}, {count:,} item{'' if count == 1 else 's'})"
+    if result.get("dry_run") and "changes" in result:
+        return f"dry run: {result['changes']} changes" + (", would need your OK" if result["would_need_approval"] else "")
+    if "new_folders" in result:  # moves, renames and new folders that happened at once
+        summary = f"{len(result['done'])} moved or renamed, {len(result['new_folders'])} new folders"
+        return summary + (f", {len(result['failed'])} failed" if result["failed"] else "")
+    if "removed_folder" in result:
+        return f"removed new folder: {result['removed_folder']}"
     if "restored_count" in result:
         return f"put back {result['restored_count']:,} items from approval {result['approval']}"
     if "restored" in result:
@@ -185,7 +193,7 @@ def delete_files(paths: list[str]) -> dict[str, Any]:
       them together. Things inside Documents or Downloads are fine; the main folders
       themselves, blocked areas and system files are refused.
     Approved items go to the Windows Recycle Bin, or, if the Recycle Bin cannot safely keep
-    one, to Kairo's own trash for 24 hours. Every item can be put back with undo_delete.
+    one, to Kairo's own trash for 24 hours. Every item can be put back with undo_change.
     """
     return _safely(files_logic.delete_files, "DANGEROUS", paths=paths, request=REQUEST)
 
@@ -220,24 +228,75 @@ def delete_matching(
     )
 
 
-@mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
-def undo_delete(change_id: int | None = None, approval: int | None = None) -> dict[str, Any]:
-    """Put deleted files or folders back where they were.
+class Move(TypedDict):
+    """One move: the file or folder ("path"), and the folder to move it into ("to")."""
 
-    change_id: the undo number of ONE deleted item (from recent_changes, or from Kairo's note).
-    approval: put back EVERYTHING one approval deleted (for "undo that" after a big delete).
-    Give one of them, or neither for the newest single delete not undone yet.
-    It never overwrites: if something new now has the old name, that item is left and reported.
-    Items emptied from the Recycle Bin, or removed from Kairo's trash after 24 hours, cannot come back.
+    path: str
+    to: str
+
+
+@mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
+def move_files(moves: list[Move], create_folders: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    """Move files or folders into other folders. Put EVERY move of a task into this ONE call.
+
+    moves: a list like [{"path": "C:\\Users\\Acer\\Desktop\\a.pdf", "to": "C:\\Users\\Acer\\Desktop\\PDFs"}].
+      Each item keeps its name. If the name is taken, it becomes "a (1).pdf": nothing is overwritten.
+    create_folders: make missing "to" folders. Without it, a missing folder is an error.
+    dry_run: only show the plan; nothing changes.
+    On the Desktop and in the sandbox, up to 20 changes per question, it happens at once and the
+    answer gives each change's undo number. Anywhere else (Downloads, Documents...), or more than
+    20 changes, the user gets ONE card with the full list to approve in Kairo's window ("needs_approval"),
+    and nothing moves until they do. You cannot approve it. Never split a task into many calls.
+    Links, whole drives, Windows' main folders themselves, system files and blocked areas are refused.
     """
-    return _safely(files_logic.undo_delete, "WRITE", change_id=change_id, approval=approval)
+    return _safely(files_logic.move_files, "WRITE", moves_to_make=[dict(move) for move in moves],
+                   create_folders=create_folders, dry_run=dry_run, request=REQUEST)
+
+
+@mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
+def rename_file(path: str, new_name: str, dry_run: bool = False) -> dict[str, Any]:
+    """Give one file or folder a new name, in the same folder.
+
+    path: a full path like "C:\\Users\\Acer\\Desktop\\notes.txt".
+    new_name: only the new name, like "notes 2026.txt" (no folder). A name already taken is refused:
+      Kairo never overwrites. Names Windows does not allow are refused with the reason.
+    dry_run: only show the plan. On the Desktop and in the sandbox it happens at once (undoable);
+    elsewhere the user approves it on a card in Kairo's window.
+    """
+    return _safely(files_logic.rename_file, "WRITE", path=path, new_name=new_name, dry_run=dry_run, request=REQUEST)
+
+
+@mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
+def create_folder(path: str, dry_run: bool = False) -> dict[str, Any]:
+    """Make a new folder, and any missing folders around it.
+
+    path: a full path like "C:\\Users\\Acer\\Desktop\\Projects\\2026".
+    dry_run: only show the plan. On the Desktop and in the sandbox it happens at once (undoable);
+    elsewhere the user approves it on a card. To move files into new folders, use move_files with
+    create_folders=true instead: one call, one card.
+    """
+    return _safely(files_logic.create_folder, "WRITE", path=path, dry_run=dry_run, request=REQUEST)
+
+
+@mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
+def undo_change(change_id: int | None = None, approval: int | None = None) -> dict[str, Any]:
+    """Undo a change Kairo made: put a deleted, moved or renamed item back, or remove a new folder.
+
+    change_id: the undo number of ONE change (from recent_changes, or from Kairo's answer or note).
+    approval: undo EVERYTHING one approval did (for "undo that" after a big delete or move).
+    Give one of them, or neither for the newest change not undone yet.
+    It never overwrites: if something new now has the old name, that item is left and reported.
+    A new folder is only removed while it is empty. Items emptied from the Recycle Bin, or removed
+    from Kairo's trash after 24 hours, cannot come back.
+    """
+    return _safely(files_logic.undo_change, "WRITE", change_id=change_id, approval=approval)
 
 
 @mcp.tool(annotations=READ, meta=READ_LEVEL)
 def recent_changes(limit: int = 10) -> dict[str, Any]:
     """The newest changes Kairo made to files, newest first, from Kairo's undo journal.
 
-    Each change has a change_id (use it with undo_delete), the approval that made it, the time,
+    Each change has a change_id (use it with undo_change), the approval that made it, the time,
     what happened, the path, where the item went, and whether it was already undone. limit: 1 to 50.
     """
     return _safely(files_logic.recent_changes, "READ", limit=limit)

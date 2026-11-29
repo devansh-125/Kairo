@@ -7,31 +7,42 @@ or closed; the button stays. Only one copy runs at a time. It can never change
 Kairo's settings (D-17). I can approve DANGEROUS actions here, but only by clicking
 Approve on a card built from the ticket (D-25). Starts with Windows (Startup folder).
 Because it is always running, it also empties Kairo's own trash of items older than
-24 hours, at start and every hour (D-24).
+24 hours, at start and every hour (D-24), and listens for the kill-switch key (Ctrl+Alt+K).
+The Stop button (and the key) stops everything; it then becomes Resume (D-31).
+It runs without a console (pythonw), so an error inside it goes to the activity log and the
+footer, never into nothing; and it says when Kairo's code changed since it started (see DEVLOG).
 Run:  .\\dashboard     (or: uv run python -m interfaces.desktop_app)
 """
 
 import ctypes
 import threading
 import tkinter as tk
+import traceback
 from collections.abc import Callable
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 from tkinter import ttk
+from types import TracebackType
 from typing import Any
 
-from agent.activity_log import log_file
+from agent import killswitch
+from agent.activity_log import log_event, log_file
 from agent.trash import purge_old_trash, trash_dir
+from config import KILL_SWITCH_KEY, PROJECT_ROOT
 from interfaces.call_view import CallView
 from interfaces.chat_view import ChatView
 from interfaces.dashboard import (
     COLORS, FONT, ActivityView, LogReader, access_box, apply_style, status_line, ui_scale,
 )
+from interfaces.hotkey import HotkeyListener
 
 REFRESH_MS = 1000
 PURGE_EVERY_MS = 60 * 60 * 1000  # empty Kairo's old trash every hour
+UPDATE_CHECK_MS = 30 * 1000      # look for changed code every 30 seconds
 MAX_EVENTS_KEPT = 5000
+CODE_FOLDERS = ("agent", "interfaces", "servers")  # with config.py: the code a running panel has loaded
+RESTART_HOW = "right-click the K button → Quit Kairo desktop, then run .\\dashboard"
 
 # Sizes in normal (96-dpi) pixels. They are multiplied by ui_scale(), so they look the same at any Windows scaling.
 PANEL_WIDTH = 760
@@ -115,6 +126,8 @@ class KairoApp:
         self.root = root
         self.reader = LogReader(log_file())
         self.events: list[dict[str, Any]] = []
+        self.was_stopped = killswitch.is_stopped()
+        self.hotkey: HotkeyListener | None = None
         apply_style(root)
         self._build_panel(ask_function, voice_factory)
         self.launcher = Launcher(root, on_click=self.toggle_panel, on_quit=root.destroy)
@@ -123,6 +136,48 @@ class KairoApp:
         self.refresh()
         self.trash_folder = trash_dir()  # decided now, never later inside the thread (see DEVLOG)
         self.purge_trash()
+        self.code_time = newest_code_time()
+        self.told_about_update = False
+        self.root.after(UPDATE_CHECK_MS, self.check_for_update)
+
+    def catch_errors(self) -> None:
+        """Send errors inside the panel to report_error (main() only; tests restore Tk's own)."""
+        self.root._root().report_callback_exception = self.report_error
+
+    def report_error(self, kind: type[BaseException], error: BaseException, trace: TracebackType | None) -> None:
+        """An error in a window callback: one line in the activity log and a note in the footer.
+
+        pythonw has no console, so Tk's normal "print the error" went nowhere, and a half-done step
+        (like the chat never leaving "Wait...") looked like a silent freeze (see DEVLOG).
+        """
+        text = f"{kind.__name__}: {error}"
+        frames = traceback.extract_tb(trace) if trace else []
+        where = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}" if frames else ""
+        log_event("panel_error", status="error", error=text, where=where)  # the error only, never file contents
+        self._footer_note(f"⚠  Something went wrong inside the panel ({text[:120]}). "
+                          f"If anything looks stuck: {RESTART_HOW}.")
+
+    def check_for_update(self) -> None:
+        """Every 30 s: has Kairo's code changed since this panel started? Then say so, once.
+
+        The panel runs for days, but each question starts fresh MCP servers with the newest code,
+        so an old panel can meet things it does not know, like a new kind of approval card.
+        """
+        if self.told_about_update:
+            return
+        if newest_code_time() <= self.code_time:
+            self.root.after(UPDATE_CHECK_MS, self.check_for_update)
+            return
+        self.told_about_update = True
+        note = f"Kairo was updated since this panel started. To use the new version: {RESTART_HOW}."
+        self._footer_note(f"⟳  {note}")
+        self.chat.note(note)
+
+    def _footer_note(self, text: str) -> None:
+        try:
+            self.footer.configure(text=text, fg=COLORS["error"])
+        except tk.TclError:
+            pass  # the window is already closed
 
     def purge_trash(self) -> None:
         """Remove what has been in Kairo's own trash longer than 24 hours (D-24). Now, then every hour.
@@ -166,6 +221,12 @@ class KairoApp:
         self.mode_buttons = self._build_mode_switch(header, scale)
         self.mode_buttons_frame = self.mode_buttons["Chat"].master
         self.mode_buttons_frame.pack(side="right")
+        # The kill switch (D-31). It never takes keyboard focus, so Enter or Space can never press it.
+        self.stop_button = tk.Button(header, font=(FONT, 9, "bold"), relief="flat", bd=0, cursor="hand2",
+                                     takefocus=0, padx=round(12 * scale), pady=round(5 * scale),
+                                     command=self.press_stop_button)
+        self.stop_button.pack(side="right", padx=(0, round(10 * scale)))
+        self._show_stop_state(killswitch.state())
         self.status = tk.Label(root, font=(FONT, 9), fg=COLORS["muted"], bg=COLORS["background"],
                                anchor="w", justify="left")
         self.status.pack(fill="x", padx=pad, pady=(0, round(10 * scale)))
@@ -175,9 +236,10 @@ class KairoApp:
         self.access.pack(fill="x", padx=pad, pady=(0, round(12 * scale)))
 
         # The footer is packed BEFORE the tabs, at the bottom, so the tabs can never squeeze it away.
-        tk.Label(root, text="Kairo can never change its own settings from here.", font=(FONT, 8),
-                 fg=COLORS["muted"], bg=COLORS["background"], anchor="w").pack(
-                     side="bottom", fill="x", padx=pad, pady=(round(6 * scale), round(10 * scale)))
+        self.footer = tk.Label(root, text=f"Kairo can never change its own settings from here. "
+                                          f"Kill switch: {KILL_SWITCH_KEY} or the Stop button.",
+                               font=(FONT, 8), fg=COLORS["muted"], bg=COLORS["background"], anchor="w")
+        self.footer.pack(side="bottom", fill="x", padx=pad, pady=(round(6 * scale), round(10 * scale)))
         self.tabs = ttk.Notebook(root, takefocus=False)
         self.tabs.pack(fill="both", expand=True, padx=pad)
         fakes = {"ask_function": ask_function, "voice_factory": voice_factory}  # tests pass fakes; real use passes none
@@ -201,6 +263,39 @@ class KairoApp:
             buttons[mode] = button
         self._highlight_mode(buttons, "Chat")
         return buttons
+
+    def press_stop_button(self) -> None:
+        """Stop stops everything at once; while stopped, the same button is Resume (D-31)."""
+        if killswitch.is_stopped():
+            killswitch.resume("panel")
+        else:
+            killswitch.stop("panel")
+        self._check_kill_switch()
+
+    def listen_for_kill_key(self) -> None:
+        """Reserve the kill-switch key with Windows (main() only, so tests never take my real key)."""
+        self.hotkey = HotkeyListener(KILL_SWITCH_KEY, lambda: killswitch.stop("hotkey"))
+        self.hotkey.start()
+        if self.hotkey.error:
+            self.footer.configure(text=f"Kill switch: {self.hotkey.error}", fg=COLORS["error"])
+
+    def _check_kill_switch(self) -> bool:
+        """Show the switch as it is now (it may have been pressed in the terminal or by the key).
+        When it has just been pressed, the chat hangs up and says so. Returns True while stopped."""
+        current = killswitch.state()
+        self._show_stop_state(current)
+        if current.stopped and not self.was_stopped:
+            self.chat.on_stopped(killswitch.SWITCH_NAMES.get(current.by or "", "the kill switch"))
+        self.was_stopped = current.stopped
+        return current.stopped
+
+    def _show_stop_state(self, current: killswitch.State) -> None:
+        if current.stopped:
+            self.stop_button.configure(text="▶  Resume", bg=COLORS["busy"], fg=COLORS["background"],
+                                       activebackground=COLORS["busy"], activeforeground=COLORS["background"])
+        else:
+            self.stop_button.configure(text="■  Stop", bg=COLORS["refused"], fg="#ffffff",
+                                       activebackground=COLORS["refused"], activeforeground="#ffffff")
 
     def choose_mode(self, mode: str) -> None:
         """Switch between typing (Chat), one spoken question (Voice) and a hands-free call (Call)."""
@@ -270,7 +365,9 @@ class KairoApp:
         self.activity.show(new_events, self.events)
         text, busy = status_line(self.events, datetime.now())
         self.status.configure(text=text, fg=COLORS["text"] if busy else COLORS["muted"])
-        if self.chat.mode == "call":
+        if self._check_kill_switch():
+            self.badge.configure(text="■  Stopped", fg="#ffffff", bg=COLORS["refused"])
+        elif self.chat.mode == "call":
             self.badge.configure(text="📞  In call", fg="#ffffff", bg=COLORS["accent"])
         else:
             self.badge.configure(text="●  Working" if busy else "○  Idle",
@@ -306,6 +403,18 @@ def make_icon(size: int = 32) -> tk.PhotoImage:
     return icon
 
 
+def newest_code_time(root: Path = PROJECT_ROOT) -> float:
+    """When Kairo's code last changed: the newest .py file in its code folders, or config.py."""
+    files = [root / "config.py", *(path for folder in CODE_FOLDERS for path in (root / folder).glob("*.py"))]
+    times = []
+    for path in files:
+        try:
+            times.append(path.stat().st_mtime)
+        except OSError:
+            continue  # deleted or being saved right now
+    return max(times, default=0.0)
+
+
 def _purge_quietly(folder: Path) -> None:
     """A failed clean-up (a file in use) is tried again next hour; it must never crash the panel."""
     try:
@@ -333,7 +442,9 @@ def main() -> None:
     except (AttributeError, OSError):
         pass
     root = tk.Tk()
-    KairoApp(root)
+    app = KairoApp(root)
+    app.catch_errors()
+    app.listen_for_kill_key()
     root.mainloop()
 
 

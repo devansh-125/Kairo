@@ -4,11 +4,16 @@ These never call the real Claude: they check the command and the reply parsing.
 """
 
 import json
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
+import psutil
 import pytest
 
-from agent import approvals, brain
+from agent import approvals, brain, killswitch
 from agent.brain import BrainError, build_command, mcp_config, parse_reply
 from config import PROJECT_ROOT
 from servers import files_logic, files_server
@@ -29,8 +34,8 @@ def test_only_kairo_servers() -> None:
     command = build_command("hi")
     assert "--strict-mcp-config" in command
     servers = json.loads(value_after(command, "--mcp-config"))["mcpServers"]
-    assert set(servers) == {"kairo-files", "kairo-system"}
-    assert value_after(command, "--allowedTools") == "mcp__kairo-files,mcp__kairo-system"
+    assert set(servers) == {"kairo-files", "kairo-system", "kairo-desktop"}
+    assert value_after(command, "--allowedTools") == "mcp__kairo-files,mcp__kairo-system,mcp__kairo-desktop"
 
 
 def test_unknown_tools_are_denied_and_settings_ignored() -> None:
@@ -150,3 +155,58 @@ def test_parse_errors_are_clear(exit_code: int, stdout: str, stderr: str, reason
     """B-06: a failure becomes a BrainError with the real reason, never a crash."""
     with pytest.raises(BrainError, match=reason):
         parse_reply(exit_code, stdout, stderr)
+
+
+# ---------- Kill switch (D-31) ----------
+
+# A fake "brain": a Python process that starts a child (like Claude Code starting its MCP
+# servers), prints the child's process id, and then waits for a minute.
+SLOW_BRAIN = ("import subprocess, sys, time; "
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+              "print(child.pid, flush=True); time.sleep(60)")
+
+
+def start_slow_brain() -> subprocess.Popen[str]:
+    return subprocess.Popen([sys.executable, "-c", SLOW_BRAIN], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def test_no_question_starts_while_stopped(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
+    """K-05: Claude is never started."""
+    monkeypatch.setattr(brain, "_run_claude", lambda *arguments: pytest.fail("Claude was started"))
+    killswitch.stop("panel")
+    with pytest.raises(BrainError, match="Kairo is stopped"):
+        brain.ask("hi")
+    assert not temporary_activity_log.exists() or '"question"' not in temporary_activity_log.read_text(encoding="utf-8")
+
+
+def test_the_switch_kills_the_brain_and_everything_it_started() -> None:
+    """K-06: the brain and its child are both gone within about a second of the press."""
+    process = start_slow_brain()
+    child = psutil.Process(process.pid)
+    deadline = time.monotonic() + 10
+    while not child.children() and time.monotonic() < deadline:  # wait until the child is running
+        time.sleep(0.05)
+    family = [child, *child.children(recursive=True)]
+    assert len(family) >= 2
+    threading.Timer(0.5, killswitch.stop, args=("hotkey",)).start()
+    started = time.monotonic()
+    with pytest.raises(BrainError, match="Stopped by the kill switch"):
+        brain.wait_for(process, timeout=30)
+    assert time.monotonic() - started < 3
+    assert not any(member.is_running() and member.status() != psutil.STATUS_ZOMBIE for member in family)
+
+
+def test_a_timeout_also_kills_everything() -> None:
+    """The old 5-minute timeout now kills the whole family too, so nothing runs on unseen."""
+    process = start_slow_brain()
+    with pytest.raises(BrainError, match="did not answer within 1 seconds"):
+        brain.wait_for(process, timeout=1)
+    assert process.poll() is not None
+
+
+def test_a_normal_answer_still_comes_back() -> None:
+    process = subprocess.Popen([sys.executable, "-c", "print('{\"result\": \"hi\"}')"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    stdout, _stderr = brain.wait_for(process, timeout=30)
+    assert stdout.strip() == '{"result": "hi"}'

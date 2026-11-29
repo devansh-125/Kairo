@@ -10,7 +10,7 @@ Layer 3 (safety). The model can never approve, and my approval never travels thr
    waiting (each ticket works once), has not expired (APPROVAL_MINUTES), and a fresh dry
    run gives exactly the same plan. If anything changed, Kairo must ask again.
 Tickets live in %LOCALAPPDATA%\\Kairo\\approvals.db, which Kairo's tools can never open.
-A new kind of DANGEROUS action (send an email, close a program) = one more entry in ACTIONS.
+A new kind of action that needs my OK (send an email; a move outside my Desktop, D-32) = one more entry in ACTIONS.
 Tests: AP-01 to AP-19 in TEST_CASES.md.
 """
 
@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agent import journal, trash
+from agent import journal, killswitch, moves, trash
 from agent.activity_log import log_event
 from config import APPROVAL_MINUTES, TRASH_KEEP_HOURS
 
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     action     TEXT NOT NULL,      -- "delete" (later "send_email", ...)
     arguments  TEXT NOT NULL,      -- JSON: exactly what will run
     plan       TEXT NOT NULL,      -- JSON: the dry run I am shown, and approve
-    status     TEXT NOT NULL,      -- waiting, running, done, denied, expired, changed, failed
+    status     TEXT NOT NULL,      -- waiting, running, done, denied, expired, changed, failed, stopped
     decided    TEXT,               -- when I approved or refused
     decided_by TEXT,               -- "panel" or "terminal"
     result     TEXT,               -- JSON: what happened, or why not
@@ -64,11 +64,12 @@ NOT_WAITING = {
     "expired": f"This approval expired after {APPROVAL_MINUTES} minutes, so nothing was changed. Ask Kairo again.",
     "changed": "This approval was closed because things changed. Ask Kairo again.",
     "failed": "This approval was already tried, and it failed.",
+    "stopped": "This approval was cancelled by the kill switch, so nothing was changed. Ask Kairo again.",
 }
 
 # For "things changed since Kairo asked": which part of an item's plan changed.
 CHANGE_WORDS = {"size_bytes": "its size", "files": "how many files it holds", "place": "where it would go",
-                "kind": "its type"}
+                "kind": "its type", "to": "its new place"}
 
 
 class ApprovalError(ValueError):
@@ -123,6 +124,8 @@ def create(action: str, arguments: dict[str, Any], request: str = "",
 
     A refused path or a bad argument raises here, so the AI gets the reason and no ticket is made.
     """
+    if killswitch.is_stopped():
+        raise ApprovalError(killswitch.message())
     exact, plan = _action(action).prepare(arguments, allowed_roots)
     created = now or datetime.now()
     with closing(_connect()) as database, database:
@@ -153,12 +156,18 @@ def waiting(request: str | None = None, now: datetime | None = None) -> list[Tic
 
 
 def expire_old(now: datetime | None = None) -> None:
-    """Waiting tickets older than APPROVAL_MINUTES expire: they can never be approved any more."""
+    """Waiting tickets older than APPROVAL_MINUTES expire, and tickets made before the latest press of
+    the kill switch are cancelled (D-31): neither can ever be approved any more."""
+    last_stop = killswitch.state().last_stop
     with closing(_connect()) as database, database:
-        expired = database.execute(
+        closed = database.execute(
             "UPDATE tickets SET status = 'expired' WHERE status = 'waiting' AND expires <= ? RETURNING id",
             (_iso(now or datetime.now()),)).fetchall()
-    for row in expired:
+        if last_stop is not None:
+            closed += database.execute(
+                "UPDATE tickets SET status = 'stopped' WHERE status = 'waiting' AND created <= ? RETURNING id",
+                (_iso(last_stop),)).fetchall()
+    for row in closed:
         _log(_load(row["id"]), None)
 
 
@@ -226,7 +235,7 @@ def _note(ticket: Ticket) -> str:
     """One line for the AI about one approval. After a big delete it also says how to undo all of it."""
     note = f"[Kairo: approval {ticket.id} ({describe(ticket).title.lower()}): {status_text(ticket)}"
     if ticket.status == "done" and len((ticket.result or {}).get("done", [])) > 1:
-        note += f" To put them all back, call undo_delete with approval={ticket.id}."
+        note += f" To put them all back, call undo_change with approval={ticket.id}."
     return note + "]"
 
 
@@ -250,6 +259,7 @@ def status_text(ticket: Ticket) -> str:
         "changed": f"Approved, but not done, because things changed since Kairo asked ({error}). "
                    "Nothing was changed.",
         "failed": f"Approved, but something went wrong ({error}). Check recent changes to see what was done.",
+        "stopped": "Cancelled by the kill switch, so nothing was changed.",
     }.get(ticket.status, ticket.status)
 
 
@@ -362,8 +372,91 @@ def _delete_outcome(result: dict[str, Any]) -> str:
     return " ".join(sentences) or "Nothing was deleted."
 
 
+# Moves, renames and new folders (D-32): they need a card outside my Desktop, or past the bulk limit.
+# Each "prepare" is the planner from agent/moves.py; "run" plans again (approve() has just checked
+# that the plan is unchanged) and does it, journaled with this ticket's number.
+
+def _planner(make_plan: Callable[..., dict[str, Any]], *names: str) -> Callable[..., tuple[dict[str, Any], dict[str, Any]]]:
+    """prepare() for one kind of change: keep only the arguments it takes, and make the plan."""
+    def prepare(arguments: dict[str, Any], roots: list[Path] | None) -> tuple[dict[str, Any], dict[str, Any]]:
+        exact = {name: arguments.get(name) for name in names if name in arguments}
+        return exact, make_plan(*(exact.get(name) for name in names), allowed_roots=roots)
+    return prepare
+
+
+def _change_runner(prepare: Callable[..., tuple[dict[str, Any], dict[str, Any]]]) -> Callable[..., dict[str, Any]]:
+    def run(arguments: dict[str, Any], roots: list[Path] | None, ticket_id: int) -> dict[str, Any]:
+        _exact, plan = prepare(arguments, roots)
+        return moves.run(plan, approval=ticket_id, allowed_roots=roots)
+    return run
+
+
+def _describe_changes(plan: dict[str, Any]) -> Description:
+    """New folders first, then each move grouped by where it comes from and goes to, then renames."""
+    folders, items = plan["folders"], plan["items"]
+    lines = [f"New folder: {folder}" for folder in folders]
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in (item for item in items if item["action"] == "move"):
+        groups.setdefault((str(Path(item["path"]).parent), str(Path(item["to"]).parent)), []).append(item)
+    for (source, target), group in groups.items():
+        lines.append(f"From {source}")
+        lines.append(f"  into {target} ({_count(len(group), 'item')}):")
+        lines += [f"      {_change_words(item)}" for item in group]
+    for item in (item for item in items if item["action"] == "rename"):
+        lines.append(f"{_change_words(item)}   in {Path(item['path']).parent}")
+    return Description(_changes_title(plan), lines, "Nothing is overwritten. Kairo can put everything back later (undo).")
+
+
+def _changes_title(plan: dict[str, Any]) -> str:
+    """'Move 37 items', 'Rename 1 item', 'Create 2 folders', 'Move 12 items into 3 new folders'."""
+    moved = sum(item["action"] == "move" for item in plan["items"])
+    renamed = len(plan["items"]) - moved
+    folders = len(plan["folders"])
+    if moved:
+        return f"Move {_count(moved, 'item')}" + (f" into {_count(folders, 'new folder')}" if folders else "")
+    if renamed:
+        return f"Rename {_count(renamed, 'item')}"
+    return f"Create {_count(folders, 'folder')}"
+
+
+def _change_words(item: dict[str, Any]) -> str:
+    """'a.pdf   (12.0 KB)', 'a.pdf → a (1).pdf   (12.0 KB)' when the name had to change."""
+    old, new = Path(item["path"]).name, Path(item["to"]).name
+    name = old if old == new else f"{old} → {new}"
+    return f"{name}   ({_size_words(item)})"
+
+
+def _changes_outcome(result: dict[str, Any]) -> str:
+    """Like 'Moved 37 items (undo numbers 210 to 246). Made 1 new folder (undo number 209).'"""
+    sentences = []
+    for action, verb in (("move", "Moved"), ("rename", "Renamed")):
+        done = [item for item in result.get("done", []) if item["action"] == action]
+        if done:
+            sentences.append(f"{verb} {_names(done)} ({_undo_numbers([item['change_id'] for item in done])}).")
+    folders = result.get("new_folders", [])
+    if folders:
+        sentences.append(f"Made {_count(len(folders), 'new folder')} "
+                         f"({_undo_numbers([folder['change_id'] for folder in folders])}).")
+    failed = result.get("failed", [])
+    if failed:
+        shown = "; ".join(f"{Path(item['path']).name} ({item['error']})" for item in failed[:5])
+        more = f"; and {len(failed) - 5:,} more" if len(failed) > 5 else ""
+        sentences.append(f"Not done: {shown}{more}")
+    return " ".join(sentences) or "Nothing was changed."
+
+
+_prepare_move = _planner(moves.plan_moves, "moves", "create_folders")
+_prepare_rename = _planner(moves.plan_rename, "path", "new_name")
+_prepare_new_folder = _planner(moves.plan_new_folder, "path")
+
 ACTIONS: dict[str, Action] = {
     "delete": Action(prepare=_prepare_delete, run=_run_delete, describe=_describe_delete, outcome=_delete_outcome),
+    "move": Action(prepare=_prepare_move, run=_change_runner(_prepare_move), describe=_describe_changes,
+                   outcome=_changes_outcome),
+    "rename": Action(prepare=_prepare_rename, run=_change_runner(_prepare_rename), describe=_describe_changes,
+                     outcome=_changes_outcome),
+    "create_folder": Action(prepare=_prepare_new_folder, run=_change_runner(_prepare_new_folder),
+                            describe=_describe_changes, outcome=_changes_outcome),
 }
 
 
@@ -393,6 +486,8 @@ def _decide(ticket_id: int, by: str, new_status: str, now: datetime | None) -> T
     """waiting -> running (approved) or denied. Only one decision ever wins, even across two windows."""
     if by not in APPROVERS:
         raise ValueError(f"Only these can approve: {', '.join(APPROVERS)}.")
+    if new_status == "running" and killswitch.is_stopped():
+        raise ApprovalError(killswitch.message())
     expire_old(now)
     with closing(_connect()) as database, database:
         decided = database.execute(
