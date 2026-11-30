@@ -20,7 +20,7 @@ from agent import approvals, killswitch
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply
 from interfaces import approval_card
-from interfaces.chat_view import ChatView, plain_text
+from interfaces.chat_view import HANDOFF_DONE, ChatView, plain_text
 from interfaces.dashboard import COLORS
 from interfaces.desktop_app import KairoApp, newest_code_time
 
@@ -478,6 +478,28 @@ def test_deciding_on_the_call_screen_leaves_the_outcome_in_the_chat(
     assert "nothing was changed" in transcript(app.chat)
     app.call_view.end_clicked()
     assert ticket.id not in app.chat.cards  # already decided: nothing comes back
+
+
+def test_after_my_turn_in_chrome_kairo_goes_on_by_itself(root: tk.Toplevel, quick_arming: None) -> None:
+    """BR-06 (D-37): I log in myself, click Approve (done), and the chat tells Kairo to continue."""
+    ticket = approvals.create("browser_handoff", {"profile": "Personal", "tab": 1, "url": "https://www.linkedin.com/login",
+                                                  "task": "log in to LinkedIn"})
+    asked: list[str] = []
+
+    def brain(question: str, session_id: str | None) -> Reply:
+        asked.append(question)
+        return Reply("Please log in to LinkedIn in Chrome." if len(asked) == 1 else "Thanks, going on.", "s",
+                     [ticket] if len(asked) == 1 else [])
+
+    chat = ChatView(root, brain)
+    chat.submit("apply to the job on LinkedIn")
+    wait_until(root, lambda: ticket.id in chat.cards)
+    card = chat.cards[ticket.id]
+    assert approvals.describe(card.ticket).title == "Your turn in Chrome: log in to LinkedIn"
+    wait_until(root, lambda: card.armed)
+    card.approve_button.invoke()
+    wait_until(root, lambda: len(asked) == 2 and not chat.busy)
+    assert asked[1] == HANDOFF_DONE
 
 
 def card_from_a_newer_kairo() -> Ticket:

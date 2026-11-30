@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from agent import installed_apps, trash
-from servers import desktop_logic
+from servers import browser_bridge, chrome_window, desktop_logic
 from tests.fakes import install_fake_windows
 
 
@@ -50,6 +50,26 @@ def no_real_installed_apps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never depend on what is installed on my laptop (D-35). A test that needs apps gives fakes;
     test_installed_apps.py reads the real lists on purpose, by calling the readers directly."""
     monkeypatch.setattr(installed_apps, "installed_apps", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_real_chrome(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never reach my real Chrome (D-36). A test that needs one gives a fake (tests/fakes.py)."""
+    def refuse(*arguments: object, **options: object) -> None:
+        raise AssertionError(f"A test tried to use the real Chrome with {arguments}")
+
+    monkeypatch.setattr(browser_bridge, "send", refuse)
+    monkeypatch.setattr(browser_bridge, "profiles", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_real_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never list or move the real windows on my screen (D-39). test_chrome_window.py gives fakes."""
+    def refuse(*arguments: object, **options: object) -> None:
+        raise AssertionError(f"A test tried to use the real windows with {arguments}")
+
+    monkeypatch.setattr(chrome_window, "list_windows", refuse)
+    monkeypatch.setattr(chrome_window, "raise_window", refuse)
 
 
 @pytest.fixture

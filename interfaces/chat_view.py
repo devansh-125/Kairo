@@ -36,6 +36,8 @@ CHECK_REPLY_MS = 150
 CHECK_VOICE_MS = 100
 FILLER_AFTER_MS = 3000  # in a call, if the answer takes longer than this, Kairo says a short filler
 FILLERS = ["One moment.", "Let me check.", "Give me a second."]
+CONTINUE_AFTER_MS = 600  # after a "your turn in Chrome" card is approved, Kairo goes on by itself
+HANDOFF_DONE = "I have done my part in Chrome. Please continue."
 VOICE_STATUS = {
     "loading": "⏳  Loading the speech model (first time takes a few seconds)...",
     "ready": "🎤  Ready. Click the mic and speak.",
@@ -388,7 +390,10 @@ class ChatView(tk.Frame):
         self.transcript.see(str(card))  # ...and then its top line too, when it fits
 
     def _approval_decided(self, ticket: Ticket, message: str, done: bool) -> None:
-        """A card reports what happened. A card on the call screen also leaves a line in the chat."""
+        """A card reports what happened. A card on the call screen also leaves a line in the chat.
+        After my turn in Chrome (a login, a code), Kairo goes on by itself (D-37)."""
+        if done and ticket.action == "browser_handoff":
+            self.after(CONTINUE_AFTER_MS, self._continue_after_handoff)
         if ticket.id in self.cards_on_call_screen:
             self.cards_on_call_screen.discard(ticket.id)
             self._write(f"{'✓' if done else '✗'}  {message}\n", "muted")
@@ -396,6 +401,13 @@ class ChatView(tk.Frame):
         elif ticket.id in self.cards and self._is_last_in_chat(self.cards[ticket.id]):
             self.transcript.update_idletasks()
             self.transcript.yview_moveto(1.0)  # the card grew with its outcome: keep it in view
+
+    def _continue_after_handoff(self) -> None:
+        """Tell Kairo I finished my part in Chrome, as soon as it is free to listen."""
+        if self.busy:
+            self.after(CONTINUE_AFTER_MS, self._continue_after_handoff)
+            return
+        self.submit(HANDOFF_DONE)
 
     def _is_last_in_chat(self, card: ApprovalCard) -> bool:
         """True if nothing was written under this card since it appeared."""

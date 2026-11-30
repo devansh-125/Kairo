@@ -34,8 +34,9 @@ def test_only_kairo_servers() -> None:
     command = build_command("hi")
     assert "--strict-mcp-config" in command
     servers = json.loads(value_after(command, "--mcp-config"))["mcpServers"]
-    assert set(servers) == {"kairo-files", "kairo-system", "kairo-desktop"}
-    assert value_after(command, "--allowedTools") == "mcp__kairo-files,mcp__kairo-system,mcp__kairo-desktop"
+    assert set(servers) == {"kairo-files", "kairo-system", "kairo-desktop", "kairo-browser"}
+    assert value_after(command, "--allowedTools") == ("mcp__kairo-files,mcp__kairo-system,mcp__kairo-desktop,"
+                                                      "mcp__kairo-browser")
 
 
 def test_unknown_tools_are_denied_and_settings_ignored() -> None:
@@ -78,6 +79,13 @@ def test_each_question_tags_its_servers() -> None:
     assert all(len(server["args"]) == 1 for server in mcp_config()["mcpServers"].values())
     assert '"abc123"' in value_after(build_command("hi", request="abc123"), "--mcp-config")
     assert files_server.request_from(["files_server.py", "--request", "abc123"]) == "abc123"
+
+
+def test_from_the_second_question_servers_know_the_conversation() -> None:
+    """BR-08 (D-37): "--session <id>" too, so the private-data rule remembers earlier questions."""
+    for server in mcp_config("q2", "chat-A")["mcpServers"].values():
+        assert server["args"][1:] == ["--request", "q2", "--session", "chat-A"]
+    assert '"chat-A"' in value_after(build_command("hi", session_id="chat-A", request="q2"), "--mcp-config")
     assert files_server.request_from(["files_server.py"]) == ""
     assert files_server.request_from(["files_server.py", "--request"]) == ""
 

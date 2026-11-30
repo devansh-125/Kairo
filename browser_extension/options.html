@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Kairo</title>
+  <style>
+    body { font: 14px "Segoe UI", system-ui, sans-serif; margin: 24px; max-width: 560px; color: #1e2029; }
+    h1 { font-size: 18px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
+    h1 img { width: 28px; height: 28px; }
+    p, li { color: #555a6e; line-height: 1.5; }
+    label { display: block; font-weight: 600; margin: 18px 0 6px; }
+    input { font: inherit; padding: 6px 8px; width: 260px; }
+    button { font: inherit; padding: 6px 14px; margin-left: 6px; background: #6366f1; color: #fff; border: 0;
+             border-radius: 4px; cursor: pointer; }
+    button:disabled { background: #a5a7c4; cursor: default; }
+    .box { margin-top: 14px; padding: 8px 10px; background: #f1f2f6; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1><img src="icons/kairo-48.png" alt="">Kairo in this Chrome profile</h1>
+  <p>Kairo is your personal AI agent on this PC. With this extension it can open, read and click web pages for
+     you in this profile:</p>
+  <ul>
+    <li>it reads, clicks and types only in tabs of its purple <b>Kairo</b> group; it may switch to your other
+        tabs when you ask, to show them, but never reads them;</li>
+    <li>never typing passwords, codes or card numbers: when a site needs a login, Kairo stops and you do it;</li>
+    <li>sending, posting, deleting and submitting forms wait for your OK in the Kairo app.</li>
+  </ul>
+
+  <label for="name">1. Name this profile, so you can tell Kairo which one to use</label>
+  <input id="name" placeholder="like Personal or College"><button id="save">Save</button>
+
+  <label>2. Let Kairo work on websites in this profile</label>
+  <button id="allow" style="margin-left:0">Allow on websites</button>
+  <span id="allowed"></span>
+
+  <label>3. Kairo's version</label>
+  <span id="version"></span>
+  <button id="reload">Load the newest Kairo</button>
+  <p>After Kairo is updated on this PC, press the button once. Chrome closes this page while Kairo restarts;
+     click the Kairo icon again to see the new version.</p>
+
+  <div class="box" id="status">Checking...</div>
+  <script src="options.js"></script>
+</body>
+</html>

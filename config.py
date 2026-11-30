@@ -55,6 +55,21 @@ BULK_LIMIT: int = 20
 # app runs. Kairo stays stopped until I press Resume.
 KILL_SWITCH_KEY: str = "Ctrl+Alt+K"
 
+# Trusted websites (D-38). On these EXACT hosts Kairo opens pages, searches, clicks links and types into a
+# search box without a card, even after the chat touched private data, and reading them does not make the
+# chat "private". Only sites where what Kairo sends stays in my own account (a search, a video).
+# Exact hosts, never whole sites: "www.google.com" (search) is trusted, "mail.google.com" (my Gmail) is not.
+# Bank and payment sites stay refused even if one is added here (agent/web_rules.py checks them first).
+TRUSTED_HOSTS: frozenset[str] = frozenset({
+    "www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com",
+    "www.google.com", "google.com",
+    "www.wikipedia.org", "en.wikipedia.org", "en.m.wikipedia.org",
+})
+
+# The Kairo Chrome extension's ID on the Chrome Web Store (D-36), once it is published ("" until then).
+# Kairo's browser bridge accepts this ID and the development one (the key in browser_extension/manifest.json).
+CHROME_STORE_EXTENSION_ID: str = ""
+
 # open_app may only open these apps (D-33). Name -> Windows app ID (from PowerShell: Get-StartApps).
 # The AI can only pass a name from this list, never a path or a command.
 APPS: dict[str, str] = {
