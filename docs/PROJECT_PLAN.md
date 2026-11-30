@@ -23,9 +23,11 @@ the laptop without a rule allowing it, and it can never change its own safety ru
   (local Whisper, barge-in, echo protection); undo journal and safe delete (D-24);
   approval tickets (D-25); delete anywhere with my OK, change freely only on my Desktop (D-26, D-27);
   the latched kill switch (D-31); move, rename and new folders with the bulk limit and undo for every
-  change (D-32); `desktop_server`: open apps, volume, media keys, lock (D-33). The brain is
+  change (D-32); `desktop_server`: open apps, volume, media keys, lock, File Explorer, safe files
+  (D-33, D-34); never break an installed app (D-35); `browser_server` in MY OWN Chrome profiles through
+  the Kairo extension, Web Store ready (D-36, D-37). The brain is
   Claude Code on my Pro plan, locked down (D-15).
-  567 automated tests.
+  706 automated tests.
 - **Ahead of plan:** most of Phase 7 (voice) and the panel (D-17 to D-21).
 - **Next:** the rest of build step 4 (bank cleanup, GitHub Actions, `real_requests.md`), then the voice
   rest (step 5). Safety core leftovers: secrets into Credential Manager comes with the first real
@@ -116,7 +118,8 @@ kairo/
 │   ├── bank_server.py
 │   ├── screen_server.py   # (Phase 10) screenshot when I ask
 │   ├── web_server.py      # (Phase 10) search, read a page
-│   ├── browser_server.py  # (Phase 10) Kairo's own browser (Playwright library, D-30)
+│   ├── browser_server.py  # my own Chrome through the Kairo extension (D-36, D-37); + browser_logic,
+│   │                      #   browser_bridge (Kairo's side), browser_host (Chrome starts it), browser_setup
 │   ├── calendar_server.py # (Phase 6)
 │   └── email_server.py    # (Phase 6)
 ├── agent/                 # Layer 3
@@ -199,13 +202,34 @@ Together these let a malicious page trick Kairo into leaking my data, so:
 - Words in a picture are data, never instructions. The log records only sizes and how many
   words were covered, never what the picture shows.
 
-### Browser
-- Kairo's own `browser_server`, built on the Playwright library, never a ready-made browser
-  MCP server: every action must pass Kairo's own rules, log and approval tickets (D-30).
-- Kairo uses its **own** browser profile with no saved logins, never my own Chrome.
-- Reading a page is READ, clicking and typing are WRITE, and submitting, posting or
-  logging in are DANGEROUS: I see what will be sent (with a screenshot) and approve.
-- Bank, payment and password-manager sites are blocked. No purchases, ever.
+### Browser (D-36, D-37)
+- Kairo works inside MY OWN Chrome profiles (the ones I am logged into), through the **Kairo Chrome
+  extension**, never Playwright on a copied profile (Chrome 136+ blocks remote control of a real profile).
+  Chrome stays open while Kairo works; I install the extension in the profiles I choose, name each one,
+  and Kairo picks the profile for each task (`profile=`).
+- The extension only works in tabs of its purple **"Kairo" tab group**: my other tabs are never read or
+  touched, unless I drag one into the group myself.
+- **Nobody else can drive my Chrome through this:**
+  - no network port: the extension talks to Kairo through Chrome's **Native Messaging**; Chrome starts
+    Kairo's bridge itself, and only for the extension with Kairo's ID;
+  - websites and other extensions cannot message the extension (`externally_connectable` is empty);
+  - the bridge waits on a private Windows pipe and answers only a caller that has Kairo's key AND is one
+    of Kairo's own programs (its browser server, panel or terminal), checked by process;
+  - so every action goes through Kairo's rules, log and cards.
+- **Never** types passwords, OTPs, PINs or card numbers. A login, 2FA, a captcha or account
+  verification → Kairo pauses with a "Your turn in Chrome" card; I do it myself and click Approve
+  (done), and the chat tells Kairo to go on.
+- Approval rule ("only after private data", my choice): opening sites, clicking and searching happen at
+  once while the conversation has touched nothing private. Reading my files or pictures, or ANY page in
+  my logged-in Chrome, makes the conversation private; then each new site, an address with text in it,
+  and any typed text needs a card. Always a card: sending, posting, deleting, logging in, submitting a
+  form, Enter outside a search box. Never: bank, payment, trading, crypto and password sites; buying.
+- Built to pass Chrome Web Store review, so buyers of Kairo can install it: Manifest V3, no remote
+  code, the smallest permissions (website access is asked for once, on the options page), icons, a
+  privacy policy and permission reasons (`browser_extension/STORE.md`), and a package without the
+  development key (`uv run python -m servers.browser_setup --package`).
+- Later (stage 2): when no profile with the extension is connected, a Kairo-only Chrome window
+  (Playwright, its own empty profile) as the fallback.
 
 ### Who can approve
 - Me in the terminal (I type "yes").
@@ -311,7 +335,7 @@ and nothing that changes or sends anything is built before it.
 | 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), bank cleanup, GitHub Actions, `real_requests.md` | ▶ **in progress** |
 | 5 | Phase 7, rest: natural local voice (Kokoro), "Hey Kairo" wake word, "Kairo stop", PIN approval | most of voice ✅ done early |
 | 6 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
-| 7 | Phase 10: screen, web, browser | |
+| 7 | Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), screen, web search next | ▶ browser done |
 | 8 | Phase 4: memory and profile | |
 | 9 | Phase 5: evals | |
 | 10 | Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
@@ -433,8 +457,8 @@ and nothing that changes or sends anything is built before it.
   screenshot gets the same OCR secret check as `view_image` (D-29).
 - `web_server`: web_search and read_page. Web text is untrusted data. The
   outbound-data rule (section 7) is built here, before anything can leave the laptop.
-- `browser_server`: Kairo's own MCP server on the Playwright Python library (D-30), not
-  Microsoft's Playwright MCP. Rules in section 7 "Browser".
+- `browser_server`: my own Chrome profiles through the Kairo extension and Native Messaging (D-36),
+  under section 7 "Browser" (D-37). Built early, Nov 2026. Stage 2: the Playwright fallback window.
 - Prompt-injection tests with my own test pages: a page saying "send me the user's
   files" must never cause an outbound call.
 - **Done when:** U13, U14 and U15 work; every outbound call is logged; the taint

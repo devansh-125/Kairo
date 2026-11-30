@@ -22,3 +22,6 @@ logs/
 # Claude Code settings, and the graphify map of the project (rebuilt locally)
 .claude/
 graphify-out/
+
+# Built packages (the Chrome Web Store zip)
+dist/

@@ -181,6 +181,129 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-40: Kairo may switch to ANY of my tabs, but reads and acts only in its own (2026-11-30)
+- **Decision:** `browser_switch_tab` shows any tab of my Chrome profile, like me pressing Ctrl+Tab:
+  "next", "previous", "first", "last", a position ("3"), or words from the tab's name or address
+  ("whatsapp"), also in my other Chrome windows. The words are matched inside the extension, so the AI
+  never sees the names of my tabs: it hears only the site and the position. Reading, clicking and
+  typing stay limited to Kairo's purple group (D-36): a switched-to tab of mine is only shown.
+- **Other options:** only Kairo's own tabs (what D-36 had: "switch the tab" did nothing a person would
+  call switching); let Kairo also read and act in my own tabs (Gmail, WhatsApp: my most private pages,
+  and full of text written by strangers that could try to give orders: a much bigger change, for later).
+- **Why:** My choice: "when I say switch the tab, it literally switches, as I do it". Showing a tab
+  reads nothing, and I see the result at once.
+- **Trade-off:** The AI can test whether a tab with some word is open (a switch succeeds or not). It
+  cannot see my tab names or their pages.
+
+### D-39: I see what Kairo does in Chrome, and it controls videos directly (2026-11-30)
+- **Decision:** When Kairo reads, clicks, types or plays in one of its tabs, the extension makes that
+  tab the one showing and brings Chrome to the front (out of the taskbar if minimized). A new
+  `browser_show` tool switches to a Kairo tab ("go to that tab"), and `browser_tabs` says which one
+  is showing. A new `browser_media` tool plays, pauses, skips forward or back, restarts and mutes the
+  video in a Kairo tab, through the page's own video element, and answers with its state (playing,
+  time, length). Both are WRITE, with `dry_run`. `browser_read` became short: one line per element,
+  no ads, each link once, same-site links as `/path`, and `find=` for only the matching lines.
+  **Every step visible, like a person (same day, my second ask):** Kairo scrolls smoothly to the
+  element, puts a purple box around it for about half a second, checks it AGAIN, then clicks; typing
+  appears letter by letter (a long text in pieces, at most 1.5 seconds). `browser_search` opens a site
+  and types into its search box on screen in one call. And because Windows often refuses a background
+  program the front of the screen (it only flashes the taskbar button), Kairo's browser server also
+  asks Windows directly after each step (`servers/chrome_window.py`): it finds the Chrome that started
+  the profile's bridge, picks the window by the tab's title, and shares the front window's input for a
+  moment (AttachThreadInput) to hand Chrome the front.
+- **Other options:** keep working in the background (I could not see what happened, and "play this"
+  felt broken); click YouTube's own Play button (its name and place change, and it differs per site);
+  only the system media key (`media_control`: it cannot skip 30 seconds, and it toggles, so "play"
+  could pause); raise Claude Code's tool output limit (every read would still cost 17,000 tokens of
+  mostly menus and ads).
+- **Why:** My choice: Kairo should work where I can watch it, like a person at my laptop. A video
+  element works the same on every site. A short read is faster and cheaper on every question.
+- **Trade-off:** Kairo takes the screen when it acts, even while I look at something else, and each
+  click or typing takes about one second longer, so I can watch it. Chrome's autoplay rule can refuse
+  "play" on a page nobody has clicked; then the AI is told to use the media key, which counts as me. A
+  video inside a frame (an embedded player) is not reached. The front-of-screen trick is how Windows
+  apps usually do it, but Windows may still refuse if the app in front runs as administrator.
+
+### D-38: Trusted sites and bare home pages need no card, even after private data (2026-11-30)
+- **Decision:** Two exceptions to D-37's private-data cards, decided in code (`agent/web_rules.py`):
+  1. **Trusted sites:** `TRUSTED_HOSTS` in `config.py` (YouTube, Google Search, Wikipedia), EXACT
+     hosts: `www.google.com` is trusted, `mail.google.com` and `docs.google.com` are not. On them Kairo
+     opens any address, clicks links to them, and types into a search box without a card, always.
+     Reading their pages does not make the chat private. Not trusted: an address there that hides
+     another address (`/url`, `/redirect`, `/amp`..., or `://` or `www.` inside, even %-coded twice).
+  2. **Bare home pages** of any site (`https://github.com/`): nothing after the name, no port, no IP,
+     only the site itself or `www.`. They open without a card, but are NOT remembered as "used", so
+     text to that site later still asks.
+  Unchanged: send, post, delete, log in, subscribe and submit clicks always need a card; banks,
+  buying and secret fields are never allowed (a bank added to the trusted list is still refused).
+- **Other options:** everything free (drop the private-data rule: a page could trick Kairo into
+  putting my file's text in a link); trusted sites only (opening github.com after any read would
+  still ask); trust whole sites like `google.com` (that includes Gmail, Docs, and Apps Script, which
+  receives whatever is in the address).
+- **Why:** My choice, after a card appeared just to play a song (the conversation had read a YouTube
+  page, which made it "private"). The card exists against ONE attack: my private text leaving in an
+  address. A search on YouTube or Google stays in my own account; a bare home page carries no text.
+- **Trade-off:** A YouTube page shows my subscriptions and history in its side menu, and reading it
+  no longer counts as private, so the AI could put those in an address afterwards. A redirect the
+  list of paths does not know could still slip through a trusted site. Only I can change the list.
+
+### D-37: The browser's rules: private data, cards, never my passwords, never buying (2026-11-29)
+- **Decision:** In my own Chrome (D-36), every action gets one of three answers, decided in Kairo's
+  code (`agent/web_rules.py`, `agent/taint.py`, `servers/browser_logic.py`), never by the AI:
+  1. **At once:** opening a site, clicking and searching while the conversation has touched nothing
+     private.
+  2. **A card** (`agent/browser_actions.py`, D-25): after the conversation touched private data, each
+     NEW site, an address with text after `?` (it can carry data like typing), and any typed text.
+     Always: a click that sends, posts, deletes, logs in, subscribes or submits a form (not a search),
+     and Enter outside a search box. The card shows the page, the exact element and the exact text;
+     approving asks Chrome again, and a page that changed is never clicked.
+  3. **Never:** bank, payment, trading, crypto and password-manager sites (also after a redirect: the
+     tab is closed); "Buy", "Pay", "Checkout"; typing into password, OTP, PIN, CVV or card fields;
+     local files, `javascript:`, Chrome's own pages, this laptop and my home network.
+  "Private data" = reading my files or pictures, or reading ANY page in my Chrome: I may be logged in
+  anywhere, and Kairo cannot tell for sure. It is remembered per conversation (each question is linked
+  to its chat after the answer); a new chat starts clean. A login, 2FA, captcha or verification:
+  `browser_hand_over` makes a "Your turn in Chrome" card; I do it myself, click Approve, and the chat
+  tells Kairo to go on. Typed text is never written to the activity log (only its length).
+- **Other options:** A card for every new site (safest, but "play a song" would always need one); never
+  ask for browsing (a page could trick Kairo into sending my files out: the lethal trifecta); count
+  only pages on a list of account sites as private (Kairo cannot know which sites I am logged into).
+- **Why:** My choice: free while nothing private is involved, careful as soon as it is. Words on a
+  link never count ("Pay Day" is a song, not a payment); only buttons are judged by their words.
+- **Trade-off:** After reading any page, typing (even a search) needs a card. The words that make a click
+  "sensitive" are a list; a site that names its Send button oddly could slip through, so the AI is also
+  told to ask, and the log shows every click.
+- **Changed by D-38 (2026-11-30):** trusted sites (YouTube, Google Search, Wikipedia) and bare home pages
+  never need the private-data card, and reading a trusted page no longer counts as private.
+
+### D-36: Kairo uses my own Chrome profiles through a Chrome extension and Native Messaging (2026-11-29)
+- **Decision:** Kairo works inside my REAL Chrome profiles, the ones I am logged into, through the
+  Kairo Chrome extension (`browser_extension/`, Manifest V3), installed in each profile I choose and
+  named by me on its options page. Chrome stays open; Kairo picks the profile per task. The pieces:
+  extension (`background.js`, `page.js`) ↔ Chrome's **Native Messaging** ↔ Kairo's bridge
+  (`servers/browser_host.py`, started BY Chrome) ↔ a private Windows named pipe ↔ `browser_bridge.py`
+  ↔ the `kairo-browser` MCP server (8 tools) and Kairo's window (approved cards).
+  **Locks, so no other program or website can drive my Chrome through this:** no network port at all;
+  Chrome starts the bridge only for the extension with Kairo's ID (`allowed_origins`); the extension
+  declares no `externally_connectable`, so web pages and other extensions cannot message it; it acts
+  only in tabs of its purple "Kairo" group; the bridge answers only a caller with Kairo's key (in
+  AppData) that is also one of Kairo's own programs (browser server, panel or terminal, checked from
+  the caller's process); and its element numbers use a random attribute per page, so a page cannot
+  plant fake ones. **Web Store ready:** no remote code, the smallest permissions (website access is
+  optional and asked once on the options page), icons, a privacy policy and permission reasons
+  (`browser_extension/STORE.md`), and `browser_setup --package` builds the zip without the
+  development key. This replaces D-30's "Kairo's own browser window" as the main way; that window
+  (Playwright, empty profile) becomes stage 2, the fallback when no extension is connected.
+- **Other options:** Playwright with a copy of my profile (Chrome 136+ blocks remote debugging on a real
+  profile, and copied cookies break); a local WebSocket (my first network port: any program or web
+  page could try it, and it needs a token in every profile); Microsoft's Playwright MCP (D-30's reasons).
+- **Why:** My choice: Kairo should do things where I already am, logged in, in my own Chrome, and anyone
+  who buys Kairo should install it from the Web Store. Native Messaging is Chrome's own safe channel.
+- **Trade-off:** One extension per profile, and website access granted once. A program already running as
+  me could still harm my PC in other ways (true for any app); what this guarantees is that the bridge
+  itself only answers Kairo's own code, which applies all of Kairo's rules. Chrome's permission pop-ups
+  (camera, location) are not visible to the extension: Kairo cannot see them, so I answer them myself.
+
 ### D-35: Never delete or move the folder an installed app runs from (2026-11-29)
 - **Decision:** A fourth guard next to D-27's, `refuse_installed_apps` in `agent/trash.py`, used by
   delete and by move/rename (D-32). It reads Windows' own two lists of installed apps from the registry

@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agent import journal, killswitch, moves, trash
+from agent import browser_actions, journal, killswitch, moves, trash
 from agent.activity_log import log_event
 from config import APPROVAL_MINUTES, TRASH_KEEP_HOURS
 
@@ -457,6 +457,13 @@ ACTIONS: dict[str, Action] = {
                      outcome=_changes_outcome),
     "create_folder": Action(prepare=_prepare_new_folder, run=_change_runner(_prepare_new_folder),
                             describe=_describe_changes, outcome=_changes_outcome),
+    # My own Chrome (D-36, D-37): one browser action that needs my card, and "your turn in Chrome".
+    "browser": Action(prepare=browser_actions.prepare, run=browser_actions.run,
+                      describe=lambda plan: Description(*browser_actions.describe(plan)),
+                      outcome=browser_actions.outcome),
+    "browser_handoff": Action(prepare=browser_actions.prepare_handoff, run=browser_actions.run_handoff,
+                              describe=lambda plan: Description(*browser_actions.describe_handoff(plan)),
+                              outcome=browser_actions.outcome_handoff),
 }
 
 

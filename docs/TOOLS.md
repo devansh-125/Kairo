@@ -91,8 +91,18 @@ Windows Credential Manager, never in code and never on my servers.
 | `take_screenshot` | A picture of my screen, only when I ask in that message; cleaned like `view_image` (D-29) | READ | 10 | Wait |
 | `web_search` | Searches the web; the query is shown in the panel (outbound) | READ | 10 | Wait |
 | `read_page` | Reads a page as text (untrusted data); only URLs from me, search results or an open page | READ | 10 | Wait |
-| `browser_open` / `browser_click` / `browser_type` | Kairo's own browser (Playwright library, own profile, no logins) | WRITE | 10 | Wait |
-| `browser_submit` | Submits a form, posts or logs in: an approval ticket with a screenshot (D-25, D-30) | DANGEROUS | 10 | Wait |
+| `browser_profiles` | My Chrome profiles that have the Kairo extension and are open, by the names I gave them (D-36) | READ | 10 | ✅ |
+| `browser_tabs` | Kairo's own tabs (the purple "Kairo" group), and which one is showing | READ | 10 | ✅ |
+| `browser_open` | Opens a page in a new tab of the Kairo group in my own Chrome, in front. After private data: a new site, or an address with text in it, needs a card (D-37), except trusted sites (YouTube, Google Search, Wikipedia) and bare home pages (D-38) | WRITE | 10 | ✅ |
+| `browser_read` | The page's text and numbered elements, one short line each, no ads; `find=` for only matching lines; untrusted data; counts as private data unless the site is trusted (D-37, D-38); says when a login, code or captcha needs me | READ | 10 | ✅ |
+| `browser_click` | Clicks one element. Send, post, delete, log in, subscribe, submit a form: a card. Buy, pay, checkout: refused (D-37) | WRITE | 10 | ✅ |
+| `browser_type` | Types into one field, letter by letter on screen (text only as a length in the log). Never passwords, codes or card fields. After private data, or Enter outside a search box: a card (D-37) | WRITE | 10 | ✅ |
+| `browser_search` | Searches a site like a person, on screen: opens it, types into its search box, Enter. Same cards as open and type (D-39); dry_run | WRITE | 10 | ✅ |
+| `browser_switch_tab` | Switches to ANY of my tabs: next, previous, a number, or words from its name. Only shows it; the AI hears the site, never my tab names (D-40); dry_run | WRITE | 10 | ✅ |
+| `browser_show` | Switches to one of Kairo's tabs by its number and brings Chrome to the front (D-39); dry_run | WRITE | 10 | ✅ |
+| `browser_media` | Play, pause, skip forward or back, restart, mute the video in a Kairo tab; answers playing, time, length (D-39); dry_run | WRITE | 10 | ✅ |
+| `browser_close` | Closes one of Kairo's tabs | WRITE | 10 | ✅ |
+| `browser_hand_over` | "Your turn in Chrome": a card for a login, 2FA, captcha or verification; Approve = done, and Kairo goes on (D-37) | DANGEROUS | 10 | ✅ |
 
 ### Memory tools (inside the agent core, Layer 3, not an MCP server)
 

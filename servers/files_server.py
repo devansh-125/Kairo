@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 from mcp_types import TextContent  # noqa: E402
 
+from agent import taint  # noqa: E402
 from servers import files_logic  # noqa: E402
 from servers.tool_runner import (  # noqa: E402
     DANGEROUS, DANGEROUS_LEVEL, READ, READ_LEVEL, WRITE, WRITE_LEVEL, run_tool,
@@ -159,7 +160,9 @@ def read_file(path: str, start_line: int = 1) -> dict[str, Any]:
     For pictures (photos, screenshots), use view_image. Programs, zips and other binary files
     cannot be read. Files over 20 MB are refused.
     """
-    return _safely(files_logic.read_file, "READ", path=path, start_line=start_line)
+    result = _safely(files_logic.read_file, "READ", path=path, start_line=start_line)
+    taint.mark_private(REQUEST, "read a file")  # from now on, the browser asks before new sites (D-37)
+    return result
 
 
 @mcp.tool(annotations=READ, meta=READ_LEVEL)
@@ -175,6 +178,7 @@ def view_image(path: str) -> list[TextContent | Image]:
     For text, PDF and Word files, use read_file instead.
     """
     result = _safely(files_logic.view_image, "READ", path=path)
+    taint.mark_private(REQUEST, "looked at a picture")  # D-37, like read_file
     picture = result.pop("image_jpeg")
     return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2)),
             Image(data=picture, format="jpeg")]

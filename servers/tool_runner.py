@@ -33,6 +33,9 @@ WRITE_LEVEL = {"kairo_level": "WRITE"}
 DANGEROUS = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
 DANGEROUS_LEVEL = {"kairo_level": "DANGEROUS"}
 
+# Arguments the log never shows, only their length: text typed into a web page may be private (D-37).
+PRIVATE_ARGUMENTS = {"text"}
+
 
 def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,
              summarize: Callable[[dict[str, Any]], str], /, **arguments: Any) -> dict[str, Any]:
@@ -50,7 +53,9 @@ def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,
 
     def log(status: str, summary: str) -> None:
         milliseconds = round((time.monotonic() - started) * 1000)
-        log_event("tool", server=server, tool=function.__name__, level=level, args=arguments,
+        shown = {name: f"<{len(value)} characters>" if name in PRIVATE_ARGUMENTS and isinstance(value, str) else value
+                 for name, value in arguments.items()}
+        log_event("tool", server=server, tool=function.__name__, level=level, args=shown,
                   status=status, summary=summary, ms=milliseconds)
 
     if killswitch.stopped_since(STARTED):  # the kill switch: no tool runs, whatever it is (D-31)

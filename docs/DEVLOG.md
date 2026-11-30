@@ -389,3 +389,90 @@ What I did. What broke. What I learned. What is next.
     ... Uninstall it first: Settings → Apps → Installed apps → ...".
 - **Speed.** The first guard took 0.54 s per 1,000 files, because it worked out each app's folder text
   again for every file. Worked out once per app, it now takes 0.20 s with 494 apps.
+
+## 2026-11-29 (Kairo in my own Chrome: the Kairo extension, D-36 and D-37)
+- **What started it.** In a call I asked Kairo to play a song on YouTube in my browser. It opened
+  Chrome, then said "I can't go to a website for you". `open_app` opens apps, never a page; Kairo had
+  no hands inside a browser. The plan (D-30) was Kairo's own Playwright window, but I want Kairo where I
+  already am, logged in. Chrome 136+ refuses remote control of a real profile, so: an extension in
+  each of my profiles.
+- **Two design changes I asked for after seeing the first draft.**
+  1. A local WebSocket would have been Kairo's first network port, where any program or web page
+     can knock. Chrome's Native Messaging has no port at all: Chrome itself starts the bridge.
+  2. Built to pass Chrome Web Store review from the start, so buyers can install it:
+     - no `identity`/email permission;
+     - website access as an optional permission, asked for once with a button;
+     - `externally_connectable` with no IDs;
+     - icons, a privacy policy, a reason for every permission;
+     - a package without the development key (the Store refuses a manifest with `key`).
+- **"No other program can drive my Chrome through this."** My first bridge accepted anyone holding
+  Kairo's key. But the key sits in my AppData, which any program running as me can read. So the
+  bridge now also asks Windows who is calling (`GetNamedPipeClientProcessId`) and answers only Kairo's
+  own programs: its browser server, panel or terminal, checked by their command line and folder. A
+  test proves pytest, holding the real key, is turned away. Honest limit: a program already running as
+  me could harm my PC in other ways; what this guarantees is that the bridge only answers Kairo's own
+  code, which applies all of Kairo's rules.
+- **A gap in my own rule, found while building it.** "After private data, a new site needs a card",
+  but `youtube.com/results?search_query=<anything>` is a site already used, and the address itself can
+  carry text out, just like typing. So after private data, an address with text after `?` counts as
+  typed text.
+- **Words on links must not count.** The first draft judged every element by its words, so a video
+  called "Pay Day" would have been "buying" and "Songs like this" a "like". Now only buttons are judged
+  by their words; a link only goes somewhere, and WHERE it goes is checked instead.
+- **Tests.**
+  - BR-01 to BR-24 (fake Chrome, a real named pipe, the real bridge started the way Chrome starts
+    it): 704 tests in all.
+  - "Break it on purpose": with the private-data check, the log hiding, the Buy refusal and the
+    process check each switched off, 11 tests turned red.
+
+## 2026-11-30 (a card to play a song, a click that never worked, a page "too big"; D-38, D-39)
+- **What I saw.** By voice: "play Ishq". Kairo showed a card just to open YouTube, then said "the page
+  is too big for me to read", and never played anything. All in the background, so I could not see it.
+- **Bug 1: every real click had failed, from the first day.** The activity log showed 4 of 4
+  `browser_click` calls ending in "The page changed since Kairo looked at it", 16 ms after reading.
+  Before a click, page.js checks that the element still looks the same by comparing two JSON strings.
+  But Chrome's Native Messaging sorts the keys of every message, so the copy that came back from Kairo
+  had its keys in a different order and never matched. The tests were green because the fake Chrome
+  is Python: it compares dicts, where the order never matters. **Lesson: a fake can be kinder than the
+  real thing.** Fix: compare with the keys sorted. New test: Node runs the REAL page.js on a pretend
+  page, with the keys sorted like Chrome does. With the old line put back, it gives exactly the error
+  from my log. Also found: names cut at 100 characters could split an emoji in half, and half an emoji
+  cannot travel through Chrome's messages either.
+- **Bug 2: "too big" was a guess again (like 2026-11-29).** `browser_read` of YouTube's results was
+  67 KB: 228 elements, many of them ads with 600-character links. Claude Code saved the result to a
+  file instead of showing it, and the AI tried to open that file with `read_file`. Kairo's blocked
+  areas refused it (correctly: it is under my user folder's hidden `.claude`). So the AI said "too
+  big". Fix: one short line per element, no ads, each link once, same-site links as `/path`, and
+  `find=`. The same real page is now 17,829 characters, or 6,812 with `find="ishq"`.
+- **The card (D-38).** Reading ANY page made the chat "private", so even a YouTube search address
+  needed a card. I chose: trusted sites (exact hosts in config.py) and bare home pages never ask.
+  Found while building it: trusting the whole site `google.com` would trust Gmail, Docs and Apps
+  Script too (a script there receives whatever is in the address), so the list is exact hosts. And a
+  free home page must not count as a "used" site, or the next address with text on it would also be
+  free. Also `google.com/url?q=` and `/amp/` pass the browser on to any site, so those are not trusted.
+- **Seeing it (D-39).** The extension now brings the tab it works in to the front, `browser_show`
+  switches tabs, and `browser_media` plays, pauses and skips on the video itself.
+- **Tests.** BR-25 to BR-31; the old tests that used google.com as "a new site" now use example.org,
+  because Google Search is trusted on purpose now. After loading the new extension (version 0.2.0) I
+  still have to test by hand: BR-19 and BR-31.
+- **My second ask: "a real agent works on my screen, not in the background".** I want to watch Kairo do
+  it like a person: Chrome comes up, YouTube opens, the song name is typed, the video is clicked, and
+  "switch the tab" really switches tabs, any tab. Three gaps:
+  1. Windows protects the window in front, so Chrome asking for focus from the background often only
+     flashed its taskbar button. Now Kairo's browser server asks Windows itself after each step
+     (`chrome_window.py`). Checked read-only on my laptop: from the bridge it finds chrome.exe and my
+     8 Chrome windows, and picks the right one by the tab's title. Bringing it to the front is only
+     tested with fakes (no test may move my windows), so that part needs my hand test.
+  2. Steps were instant: a purple box now points at what Kairo clicks or types into, and typing shows
+     letter by letter. Found while writing it: the pause to let me watch is also a gap where the page can
+     change, so Kairo checks the element AGAIN after the pause (a test turns "Next video" into "Delete
+     video" during the pause: nothing is clicked).
+  3. Switching tabs (D-40): any of my tabs, but only shown, never read. The tab names stay inside the
+     extension, so the AI hears "web.whatsapp.com, tab 2 of 3", never "(5) WhatsApp".
+- **The extension's background.js had no test at all** (only `node --check`). After today's key-order bug
+  I did not trust untested JavaScript, so a second Node harness runs the real background.js with a
+  pretend `chrome`: switching next, previous, by number, by words, in another window, a minimized window.
+- **"It does not even show a version."** To update, I opened the extension's own options page, which had no
+  version and no reload button (both live only on chrome://extensions). Now the options page shows
+  "Running version ..." and a "Load the newest Kairo" button (`chrome.runtime.reload()`). Because Chrome
+  reads an unpacked extension's options page from disk, a refresh (F5) was enough to get the new page.

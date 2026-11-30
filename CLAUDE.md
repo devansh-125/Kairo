@@ -108,6 +108,18 @@ So: **teach me, do not just do it for me.**
   `open_file` only opens the allow list `SAFE_TO_OPEN` (documents, pictures, music, video): never a
   program, script, installer, shortcut, web page or a file that can hold macros.
 - MCP servers use stdio only. Never open a network port.
+- The browser (D-36 to D-40): Kairo works in MY Chrome profiles only through the Kairo extension. It reads,
+  clicks and types only in tabs of its purple "Kairo" group; it may SWITCH to any of my tabs (only shows
+  it, the AI never sees my tab names). Every step happens on my screen, in front, so I can watch it. Extension <-> bridge through Chrome's Native Messaging (no port);
+  the bridge answers only a caller with Kairo's key that is one of Kairo's own programs. Never types
+  passwords, OTPs, PINs or card numbers (`browser_hand_over`: my turn, then Kairo goes on). After the
+  conversation touched private data (my files, pictures, or any page in my Chrome that is not trusted),
+  each new site, an address with text in it, and any typed text need a card, EXCEPT on `TRUSTED_HOSTS`
+  (`config.py`, exact hosts: YouTube, Google Search, Wikipedia) and a site's bare home page (D-38);
+  send, post, delete, log in, submit a form
+  and Enter outside a search box always need one. Bank, payment, trading and password sites and
+  buying: never. Typed text is never logged. The extension must stay Chrome Web Store ready
+  (`browser_extension/STORE.md`).
 - The desktop panel (D-17) shows what Kairo can reach and live activity, and
   has a chat that uses the same brain and rules as the terminal. It can never
   change settings, folders, blocked areas or limits. It can approve DANGEROUS
@@ -159,7 +171,9 @@ So: **teach me, do not just do it for me.**
 - Test the microphone: `uv run python -m interfaces.voice --test`
 - Run tests: `uv run pytest`
 - Inspect an MCP server: `uv run mcp dev servers/files_server.py`
-  (or `servers/system_server.py`, `servers/desktop_server.py`)
+  (or `servers/system_server.py`, `servers/desktop_server.py`, `servers/browser_server.py`)
+- Set up the Chrome extension's bridge once: `uv run python -m servers.browser_setup`
+  (Web Store zip: `--package`; undo: `--remove`)
 - Add a dependency: `uv add <package>`
 
 ## graphify
