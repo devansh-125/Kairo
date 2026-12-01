@@ -70,7 +70,7 @@ def test_media_on_a_page_without_a_video() -> None:
 
 def test_an_old_copy_of_the_page_tools_is_replaced() -> None:
     """After an extension update, a page that still holds the old tools gets the new ones."""
-    assert run("an-old-copy-is-replaced") == {"version": 4, "has_media": True}
+    assert run("an-old-copy-is-replaced") == {"version": 5, "has_media": True}
 
 
 # ---------- You watch each step (BR-34, D-39) ----------
@@ -109,6 +109,11 @@ def test_full_screen_as_a_person_uses_the_players_own_button() -> None:
     """BR-36: like pressing YouTube's "Full screen (f)": the whole player, with its controls."""
     answer = run("fullscreen-as-a-person-uses-the-players-button")
     assert answer["state"]["fullscreen"] is True and answer["button_clicked"] is True and answer["whole_player"] is True
+
+
+def test_a_slow_player_still_counts_as_full_screen() -> None:
+    """BR-36: live on 2026-12-01, YouTube went full screen after Kairo's 1.5 s wait had already given up."""
+    assert run("fullscreen-that-arrives-late")["fullscreen"] is True
 
 
 def test_full_screen_without_a_player_button_uses_the_video_and_can_leave() -> None:

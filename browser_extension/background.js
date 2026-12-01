@@ -14,6 +14,10 @@ const AFTER_ACTION_MS = 800;
 const WEBSITES = { origins: ["http://*/*", "https://*/*"] };  // asked for once, on the options page
 let port = null;
 
+// The extension's storage holds my switches (like "act as a person", D-44). Only the extension's own pages
+// and this service worker may read or change it: never page.js inside a web page, so never a web page.
+chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch(() => {});
+
 // ---------- The connection to Kairo ----------
 
 async function profileName() {
@@ -153,16 +157,22 @@ async function onPage(tabId, name, ...args) {
 // Full screen, picture-in-picture and starting sound need a REAL click or key press just before. Kairo's
 // script clicks are not real (Chrome marks them isTrusted = false), so Chrome refuses them. Chrome's
 // debugger (its DevTools protocol, the way test tools drive Chrome) gives input Chrome treats as a person's.
-// It is an OPTIONAL permission, allowed once on the options page. While Kairo uses it, Chrome shows the bar
-// "Kairo started debugging this browser"; Kairo lets go right after the one action.
+// Chrome never lets the debugger be an optional permission, so it is a normal one, and Kairo uses it only
+// while MY switch "Act as a person" is on (D-44): turned on by me on the extension's page, checked every time.
+// While Kairo uses it, Chrome shows the bar "Kairo started debugging this browser"; Kairo lets go right after.
 
-const PERSON = { permissions: ["debugger"] };
-const PERSON_OFF = "Kairo can do this itself once the user presses “Allow” under “3. Let Kairo act as a person” " +
-                   "on the Kairo extension's options page (click the Kairo icon in Chrome).";
+const PERSON_SWITCH = "actAsPerson";  // set only by the extension's page (options.js), from my click
+const PERSON_OFF = "Kairo can do this itself once the user turns on “Act as a person” on Kairo's page in Chrome " +
+                   "(click the Kairo icon in Chrome's toolbar).";
+
+async function personAllowed() {
+  const stored = await chrome.storage.local.get(PERSON_SWITCH);
+  return stored[PERSON_SWITCH] === true;
+}
 const DEBUGGER_BAR_MS = 400;  // the debugger's bar pushes the page down: wait before measuring where to click
 
 async function asPerson(tabId, job) {
-  if (!(await chrome.permissions.contains(PERSON))) throw new Error(PERSON_OFF);
+  if (!(await personAllowed())) throw new Error(PERSON_OFF);
   const target = { tabId };
   await chrome.debugger.attach(target, "1.3");
   try {
@@ -311,7 +321,7 @@ const COMMANDS = {
     let state = await run();
     if (state.needs_person) {
       const why = state.why;
-      if (!(await chrome.permissions.contains(PERSON))) throw new Error(`${why} ${PERSON_OFF}`);
+      if (!(await personAllowed())) throw new Error(`${why} ${PERSON_OFF}`);
       state = await asPerson(tab, async (command) => {
         await personMoment(command);
         return run();

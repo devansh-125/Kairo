@@ -1,0 +1,413 @@
+/* The Kairo extension's page (D-44): Kairo's own dark colors, toggle cards and motion.
+   The switch and the toggle cards follow two 21st.dev components ("Switch" by serafimcloud, "Feature Toggle
+   Switch Cards" by cnippet-dev), rewritten in plain CSS: an extension may only run its own files (no React,
+   no fonts or scripts from the internet). Every animation stops when Windows says "reduce motion". */
+
+:root {
+  color-scheme: dark;
+  --background: #15161c;
+  --panel: #1e2029;
+  --raised: #272a36;
+  --border: #2e3140;
+  --text: #e8e9f0;
+  --muted: #8b8fa3;
+  --accent: #6366f1;
+  --accent-light: #818cf8;
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --danger: #f87171;
+  --track: #3a3e50;
+  --radius: 16px;
+  --spring: cubic-bezier(.26, .75, .38, .45);   /* the 21st switch's curve */
+  --bounce: cubic-bezier(.34, 1.56, .64, 1);    /* a little overshoot, like a spring */
+  --out: cubic-bezier(.2, .8, .2, 1);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --background: #f6f6fb;
+    --panel: #ffffff;
+    --raised: #f1f2f8;
+    --border: #e3e4ee;
+    --text: #1e2029;
+    --muted: #5d6175;
+    --track: #d6d8e4;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--background);
+  color: var(--text);
+  font: 14px/1.55 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Two soft purple lights drifting slowly behind the page. */
+.aurora {
+  position: fixed;
+  inset: -20vh -10vw auto;
+  height: 70vh;
+  pointer-events: none;
+  background:
+    radial-gradient(40% 50% at 25% 40%, color-mix(in oklab, var(--accent) 28%, transparent), transparent 70%),
+    radial-gradient(35% 45% at 75% 30%, color-mix(in oklab, #a855f7 20%, transparent), transparent 70%);
+  filter: blur(40px);
+  opacity: .7;
+  animation: drift 18s ease-in-out infinite alternate;
+}
+
+@keyframes drift {
+  from { transform: translate3d(-3%, 0, 0) scale(1); }
+  to   { transform: translate3d(3%, 4%, 0) scale(1.08); }
+}
+
+.page {
+  position: relative;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 40px 20px 56px;
+  display: grid;
+  gap: 14px;
+}
+
+/* Everything rises into place, one after another. */
+.rise {
+  animation: rise .7s var(--out) both;
+  animation-delay: calc(var(--i, 0) * 70ms);
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(14px); filter: blur(6px); }
+  to   { opacity: 1; transform: none; filter: none; }
+}
+
+/* ---------- The top: logo, title, connection ---------- */
+
+.hero {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 16px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.logo {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+}
+
+.logo img {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  position: relative;
+}
+
+.logo .ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, var(--accent), #a855f7, var(--accent-light), var(--accent));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation: spin 6s linear infinite;
+  filter: drop-shadow(0 0 8px color-mix(in oklab, var(--accent) 60%, transparent));
+}
+
+@keyframes spin { to { transform: rotate(1turn); } }
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+
+.hero-text p { margin: 2px 0 0; color: var(--muted); }
+
+.pill {
+  grid-column: 1 / -1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px 12px 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--panel) 80%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--muted);
+  font-size: 13px;
+  transition: border-color .4s, color .4s;
+}
+
+.pill .dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.pill[data-state="on"] { color: var(--text); border-color: color-mix(in oklab, var(--ok) 40%, var(--border)); }
+.pill[data-state="on"] .dot { background: var(--ok); }
+.pill[data-state="off"] .dot { background: var(--warn); }
+
+.pill[data-state="on"] .dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: ping 1.8s var(--out) infinite;
+}
+
+@keyframes ping {
+  from { transform: scale(1); opacity: .7; }
+  to   { transform: scale(3); opacity: 0; }
+}
+
+.pill[data-state="checking"] .dot { animation: breathe 1.2s ease-in-out infinite; }
+
+@keyframes breathe { 50% { opacity: .3; } }
+
+/* ---------- What Kairo promises ---------- */
+
+.promises {
+  list-style: none;
+  margin: 0;
+  padding: 6px 4px;
+  display: grid;
+  gap: 8px;
+}
+
+.promises li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  color: var(--muted);
+}
+
+.promises b { color: var(--accent-light); font-weight: 600; }
+
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.promises svg { margin-top: 2px; color: var(--accent-light); }
+
+/* ---------- Cards ---------- */
+
+.card {
+  display: block;
+  padding: 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--panel) 92%, transparent);
+  box-shadow: 0 1px 0 rgb(255 255 255 / .03) inset, 0 8px 24px -12px rgb(0 0 0 / .5);
+  transition: border-color .35s var(--out), background-color .35s var(--out), box-shadow .35s var(--out),
+              transform .25s var(--out);
+}
+
+.card:hover { border-color: color-mix(in oklab, var(--accent) 25%, var(--border)); }
+
+.card-head { display: flex; gap: 12px; align-items: flex-start; }
+
+.tile {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  color: var(--muted);
+  transition: color .35s var(--out), background-color .35s var(--out), border-color .35s var(--out),
+              box-shadow .35s var(--out), transform .35s var(--bounce);
+}
+
+.title { display: block; font-weight: 600; color: var(--text); }
+.desc { display: block; margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.hint { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
+
+/* A toggle card: the whole card is the switch's label (click anywhere), and it lights up when on. */
+.toggle {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle .text { flex: 1; }
+.toggle:active { transform: scale(.995); }
+
+.toggle:has(.switch:checked) {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
+  background: linear-gradient(135deg, color-mix(in oklab, var(--accent) 12%, var(--panel)), var(--panel) 60%);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 12%, transparent),
+              0 10px 30px -14px color-mix(in oklab, var(--accent) 60%, transparent);
+}
+
+.toggle:has(.switch:checked) .tile {
+  color: var(--accent-light);
+  background: color-mix(in oklab, var(--accent) 16%, var(--panel));
+  border-color: color-mix(in oklab, var(--accent) 45%, transparent);
+  box-shadow: 0 0 16px -2px color-mix(in oklab, var(--accent) 55%, transparent);
+  transform: rotate(-6deg) scale(1.06);
+}
+
+/* The switch: a purple gradient slides in across the track while the thumb springs over. */
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 26px;
+  margin: 4px 0 0;
+  border-radius: 999px;
+  cursor: pointer;
+  background-image: linear-gradient(to right, var(--accent) 35%, var(--track) 65%);
+  background-size: 150px 100%;
+  background-repeat: no-repeat;
+  background-position-x: 100%;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / .2), inset 0 1.5px 2px rgb(0 0 0 / .25);
+  transition: background-position 125ms var(--spring), box-shadow 125ms var(--spring);
+}
+
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 26px;
+  height: 20px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 1px 1px rgb(0 0 0 / .08), 0 1px 1px rgb(0 0 0 / .12), 1px 2px 4px -1px rgb(0 0 0 / .25);
+  transition: translate 125ms var(--spring), width 150ms var(--out);
+}
+
+.switch:checked {
+  background-position-x: 0%;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / .1), 0 0 14px -2px color-mix(in oklab, var(--accent) 70%, transparent);
+  transition-duration: 250ms;
+}
+
+.switch:checked::before { translate: 14px 0; transition: translate 250ms var(--bounce), width 150ms var(--out); }
+.toggle:active .switch::before { width: 30px; }                       /* the thumb stretches while pressed */
+.toggle:active .switch:checked::before { translate: 10px 0; }
+.switch:focus-visible { outline: 2px solid var(--accent-light); outline-offset: 3px; }
+
+/* ---------- Fields and buttons ---------- */
+
+.row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+input:not([type]) {
+  flex: 1 1 220px;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  outline: none;
+  transition: border-color .2s, box-shadow .2s;
+}
+
+input:not([type])::placeholder { color: var(--muted); }
+
+input:not([type]):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+.button {
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  background: linear-gradient(180deg, var(--accent-light), var(--accent));
+  box-shadow: 0 1px 0 rgb(255 255 255 / .2) inset, 0 6px 16px -8px var(--accent);
+  transition: transform .2s var(--bounce), box-shadow .2s var(--out), filter .2s;
+}
+
+.button:hover { transform: translateY(-1px); box-shadow: 0 1px 0 rgb(255 255 255 / .2) inset, 0 10px 22px -8px var(--accent); }
+.button:active { transform: scale(.96); }
+.button:focus-visible { outline: 2px solid var(--accent-light); outline-offset: 3px; }
+
+.button.ghost {
+  color: var(--accent-light);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, var(--border));
+}
+
+.button.ghost:hover { background: color-mix(in oklab, var(--accent) 10%, transparent); }
+
+.chip {
+  color: var(--ok);
+  font-weight: 600;
+  font-size: 13px;
+  opacity: 0;
+  transform: scale(.8);
+}
+
+.chip.show { animation: pop 1.8s var(--out) both; }
+
+@keyframes pop {
+  0%   { opacity: 0; transform: scale(.7); }
+  15%  { opacity: 1; transform: scale(1.08); }
+  25%  { transform: scale(1); }
+  80%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.note {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--warn) 35%, var(--border));
+  background: color-mix(in oklab, var(--warn) 8%, var(--panel));
+  animation: drop .35s var(--out);
+}
+
+@keyframes drop {
+  from { opacity: 0; transform: translateY(-6px); }
+}
+
+/* Windows "reduce motion": no animation at all, only instant changes. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition-duration: 1ms !important;
+  }
+
+  .chip.show { opacity: 1; transform: none; }  /* "Saved" still shows, without the pop */
+}

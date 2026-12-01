@@ -181,6 +181,26 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-44: "Act as a person" is Kairo's own switch; the debugger is a normal permission (2026-12-01)
+- **Decision:** Chrome NEVER lets `debugger` be an optional permission (its docs list it with devtools, proxy
+  and a few others). It silently dropped it from `optional_permissions`, so my Allow button always failed with
+  "Only permissions specified in the manifest may be requested" (D-41 could never work in real Chrome; my tests
+  used a pretend Chrome that accepted it). Now `debugger` is a normal permission (extension 0.6.0), and
+  "Act as a person" is Kairo's OWN switch, `actAsPerson` in the extension's storage: off until I turn it on
+  on the extension's page, checked by background.js before every use. The storage is locked to the extension's
+  own pages and service worker (`storage.local.setAccessLevel("TRUSTED_CONTEXTS")`), so page.js inside a web page,
+  and so a web page, can never read or flip it. The AI cannot reach the extension's page either: Kairo works
+  only in web tabs of its purple group. The rest of D-41 stays: tried only when a page needs a person, one tab,
+  one action, then it lets go.
+- **Other options:** drop "act as a person" (I press F myself: what I asked to stop); a second, optional
+  extension only for the debugger (two installs, two version checks); keep trying `optional_permissions` (Chrome
+  refuses it, by design).
+- **Why:** it is the only way Chrome allows, and a switch that only I can flip keeps D-41's promise: mine to allow.
+- **Trade-off:** Chrome now lists the debugger among the extension's permissions when it is installed, and a
+  Web Store review looks harder at it (STORE.md explains it). Turning the switch off is one click.
+- **Changes D-41.** Also: the extension's page got a new look (Kairo's dark colors, toggle cards, motion), built
+  from two 21st.dev components rewritten in plain HTML and CSS, because an extension may only run its own files.
+
 ### D-43: A fast voice: streaming, on my GPU, Claude stays the brain (2026-11-30)
 - **Decision:** Rebuild calls as a streaming pipeline that runs on my laptop's RTX 3070 Ti (8 GB):
   1. **Echo cancel against everything the laptop plays** (YouTube and Kairo's own voice), not only Kairo.
@@ -201,6 +221,32 @@ One entry per important choice. These are interview answers.
 - **Trade-off:** About 3 GB of downloads (NVIDIA runtime, Whisper turbo, Kokoro) and GPU memory while Kairo
   runs. The warm session means a question's id can no longer reach the tool servers through their start-up
   (`--request`), so it must reach them another way. Claude still needs seconds when it uses tools.
+- **Stage 2, echo cancel (built 2026-12-01):** Kairo hears its own speakers from the inside (Windows "WASAPI
+  loopback", the `soundcard` package) and WebRTC's echo canceller AEC3 (the one in Chrome and Google Meet,
+  from LiveKit's `livekit` package, run locally, no network) takes that sound out of every 0.1 s mic piece
+  BEFORE Silero and Whisper hear it. Details:
+  - **Same moment:** a thread keeps the speakers' last 0.5 s in 10 ms frames; each mic piece takes the
+    newest ones, and sound more than 20 ms behind is dropped. Echo reaches the mic 48 ms after the speakers
+    play it (measured), so the canceller always gets the speakers' sound before its echo.
+  - **Noise suppression off:** with it on, its leftovers looked like speech to Silero (a 9 s false turn).
+    High-pass filter on (it also removes the room's hum). Auto gain off.
+  - **Never a reason for a call to fail:** no loopback, the package missing, or an error in the sound
+    card's thread: the mic goes on raw, as before, and the log says why (once).
+  - **Measured live at 60% volume:** the video's echo 21.6 dB quieter. A question asked over the video:
+    raw, Whisper wrote the video's words AND the question; echo cancelled, only the question. About 2 ms
+    of CPU per 0.1 s. Privacy: the speakers' sound stays in memory (0.5 s), never saved or sent.
+  - **Other options:** Speex's echo canceller (older, weaker in double talk), my own adaptive filter in
+    NumPy (good to learn, much weaker than AEC3), Windows' own voice-capture echo canceller (COM, only for
+    one app's audio, hard to reach from Python); transcribing the speakers too and removing their words
+    (slow, and wrong when the video says what I say).
+- **One Whisper pass per sentence (2026-12-01):** with the language open (Hindi + English), faster-whisper 1.2.1
+  ran Whisper's heavy encoder twice: once to guess the language, once to write. Now Kairo asks for its own
+  `multilingual=True` option, which finds the language in the SAME pass that writes, and a thin wrapper on
+  Whisper's engine (`_LanguageHeard`) notes which language that was, so "a wild guess is read again as
+  English" still works. Same words and same language on every sample; in a call (20 s pauses) 723 ms -> 459 ms.
+  Other options: remember the encoder's result for the same sound (tried: never matched, the language guess
+  sees one more 10 ms frame than the writing pass); guess the language once per call (wrong when I switch
+  language mid-call); English only (drops Hindi, my choice in D-43).
 - **Stage 3, the warm brain (built 2026-11-30):** `LiveBrain` (agent/brain.py) starts ONE Claude Code when
   the call starts (`--input-format stream-json --output-format stream-json`), with the same locks as every
   question. Each question is one more JSON line on its input. Details:
@@ -238,6 +284,7 @@ One entry per important choice. These are interview answers.
   takes a few seconds the first time after each update, and closes the extension's options page.
 
 ### D-41: "Act as a person": Chrome's debugger, optional, for what Chrome lets only a person do (2026-11-30)
+- **Changed by D-44:** Chrome never allows `debugger` as optional; it is now Kairo's own switch.
 - **Decision:** Chrome lets only a REAL person turn on full screen, start picture-in-picture, or start sound
   on a page nobody clicked ("user activation"), and some buttons ignore clicks made by a script. Kairo's
   clicks come from a script (`isTrusted = false`), so Chrome quietly refused: Kairo clicked YouTube's real

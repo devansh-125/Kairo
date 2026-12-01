@@ -204,6 +204,14 @@ const SCENARIOS = {
     return { state, button_clicked: button.clicked === true, whole_player: document.fullscreenElement === player };
   },
 
+  async "fullscreen-that-arrives-late"() {
+    const { player, button } = fakePlayer();
+    button.click = () => { setTimeout(() => { document.fullscreenElement = player; }, 2500); };  // a slow player
+    setUpPage([], [fakeMedia({ player })]);
+    personJustActed(true);
+    return globalThis.__kairo.media("fullscreen", 10, 1);
+  },
+
   async "fullscreen-as-a-person-without-a-button"() {
     const video = fakeMedia({ player: { parentElement: null, querySelectorAll: () => [] } });
     setUpPage([], [video]);
@@ -244,7 +252,7 @@ const SCENARIOS = {
   },
 
   "an-old-copy-is-replaced"() {
-    globalThis.__kairo = { version: 3, snapshot: () => "old" };
+    globalThis.__kairo = { version: 4, snapshot: () => "old" };
     setUpPage([]);
     return { version: globalThis.__kairo.version, has_media: typeof globalThis.__kairo.media === "function" };
   },

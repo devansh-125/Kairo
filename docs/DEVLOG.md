@@ -547,3 +547,73 @@ What I did. What broke. What I learned. What is next.
   left the chat on "Wait..." right after my hand-over. Fixed, with its own test (AP-35).
   And a second guard: any unexpected error while asking is now shown and logged, so the chat can never be
   left on "Wait..." by a bug like this again (AP-36).
+
+## 2026-12-01 (echo cancel against everything the laptop plays, stage 2 of D-43)
+- **Measured first, and the bug was not what I thought.** I played a fake YouTube video through the
+  speakers and recorded the mic. With stage 1's Silero gate, the video ALONE was already never taken
+  as a question, even at 60% volume. The real damage was when I talked over it: Whisper wrote "Hey everyone,
+  welcome back to the channel. Please like and subscribe... What is my battery level right now?" So the
+  video's words were mixed INTO my questions.
+- **The fix:** Kairo now hears its own speakers from the inside (Windows "loopback") and WebRTC's echo
+  canceller (AEC3, from Chrome and Google Meet) subtracts that sound from every mic piece. Live at 60% volume:
+  the echo 21.6 dB quieter, and the same question came out clean: "What is my battery level right now?"
+- **A second, hidden bug it also fixes.** Each turn measures the room's noise in its first 0.3 s. With a video
+  playing, the VIDEO was measured as "room noise", so the bar for "you are talking" went up and a normal
+  voice could stay under it. Cleaned first, the room is the room again.
+- **A setting that looked helpful and wasn't.** WebRTC's noise suppression, turned on, left warbly leftovers
+  that Silero called speech: a 9 s "turn" made of nothing. It stays off.
+- **A test that measured the wrong thing.** My first synthetic test said the canceller kept 0% of my voice.
+  It kept about 80%: the cleaned sound comes out 8 ms (127 samples) later, and noise-like test sound stops
+  "matching" after a shift of a few samples. Measured by loudness instead, the voice survives. Lesson: check
+  the measuring stick before believing a scary number.
+- **Honest limit:** at 20% volume the video's echo was barely louder than my room's hum, so the "12 dB" measured
+  there was partly the hum filter. The 60% test is the real number.
+- **A test that read my REAL kill switch.** I had pressed Stop in the panel at 16:10, and one test (the system
+  server as a real process) failed: unlike the other servers' tests, it was not given its own data folder, so
+  it saw my real "Kairo is stopped". Fixed: every real-process test now gets a temporary data folder.
+- **"0.44 s" was a warm-GPU number.** My real call at 16:06 to 16:10 showed Whisper taking 2.3 to 2.6 s per turn
+  (median 2,455 ms over 11 turns), not 0.44 s. The panel WAS on the GPU (its process had cuBLAS and cuDNN
+  loaded). The driver said why: the GPU's power limit was 30 W instead of its default 115 W, and at 100%
+  use it crawled at 240 to 360 MHz (max 1,785). That is the laptop's own power or fan mode, not Kairo: my
+  stage 1 measurement happened to run while the limit was higher. Also found: with the language open (Hindi +
+  English), faster-whisper 1.2.1 runs the heavy encoder twice (once to guess the language, once to write);
+  forcing English took 1.5 s instead of 2.6 s under the cap. Each turn now logs its model and device (V-45).
+- **After my power setting (Performance mode):** the GPU's limit went from 30 W to 150 W, and Whisper in a
+  call-like rhythm (20 s pauses) went from 2,455 ms to 647 ms.
+- **Then one encoder pass instead of two.** First idea: remember the encoder's result and answer the second,
+  identical request from memory. It never hit: the language guess hands the encoder ONE more 10 ms frame (201)
+  than the writing pass (200), so the "same sound" was not the same. Instead Kairo uses faster-whisper's own
+  `multilingual=True`, which detects the language inside the writing pass, plus a thin wrapper that notes the
+  language it found. Same words and language on all 5 samples (English and Hinglish), encoder x1 instead of x2,
+  459 ms instead of 723 ms in a call. Total today: 2,455 ms -> about 460 ms per sentence.
+- **Live end-to-end call, 18:05.** The panel's own parts (real speakers, mic, echo cancel, Silero, Whisper on the
+  GPU, the warm brain, Kairo's voice), a fake video playing at my 44% volume, and only my voice simulated
+  (mixed into the mic at a normal level, since a voice from the speakers is exactly what echo cancel removes).
+  Kairo heard "Kairo, what is my battery level?" exactly, answered, and heard nothing else in 15 more seconds of
+  video. From the end of my words: heard after 1.04 s (0.8 s end-of-turn wait + 0.32 s Whisper), first spoken
+  word ("Let me check your battery.") after 3.08 s, full answer ready after 3.48 s. Careful with my own stopwatch:
+  the voice clip ended with 0.81 s of silence, which first made Kairo look 0.8 s faster than it is.
+  What is left: ~1.5 s for Claude's first words, ~0.5 s for Windows' voice to start (stage 4: Kokoro).
+
+## 2026-12-01 (evening: "I click Allow and nothing happens"; D-44, and the extension's new page)
+- **The Allow button for "act as a person" could never have worked.** Chrome said "Only permissions specified
+  in the manifest may be requested", while running the right version (0.5.0) with `debugger` in
+  `optional_permissions`. Chrome's own docs: `debugger` is one of the few permissions that can NEVER be
+  optional; Chrome drops it from that list without a word. My tests passed because they ran on a pretend Chrome
+  that happily granted it. Lesson: a fake must be as strict as the real thing, or it hides exactly this kind
+  of bug. Now a test checks the manifest against Chrome's list of never-optional permissions (BR-40).
+- **The fix keeps it mine to allow.** `debugger` is a normal permission (0.6.0), and "Act as a person" is
+  Kairo's own switch in the extension's storage, which is locked to the extension's own pages, so no web page
+  (and not page.js inside one) can flip it. Live: with the switch off, full screen was refused with the new
+  message, and the debugger was not touched. Kairo's version check (D-42) reloaded Chrome's extension to 0.6.0
+  by itself.
+- **The page got a real design:** Kairo's dark colors, toggle cards that light up, a gradient switch with a
+  springy thumb, a live connection pill, cards rising in one after another; all of it off under "reduce motion".
+  Built from two 21st.dev components, rewritten in plain CSS, because a Chrome extension may only run its own
+  files (no React, nothing from the internet). Checked by rendering it in headless Chrome.
+- **Then the first real "act as a person" in Chrome (it had never run before).** With my switch on: first
+  "Kairo could not reach this page" (the YouTube tab had just been put to sleep by Chrome's Memory Saver: new
+  tab number, video not loaded), then "did not go full screen". Picture-in-picture, the same "person" moment
+  without YouTube's button, worked, and afterwards the page WAS full screen: YouTube had simply taken longer
+  than Kairo's 1.5 s wait. Now Kairo waits up to 4 s (it stops as soon as the page is full screen); page script
+  version 5. Live: leave, enter, leave full screen all worked.

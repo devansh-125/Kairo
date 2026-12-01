@@ -19,7 +19,7 @@ It opens pages, clicks and types only when the Kairo app asks. It never types pa
 codes, PINs or card numbers. Sending, posting, deleting and submitting forms wait for your approval
 in the Kairo app.
 
-If you allow "Let Kairo act as a person" on the options page, it may use Chrome's debugger for one
+If you turn on "Act as a person" on the options page (it is off until you do), it may use Chrome's debugger for one
 action at a time in a tab of its group: a real mouse click, or the moment of user action Chrome needs
 for full screen, picture-in-picture or sound. It reads nothing through the debugger, and Chrome shows
 its "started debugging" bar while it is used.

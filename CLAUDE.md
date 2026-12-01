@@ -111,7 +111,8 @@ So: **teach me, do not just do it for me.**
 - The browser (D-36 to D-40): Kairo works in MY Chrome profiles only through the Kairo extension. It reads,
   clicks and types only in tabs of its purple "Kairo" group; it may SWITCH to any of my tabs (only shows
   it, the AI never sees my tab names). Every step happens on my screen, in front, so I can watch it.
-  "Act as a person" (Chrome's debugger, D-41) is optional and mine to allow: one tab, one action (a real
+  "Act as a person" (Chrome's debugger, D-41, D-44) is MY switch on the extension's page, off until I turn it on
+  (web pages can never reach it): one tab, one action (a real
   click, or the moment Chrome needs for full screen, picture-in-picture or sound), then it lets go. Extension <-> bridge through Chrome's Native Messaging (no port);
   the bridge answers only a caller with Kairo's key that is one of Kairo's own programs. Never types
   passwords, OTPs, PINs or card numbers (`browser_hand_over`: my turn, then Kairo goes on). After the
