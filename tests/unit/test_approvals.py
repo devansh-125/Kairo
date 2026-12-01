@@ -260,6 +260,17 @@ def test_a_big_delete_is_one_card_and_one_short_sentence(write_sandbox: Path, fa
     assert f"call undo_change with approval={ticket.id}" in note
 
 
+def test_after_my_turn_in_chrome_the_ai_hears_it_too() -> None:
+    """AP-35 (found 2026-11-30): a done hand-over has no list of files ("done": True), and its note
+    crashed the next question, so the chat stayed on "Wait...". Now it is one plain line."""
+    ticket = create("browser_handoff", {"task": "log in to LinkedIn", "tab": 1}, request="q1")
+    approve(ticket.id, by="panel")
+    approvals.link_to_conversation("q1", "session-1")
+    note = approvals.with_notes("go on", approvals.news_for("session-1"))
+    assert note.startswith(f"[Kairo: approval {ticket.id} (") and note.endswith("]\n\ngo on")
+    assert "undo_change" not in note
+
+
 # ---------- In words ----------
 
 

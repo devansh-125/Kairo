@@ -76,6 +76,7 @@ class FakeChrome:
         self.calls: list[tuple[str, dict]] = []
         self.goes_to: dict[str, str] = {}
         self.shown: int | None = None
+        self.scrolled: list[tuple[int, str]] = []
         self.own_tabs: dict[int, dict] = {}  # my own tabs, outside the Kairo group: {tab: {"url", "title"}}
 
     def own_tab(self, url: str, title: str) -> int:
@@ -121,22 +122,28 @@ class FakeChrome:
         self.pages[url] = {"title": title, "text": text, "elements": elements or [], "signals": signals or {},
                            "media": media}
 
-    def play_media(self, tab: int, action: str, seconds: int) -> dict:
-        """What page.js does to the page's video, on a pretend one: {"time", "duration", "playing", "muted", "blocked"}."""
+    def play_media(self, tab: int, action: str, seconds: int, speed: float = 1.0) -> dict:
+        """What page.js does to the page's video, on a pretend one: {"time", "duration", "playing", "muted", "blocked"}.
+        "no_person": Chrome wants a person and the user has not allowed "Act as a person" (D-41)."""
         from servers.browser_bridge import BrowserError
         media = self.pages.get(self.tabs[tab], {}).get("media")
         if media is None:
             raise BrowserError("There is no video or song on this page. Open the video's page first.")
-        if action in ("play", "restart") and media.get("blocked"):
-            raise BrowserError("Chrome did not let Kairo start the sound, because nobody has clicked on this page yet.")
+        if action in ("play", "restart", "fullscreen", "picture_in_picture") and media.get("no_person"):
+            raise BrowserError("Chrome lets only a person turn on full screen. Kairo can do this itself once the user "
+                               "presses “Allow” under “3. Let Kairo act as a person” on the Kairo extension's options page.")
         if action == "restart":
             media["time"] = 0
         changes = {"play": {"playing": True}, "restart": {"playing": True}, "pause": {"playing": False},
                    "forward": {"time": min(media["duration"], media["time"] + seconds)},
-                   "back": {"time": max(0, media["time"] - seconds)}, "mute": {"muted": True}, "unmute": {"muted": False}}
+                   "back": {"time": max(0, media["time"] - seconds)}, "mute": {"muted": True}, "unmute": {"muted": False},
+                   "speed": {"speed": speed}, "fullscreen": {"fullscreen": True}, "exit_fullscreen": {"fullscreen": False},
+                   "picture_in_picture": {"picture_in_picture": True},
+                   "exit_picture_in_picture": {"picture_in_picture": False}}
         media.update(changes[action])
         return {"playing": media.get("playing", False), "muted": media.get("muted", False), "time": media["time"],
-                "duration": media["duration"], "profile": self.name}
+                "duration": media["duration"], "speed": media.get("speed", 1), "fullscreen": media.get("fullscreen", False),
+                "picture_in_picture": media.get("picture_in_picture", False), "profile": self.name}
 
     def find(self, tab: int, ref: str) -> dict:
         from servers.browser_bridge import BrowserError
@@ -154,9 +161,9 @@ class FakeChrome:
         if command == "open":
             tab = len(self.tabs) + 1
             self.tabs[tab] = self.redirects.get(arguments["url"], arguments["url"])
-        elif command in ("read", "describe", "click", "type", "page", "close", "show", "media") and tab not in self.tabs:
+        elif command in ("read", "describe", "click", "type", "page", "close", "show", "media", "scroll") and tab not in self.tabs:
             raise BrowserError("Kairo only works in tabs of its purple “Kairo” group, and this tab is not in it.")
-        if command in ("open", "read", "click", "type", "show", "media"):
+        if command in ("open", "read", "click", "type", "show", "media", "scroll"):
             self.shown = tab  # the real extension brings the tab it works in to the front
         if command == "close":
             del self.tabs[tab]
@@ -165,7 +172,11 @@ class FakeChrome:
             return {"tabs": [{"tab": number, "url": url, "active": number == self.shown}
                              for number, url in self.tabs.items()], "profile": self.name}
         if command == "media":
-            return self.play_media(tab, arguments["action"], arguments["seconds"])
+            return self.play_media(tab, arguments["action"], arguments["seconds"], arguments.get("speed", 1.0))
+        if command == "scroll":
+            self.scrolled.append((tab, arguments["direction"]))
+            return {"at_top": arguments["direction"] == "top", "at_bottom": arguments["direction"] == "bottom",
+                    "profile": self.name}
         if command == "switch_tab":
             return self.switch_tab(arguments["to"], bool(arguments.get("dry_run")))
         if command == "describe":

@@ -1,4 +1,4 @@
-"""Unit tests for interfaces/voice.py. Cases V-07 to V-14 and V-19 to V-30 in docs/TEST_CASES.md.
+"""Unit tests for interfaces/voice.py. Cases V-07 to V-14, V-19 to V-30 and V-33 to V-38 in docs/TEST_CASES.md.
 
 No microphone, no speaker and no Whisper model are used: only fakes and numbers.
 """
@@ -450,7 +450,7 @@ def test_call_speaks_and_listens_at_the_same_time() -> None:
     stops: list[bool] = []
 
     class FakeSpeaker:
-        def speak(self, text: str) -> None:
+        def speak(self, text: str, filler: bool = False) -> None:
             spoken.append(text)
 
         def stop(self) -> None:
@@ -465,3 +465,286 @@ def test_call_speaks_and_listens_at_the_same_time() -> None:
     assert events[-1] == ("heard", "and the PDFs?")
     recorder.on_barge_in()  # what the recorder does when you talk over Kairo
     assert stops == [True]
+
+
+# ---------- The fast voice, stage 1: the ears (V-33 to V-38, D-43) ----------
+
+
+class FakeVad:
+    """Silero's answer, decided by the test: one speech probability per 32 ms window, from the audio itself
+    (a "voice" is any sample above 0.15, so tests can make loud NON-speech too)."""
+
+    def __call__(self, audio: np.ndarray) -> np.ndarray:
+        windows = audio.reshape(-1, voice.VAD_WINDOW)
+        return (windows.max(axis=1) > 0.15).astype(np.float32).reshape(-1, 1)
+
+
+def piece(level: float) -> np.ndarray:
+    return np.full(CHUNK_SAMPLES, level, dtype=np.float32)
+
+
+def test_the_gate_judges_the_newest_piece() -> None:
+    """V-33: Silero says speech for a voice, not for silence; it looks at the newest 0.1 s."""
+    gate = voice.SpeechGate(FakeVad())
+    assert gate.is_speech(piece(0.0)) is False
+    assert gate.is_speech(piece(0.2)) is True
+    assert gate.is_speech(piece(0.0)) is False  # the voice before is history now
+
+
+def test_the_real_silero_model_hears_no_speech_in_silence_or_hum() -> None:
+    """V-33: the real model inside faster-whisper (no download, runs on the CPU)."""
+    gate = voice.SpeechGate()
+    hum = 0.05 * np.sin(2 * np.pi * 120 * np.arange(CHUNK_SAMPLES * 20) / voice.SAMPLE_RATE)
+    assert not any(gate.is_speech(hum[start:start + CHUNK_SAMPLES].astype(np.float32))
+                   for start in range(0, len(hum), CHUNK_SAMPLES))
+    assert not gate.is_speech(np.zeros(CHUNK_SAMPLES, dtype=np.float32))
+
+
+def test_loud_music_is_never_taken_for_you() -> None:
+    """V-34: loud for 3 seconds, but not a person (the gate says no): nothing is recorded."""
+    recorder = Recorder(fake_audio((0.002, 0.3), (0.1, 3.0), (0.002, 6.0)), gate=voice.SpeechGate(FakeVad()))
+    assert recorder.record_until_silence(threading.Event()) is None
+
+
+def test_with_the_gate_a_turn_ends_after_0_8_seconds() -> None:
+    """V-34: you speak for 1 s, then 0.8 s of quiet ends the turn (it was 1.2 s)."""
+    chunks_read = []
+
+    def counting(stop_event: threading.Event) -> Iterator[np.ndarray]:
+        for chunk in fake_audio((0.002, 0.3), (0.3, 1.0), (0.002, 5.0))(stop_event):
+            chunks_read.append(chunk)
+            yield chunk
+
+    audio = Recorder(counting, gate=voice.SpeechGate(FakeVad())).record_until_silence(threading.Event())
+    assert audio is not None
+    assert len(chunks_read) == 3 + 10 + 8  # calibration, speech, exactly 0.8 s of quiet
+
+
+@pytest.mark.parametrize("text", [
+    "Do you have bread? You have bread, too? Bread piece, bread piece, bread piece.",
+    "Do you have a voice actor? I have a voice actor. Do you have a voice actor? I have a voice actor.",
+])
+def test_whisper_loops_are_thrown_away(text: str) -> None:
+    """V-35: real lines from my call log (2026-11-30): a video or noise, not me."""
+    assert clean_transcript(text) == ""
+
+
+@pytest.mark.parametrize("text", ["Bye bye.", "Play Ishq, the Ishq song by Faheem Abdullah.",
+                                  "Go back, go back to the first video."])
+def test_real_questions_are_not_loops(text: str) -> None:
+    """V-35: one word twice, or a phrase twice, is how people talk."""
+    assert clean_transcript(text) == text
+
+
+class Segment:
+    def __init__(self, text: str, no_speech: float = 0.1, confidence: float = -0.3, compression: float = 1.5) -> None:
+        self.text, self.no_speech_prob, self.avg_logprob, self.compression_ratio = text, no_speech, confidence, compression
+
+
+def test_whisper_signs_of_invented_text() -> None:
+    """V-35: "nobody spoke" (and unsure), or text that squeezes small (it repeats): dropped."""
+    assert voice.is_trustworthy(Segment("Make the video full screen."))
+    assert not voice.is_trustworthy(Segment("Thank you.", no_speech=0.9, confidence=-1.4))
+    assert voice.is_trustworthy(Segment("Okay.", no_speech=0.9, confidence=-0.2))  # sure of the words: kept
+    assert not voice.is_trustworthy(Segment("la la la la la la la", compression=3.1))
+
+
+class FakeWhisper:
+    """faster-whisper's model: returns (segments, info). Records the language it was asked for."""
+
+    def __init__(self, guess: str, segments: list[Segment]) -> None:
+        self.guess, self.segments, self.asked = guess, segments, []
+
+    def transcribe(self, audio: np.ndarray, language: str | None = None, **options: object) -> tuple:
+        self.asked.append(language)
+        info = type("Info", (), {"language": language or self.guess})()
+        return iter(self.segments), info
+
+
+def loaded(model: FakeWhisper, name: str) -> Transcriber:
+    transcriber = Transcriber()
+    transcriber._model, transcriber.model_name, transcriber.device = model, name, "GPU"
+    return transcriber
+
+
+HINDI = "मेरा बैटरी कितना है"  # "my battery, how much is it"
+
+
+def test_hindi_and_english_are_both_heard() -> None:
+    """V-36: the multilingual model keeps Whisper's own guess when it is Hindi or English."""
+    model = FakeWhisper("hi", [Segment(HINDI)])
+    transcriber = loaded(model, "large-v3-turbo")
+    assert transcriber.transcribe(np.zeros(16000, np.float32)) == HINDI
+    assert model.asked == [None] and transcriber.language == "hi"
+
+
+def test_a_wild_language_guess_is_read_again_as_english() -> None:
+    """V-36: a cough guessed as Welsh is not Kairo's business: read again as English."""
+    model = FakeWhisper("cy", [Segment("Open YouTube.")])
+    assert loaded(model, "large-v3-turbo").transcribe(np.zeros(16000, np.float32)) == "Open YouTube."
+    assert model.asked == [None, "en"]
+
+
+def test_invented_pieces_are_left_out_of_the_text() -> None:
+    """V-35"""
+    model = FakeWhisper("en", [Segment("Make it full screen."), Segment("Thank you.", no_speech=0.95, confidence=-1.5)])
+    assert loaded(model, "small.en").transcribe(np.zeros(16000, np.float32)) == "Make it full screen."
+    assert model.asked == ["en"]  # an English-only model is never asked to guess
+
+
+@pytest.fixture
+def models(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Which models are downloaded, and whether the GPU works, decided by each test."""
+    state: dict = {"cached": {"large-v3-turbo", "small.en"}, "gpu": True, "opened": []}
+    monkeypatch.setattr(voice, "_cached_model", lambda name: f"/models/{name}" if name in state["cached"] else "")
+
+    def gpu(path: str) -> object:
+        state["opened"].append(("GPU", path))
+        return object() if state["gpu"] else None
+
+    def cpu(path: str) -> object:
+        state["opened"].append(("CPU", path))
+        return object()
+
+    monkeypatch.setattr(voice, "_open_on_gpu", gpu)
+    monkeypatch.setattr(voice, "_open_on_cpu", cpu)
+    return state
+
+
+def test_the_big_model_on_the_gpu_when_it_can(models: dict) -> None:
+    """V-37"""
+    transcriber = Transcriber()
+    transcriber.load()
+    assert (transcriber.model_name, transcriber.device, transcriber.multilingual) == ("large-v3-turbo", "GPU", True)
+
+
+def test_no_gpu_means_the_small_model_on_the_cpu(models: dict) -> None:
+    """V-37: the big model on a CPU would be too slow for a call."""
+    models["gpu"] = False
+    transcriber = Transcriber()
+    transcriber.load()
+    assert (transcriber.model_name, transcriber.device) == ("small.en", "CPU")
+    assert models["opened"][-1] == ("CPU", "/models/small.en")
+
+
+def test_without_the_big_model_the_small_one_still_uses_the_gpu(models: dict) -> None:
+    """V-37: turbo not downloaded yet: small.en, on the GPU."""
+    models["cached"] = {"small.en"}
+    transcriber = Transcriber()
+    transcriber.load()
+    assert (transcriber.model_name, transcriber.device) == ("small.en", "GPU")
+
+
+def test_a_hanging_gpu_never_hangs_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """V-38: today's bug: the GPU attempt hung for minutes. Now it gives up after GPU_START_SECONDS."""
+    import ctranslate2
+    import faster_whisper
+
+    release = threading.Event()
+
+    def hangs(*arguments: object, **options: object) -> None:
+        release.wait(10)
+        raise RuntimeError("never ready")
+
+    monkeypatch.setattr(voice, "use_nvidia_runtime", lambda: [])
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
+    monkeypatch.setattr(faster_whisper, "WhisperModel", hangs)
+    monkeypatch.setattr(voice, "GPU_START_SECONDS", 0.2)
+    try:
+        assert voice._open_on_gpu("/models/large-v3-turbo") is None
+    finally:
+        release.set()
+
+
+# ---------- Kairo never cuts itself off (WB-13, D-43 stage 3) ----------
+
+
+@pytest.fixture
+def pretend_voice(monkeypatch: pytest.MonkeyPatch) -> tuple[Speaker, list[str]]:
+    """A real Speaker (its queue, its stop) with a pretend voice: each sentence "plays" 0.3 s unless stopped."""
+    speaker, texts, played = Speaker(), [], []
+
+    def synthesize(text: str) -> tuple[np.ndarray, int]:
+        texts.append(text)
+        return np.full(1, len(texts) - 1, dtype=np.float32), 1
+
+    def play(audio: np.ndarray, rate: int, stopped: threading.Event) -> None:
+        text = texts[int(audio[0])]
+        played.append(f"start {text}")
+        played.append(f"{'cut' if stopped.wait(0.3) else 'done'} {text}")
+
+    monkeypatch.setattr(speaker, "_synthesize", synthesize)
+    monkeypatch.setattr(speaker, "_play", play)
+    return speaker, played
+
+
+def say_in_background(speaker: Speaker, text: str, filler: bool = False) -> threading.Thread:
+    talking = threading.Thread(target=speaker.speak, args=(text, filler))
+    talking.start()
+    return talking
+
+
+def soon(check: Callable[[], bool]) -> None:
+    for _ in range(200):
+        if check():
+            return
+        threading.Event().wait(0.01)
+    raise AssertionError("timed out")
+
+
+def test_kairo_finishes_each_sentence_in_order(pretend_voice: tuple[Speaker, list[str]]) -> None:
+    """WB-13: "Let me check..." is finished before the answer, and three sentences keep their order."""
+    speaker, played = pretend_voice
+    talking = [say_in_background(speaker, "Let me check.")]
+    soon(lambda: played == ["start Let me check."])
+    talking.append(say_in_background(speaker, "Found it."))
+    soon(lambda: speaker._tickets == 2)
+    talking.append(say_in_background(speaker, "It is full."))
+    for thread in talking:
+        thread.join(timeout=3)
+    assert played == ["start Let me check.", "done Let me check.", "start Found it.", "done Found it.",
+                      "start It is full.", "done It is full."]
+
+
+def test_a_filler_gives_way_to_real_words(pretend_voice: tuple[Speaker, list[str]]) -> None:
+    """WB-13: "One moment." is cut as soon as the answer is ready."""
+    speaker, played = pretend_voice
+    filler = say_in_background(speaker, "One moment.", filler=True)
+    soon(lambda: played == ["start One moment."])
+    answer = say_in_background(speaker, "It is full.")
+    filler.join(timeout=3)
+    answer.join(timeout=3)
+    assert played == ["start One moment.", "cut One moment.", "start It is full.", "done It is full."]
+
+
+def test_talking_over_kairo_stops_what_plays_and_what_waits(pretend_voice: tuple[Speaker, list[str]]) -> None:
+    """WB-13: stop() (barge-in, hang-up, kill switch) ends the sentence playing AND the ones queued."""
+    speaker, played = pretend_voice
+    first = say_in_background(speaker, "Let me check.")
+    soon(lambda: played == ["start Let me check."])
+    waiting = say_in_background(speaker, "It is full.")
+    soon(lambda: speaker._tickets == 2)
+    speaker.stop()
+    first.join(timeout=3)
+    waiting.join(timeout=3)
+    assert played == ["start Let me check.", "cut Let me check."]
+    say_in_background(speaker, "Yes?").join(timeout=3)  # after a stop, Kairo can talk again
+    assert played[-1] == "done Yes?"
+
+
+def test_words_said_while_thinking_count_as_kairos_own_echo() -> None:
+    """WB-13: the mic hearing "Let me check your battery." (said before the answer) is echo, not you."""
+    class QuietSpeaker:
+        def speak(self, text: str, filler: bool = False) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    session = VoiceSession(FakeRecorder(np.ones(16000)), FakeTranscriber("Let me check your battery."),
+                           QuietSpeaker(), FakeMicrophone())
+    session.say("Let me check your battery.")
+    session.speak_then_listen("It is full, at 100 percent.")
+    events: list[tuple[str, str]] = []
+    soon(lambda: events.extend(drain(session)) or ("nothing", "") in events or any(kind == "heard" for kind, _ in events))
+    assert ("nothing", "") in events and not any(kind == "heard" for kind, _ in events)

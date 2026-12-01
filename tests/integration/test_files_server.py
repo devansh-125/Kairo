@@ -15,11 +15,12 @@ from mcp_types import ImageContent, TextContent
 from PIL import Image
 from mcp.client.stdio import StdioServerParameters
 
-from agent import approvals
+from agent import approvals, current_question
 from config import PROJECT_ROOT
-from servers import files_logic, image_logic
+from servers import files_logic, files_server, image_logic
 from servers.files_server import mcp
 from servers.image_logic import Word
+from servers.tool_runner import question_reader
 
 pytestmark = pytest.mark.anyio
 
@@ -161,3 +162,47 @@ async def test_server_runs_as_a_real_stdio_process(temporary_activity_log: Path,
     assert len(tools) == len(LEVELS)
     assert result.is_error is True
     assert "Windows system folder" in result.content[0].text  # real settings: whole PC minus blocked areas
+
+
+# ---------- In a voice call: one server answers every question (D-43, stage 3) ----------
+
+CALL = "0123456789abcdef"
+
+
+async def test_in_a_call_each_card_belongs_to_its_own_question(write_sandbox: Path, fake_windows: dict,
+                                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """WB-03: the same server makes both cards, and each carries the question that asked for it."""
+    monkeypatch.setattr(files_server, "QUESTION", question_reader("kairo-files", ["files_server.py", "--call", CALL]))
+    async with Client(mcp) as client:
+        current_question.post(CALL, "question-1")
+        await client.call_tool("delete_files", {"paths": ["Docs/notes.txt"]})
+        current_question.post(CALL, "question-2")
+        await client.call_tool("delete_files", {"paths": ["Docs/plan.txt"]})
+    assert [ticket.request for ticket in approvals.waiting()] == ["question-1", "question-2"]
+
+
+async def test_in_a_call_without_the_board_nothing_is_read(sandbox: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           temporary_activity_log: Path) -> None:
+    """WB-04: refused before reading, so a private-data mark (D-37) can never be lost."""
+    monkeypatch.setattr(files_server, "QUESTION", question_reader("kairo-files", ["files_server.py", "--call", CALL]))
+    async with Client(mcp) as client:
+        result = await client.call_tool("read_file", {"path": str(sandbox / "a.txt")})
+    assert result.is_error is True
+    assert "did nothing" in result.content[0].text and "hello" not in result.content[0].text
+    assert '"read_file"' not in temporary_activity_log.read_text(encoding="utf-8")  # it never ran
+
+
+async def test_a_real_server_in_a_call_reads_the_board(temporary_activity_log: Path, temporary_data_dir: Path) -> None:
+    """WB-03: started the way a call's brain starts it ("--call"), it reads each question from the board."""
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(PROJECT_ROOT / "servers" / "files_server.py"), "--call", CALL, "--session", "chat-A"],
+        cwd=str(PROJECT_ROOT / "docs"),
+        env={"KAIRO_LOG_FILE": str(temporary_activity_log), "KAIRO_DATA_DIR": str(temporary_data_dir)},
+    )
+    async with Client(server) as client:
+        before = await client.call_tool("read_file", {"path": r"C:\Windows\win.ini"})
+        current_question.post(CALL, "question-1")
+        after = await client.call_tool("read_file", {"path": r"C:\Windows\win.ini"})
+    assert "did nothing" in before.content[0].text  # no question on the board yet: refused first
+    assert "Windows system folder" in after.content[0].text  # the board was read: on to the usual path check

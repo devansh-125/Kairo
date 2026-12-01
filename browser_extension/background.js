@@ -149,6 +149,42 @@ async function onPage(tabId, name, ...args) {
   return result;
 }
 
+// ---------- Acting as a person, for what Chrome lets only a person do (D-41) ----------
+// Full screen, picture-in-picture and starting sound need a REAL click or key press just before. Kairo's
+// script clicks are not real (Chrome marks them isTrusted = false), so Chrome refuses them. Chrome's
+// debugger (its DevTools protocol, the way test tools drive Chrome) gives input Chrome treats as a person's.
+// It is an OPTIONAL permission, allowed once on the options page. While Kairo uses it, Chrome shows the bar
+// "Kairo started debugging this browser"; Kairo lets go right after the one action.
+
+const PERSON = { permissions: ["debugger"] };
+const PERSON_OFF = "Kairo can do this itself once the user presses “Allow” under “3. Let Kairo act as a person” " +
+                   "on the Kairo extension's options page (click the Kairo icon in Chrome).";
+const DEBUGGER_BAR_MS = 400;  // the debugger's bar pushes the page down: wait before measuring where to click
+
+async function asPerson(tabId, job) {
+  if (!(await chrome.permissions.contains(PERSON))) throw new Error(PERSON_OFF);
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    return await job((method, params) => chrome.debugger.sendCommand(target, method, params));
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
+// One real "a person just acted" moment in the tab, which the page's code then uses at once.
+function personMoment(command) {
+  return command("Runtime.evaluate", { expression: "0", userGesture: true });
+}
+
+// A real left click at a point of the visible page, in CSS pixels from its top left.
+async function personClick(command, x, y) {
+  const at = { x, y, button: "left", clickCount: 1 };
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await command("Input.dispatchMouseEvent", { type: "mousePressed", ...at });
+  await command("Input.dispatchMouseEvent", { type: "mouseReleased", ...at });
+}
+
 // ---------- Switching tabs the way you do (D-40) ----------
 
 async function tabsInOrder(windowId) {
@@ -221,10 +257,18 @@ const COMMANDS = {
     return onPage(tab, "describe", ref);
   },
 
-  async click({ tab, ref, expect }) {
+  async click({ tab, ref, expect, as_person }) {
     await requireKairoTab(tab);
     await show(tab);
-    await onPage(tab, "click", ref, expect);
+    if (as_person) {
+      await asPerson(tab, async (command) => {
+        await pause(DEBUGGER_BAR_MS);
+        const { x, y } = await onPage(tab, "aim", ref, expect);
+        await personClick(command, x, y);
+      });
+    } else {
+      await onPage(tab, "click", ref, expect);
+    }
     await pause(AFTER_ACTION_MS);
     await waitForLoad(tab);
     return pageOf(tab);
@@ -259,11 +303,29 @@ const COMMANDS = {
     };
   },
 
-  async media({ tab, action, seconds }) {
+  // First as Kairo; only if Chrome wants a person, once more with one real moment from the debugger.
+  async media({ tab, action, seconds, speed }) {
     await requireKairoTab(tab);
     await show(tab);
-    const state = await onPage(tab, "media", action, seconds || 10);
+    const run = () => onPage(tab, "media", action, seconds || 10, speed || 1);
+    let state = await run();
+    if (state.needs_person) {
+      const why = state.why;
+      if (!(await chrome.permissions.contains(PERSON))) throw new Error(`${why} ${PERSON_OFF}`);
+      state = await asPerson(tab, async (command) => {
+        await personMoment(command);
+        return run();
+      });
+      if (state.needs_person) throw new Error(`${why} Chrome refused even so; the user can press F or play.`);
+    }
     return { ...state, title: (await chrome.tabs.get(tab)).title || "" };  // to find its window on the screen
+  },
+
+  async scroll({ tab, direction }) {
+    await requireKairoTab(tab);
+    await show(tab);
+    const where = await onPage(tab, "scroll", direction);
+    return { ...where, title: (await chrome.tabs.get(tab)).title || "" };
   },
 
   async tabs() {
@@ -275,6 +337,13 @@ const COMMANDS = {
       }
     }
     return { tabs: ours };
+  },
+
+  // Kairo on this PC is newer than this extension (D-42): answer first, then load the newest files from this
+  // PC. Chrome then starts a new bridge, and its hello tells Kairo the new version.
+  async reload() {
+    setTimeout(() => chrome.runtime.reload(), 200);
+    return { reloading: true };
   },
 
   async close({ tab }) {

@@ -30,8 +30,11 @@ MAX_SCAN = 30000            # characters the extension sends, so find= can look 
 MAX_ELEMENT_CHARS = 12000   # the element list per read: a 67 KB YouTube read did not reach the AI (DEVLOG)
 MAX_ADDRESS = 100           # a link's address, as the AI sees it
 MAX_TYPED = browser_actions.MAX_TYPED
-MEDIA_ACTIONS = ("play", "pause", "forward", "back", "restart", "mute", "unmute")
+MEDIA_ACTIONS = ("play", "pause", "forward", "back", "restart", "mute", "unmute", "speed", "fullscreen",
+                 "exit_fullscreen", "picture_in_picture", "exit_picture_in_picture")
 MAX_SKIP = 3600             # seconds browser_media may skip at once
+SPEEDS = (0.25, 3.0)        # slowest and fastest playback speed
+SCROLL_DIRECTIONS = ("down", "up", "top", "bottom")
 MAX_SWITCH_WORDS = 100      # characters in browser_switch_tab's "to"
 
 # Ads are left out of a read: their links are 600 characters long, and the user never wants them.
@@ -138,11 +141,12 @@ def browser_read(tab: int, find: str = "", profile: str = "", request: str = "",
     return answer
 
 
-def browser_click(tab: int, ref: str, profile: str = "", request: str = "",
+def browser_click(tab: int, ref: str, as_person: bool = False, profile: str = "", request: str = "",
                   session: str | None = None) -> dict[str, Any]:
-    """Click one element from browser_read, by its number (like "e12")."""
+    """Click one element from browser_read, by its number (like "e12"). as_person: a real mouse click through
+    Chrome's debugger (D-41), for a button that ignores Kairo's normal click. The same rules either way."""
     element, _page = _element(profile, tab, ref, "click")
-    asking = {"kind": "click", "profile": profile, "tab": tab, "ref": ref}
+    asking = {"kind": "click", "profile": profile, "tab": tab, "ref": ref, "as_person": bool(as_person)}
     if web_rules.classify_click(element) == "sensitive":
         return _ask(asking, AS_YOU, request)
     private = taint.is_private(request, session)
@@ -151,12 +155,26 @@ def browser_click(tab: int, ref: str, profile: str = "", request: str = "",
         new_site = web_rules.site_of(web_rules.check_url(href)) not in taint.sites(request, session)
         if new_site and not _carries_nothing_out(href):
             return _ask(asking, NEW_SITE, request)
-    page = browser_bridge.send(profile, "click", {"tab": tab, "ref": ref, "expect": element})
+    page = browser_bridge.send(profile, "click", {"tab": tab, "ref": ref, "expect": element,
+                                                  "as_person": bool(as_person)})
     landing = browser_actions.check_landing(page["url"], page["profile"], tab)
     if not private:
         _remember(request, landing)
     return {"clicked": browser_actions.words(element), "url": page["url"], "title": page["title"],
             "profile": page["profile"]}
+
+
+def browser_scroll(tab: int, direction: str = "down", profile: str = "", dry_run: bool = False) -> dict[str, Any]:
+    """Scroll one of Kairo's tabs on screen, like the mouse wheel: "down" or "up" one screen, or to the "top" or
+    "bottom". Then browser_read shows what came into view."""
+    if direction not in SCROLL_DIRECTIONS:
+        raise BrowserError(f"Unknown direction {direction!r}. Use one of: {', '.join(SCROLL_DIRECTIONS)}.")
+    if dry_run:
+        page = browser_bridge.send(profile, "page", {"tab": tab})
+        return {"dry_run": True, "would": f"scroll {direction} in tab {tab}", "tab": tab, "profile": page["profile"]}
+    where = browser_bridge.send(profile, "scroll", {"tab": tab, "direction": direction})
+    return {"scrolled": direction, "tab": tab, "at_top": bool(where.get("at_top")),
+            "at_bottom": bool(where.get("at_bottom")), "profile": where["profile"]}
 
 
 def browser_type(tab: int, ref: str, text: str, press_enter: bool = False, profile: str = "",
@@ -193,20 +211,27 @@ def browser_show(tab: int, profile: str = "", dry_run: bool = False) -> dict[str
     return {"shown": tab, "url": page["url"], "title": page["title"], "profile": page["profile"]}
 
 
-def browser_media(tab: int, action: str, seconds: int = 10, profile: str = "",
+def browser_media(tab: int, action: str, seconds: int = 10, speed: float = 1.0, profile: str = "",
                   dry_run: bool = False) -> dict[str, Any]:
-    """Play, pause, skip or mute the video or sound in one of Kairo's tabs (shown in front)."""
+    """Control the video or sound in one of Kairo's tabs (shown in front): play, pause, skip, mute, speed, full
+    screen, picture-in-picture. What Chrome lets only a person do goes through its debugger, if allowed (D-41)."""
     if action not in MEDIA_ACTIONS:
         raise BrowserError(f"Unknown action {action!r}. Use one of: {', '.join(MEDIA_ACTIONS)}.")
     if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= MAX_SKIP:
         raise BrowserError(f"seconds must be a whole number from 1 to {MAX_SKIP}.")
+    if isinstance(speed, bool) or not isinstance(speed, int | float) or not SPEEDS[0] <= speed <= SPEEDS[1]:
+        raise BrowserError(f"speed must be from {SPEEDS[0]} to {SPEEDS[1]} (1 is normal).")
     if dry_run:
         page = browser_bridge.send(profile, "page", {"tab": tab})
-        return {"dry_run": True, "would": _media_words(action, seconds), "tab": tab, "title": page["title"],
+        return {"dry_run": True, "would": _media_words(action, seconds, speed), "tab": tab, "title": page["title"],
                 "profile": page["profile"]}
-    state = browser_bridge.send(profile, "media", {"tab": tab, "action": action, "seconds": seconds})
+    state = browser_bridge.send(profile, "media", {"tab": tab, "action": action, "seconds": seconds, "speed": speed})
+    if state.get("needs_person"):  # never let "Chrome wants a person" look like the video's state (DEVLOG 2026-11-30)
+        raise BrowserError(f"{state.get('why')} The Kairo extension did not act as a person for it.")
     return {"action": action, "tab": tab, "playing": bool(state.get("playing")), "muted": bool(state.get("muted")),
-            "time": state.get("time"), "duration": state.get("duration"), "profile": state["profile"]}
+            "time": state.get("time"), "duration": state.get("duration"), "speed": state.get("speed"),
+            "fullscreen": bool(state.get("fullscreen")), "picture_in_picture": bool(state.get("picture_in_picture")),
+            "profile": state["profile"]}
 
 
 def browser_close(tab: int, profile: str = "") -> dict[str, Any]:
@@ -359,8 +384,12 @@ def _is_ad(href: str) -> bool:
     return any(host == site or host.endswith("." + site) for site in AD_SITES)
 
 
-def _media_words(action: str, seconds: int) -> str:
+def _media_words(action: str, seconds: int, speed: float) -> str:
     if action in ("forward", "back"):
         return f"skip {action} {seconds} seconds"
-    return {"play": "play", "pause": "pause", "restart": "start again from the beginning",
-            "mute": "mute", "unmute": "unmute"}[action]
+    if action == "speed":
+        return f"play at {speed:g}x speed"
+    return {"play": "play", "pause": "pause", "restart": "start again from the beginning", "mute": "mute",
+            "unmute": "unmute", "fullscreen": "turn on full screen", "exit_fullscreen": "leave full screen",
+            "picture_in_picture": "start picture-in-picture",
+            "exit_picture_in_picture": "stop picture-in-picture"}[action]

@@ -1,6 +1,7 @@
-"""Unit tests for agent/brain.py. Cases B-01 to B-10 in docs/TEST_CASES.md.
+"""Unit tests for agent/brain.py. Cases B-01 to B-10 and WB-01 to WB-10 in docs/TEST_CASES.md.
 
-These never call the real Claude: they check the command and the reply parsing.
+These never call the real Claude: they check the command and the reply parsing, and the warm
+brain of a call runs a pretend Claude Code (tests/fake_claude_code.py).
 """
 
 import json
@@ -8,15 +9,19 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import psutil
 import pytest
 
-from agent import approvals, brain, killswitch
-from agent.brain import BrainError, build_command, mcp_config, parse_reply
+from agent import approvals, brain, current_question, killswitch
+from agent.brain import BrainError, LiveBrain, build_command, mcp_config, parse_reply
 from config import PROJECT_ROOT
 from servers import files_logic, files_server
+
+
+CALL = "0123456789abcdef"
 
 
 def value_after(command: list[str], flag: str) -> str:
@@ -218,3 +223,194 @@ def test_a_normal_answer_still_comes_back() -> None:
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     stdout, _stderr = brain.wait_for(process, timeout=30)
     assert stdout.strip() == '{"result": "hi"}'
+
+
+# ---------- A call's warm brain (D-43, stage 3): WB-01 to WB-10 ----------
+# These start tests/fake_claude_code.py, a pretend Claude Code that speaks the same JSON lines.
+
+FAKE_CLAUDE_CODE = Path(__file__).resolve().parent.parent / "fake_claude_code.py"
+
+
+def fake_claude_code(session: str, resume: bool, call: str) -> list[str]:
+    return [sys.executable, str(FAKE_CLAUDE_CODE), session, str(resume), call]
+
+
+@pytest.fixture
+def live() -> Iterator[Callable[..., LiveBrain]]:
+    """Makes warm brains that run the fake Claude Code, and ends them all after the test."""
+    made: list[LiveBrain] = []
+
+    def make(session_id: str | None = None) -> LiveBrain:
+        made.append(LiveBrain(session_id, command=fake_claude_code))
+        return made[-1]
+
+    yield make
+    for each in made:
+        each._end_when_free()
+
+
+def launches(folder: Path) -> list[str]:
+    """Each start of the fake Claude Code: "<process id> new" or "<process id> resume"."""
+    file = folder / "launches.txt"
+    return file.read_text().split("\n")[:-1] if file.exists() else []
+
+
+def gone(pid: int) -> bool:
+    return not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def eventually(check: Callable[[], bool], seconds: float = 10) -> bool:
+    deadline = time.monotonic() + seconds
+    while not check() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return check()
+
+
+def test_one_warm_brain_answers_the_whole_call(live: Callable[..., LiveBrain], temporary_data_dir: Path,
+                                               temporary_activity_log: Path) -> None:
+    """WB-01: started when the call starts; ONE process answers every question."""
+    call = live()
+    call.start()
+    pids = {call.ask("who are you?").text.split()[1] for _ in range(3)}
+    assert len(pids) == 1
+    assert launches(temporary_data_dir) == [f"{pids.pop()} new"]
+    asked = [json.loads(line) for line in temporary_activity_log.read_text(encoding="utf-8").splitlines()
+             if '"question"' in line]
+    assert [line["warm"] for line in asked] == [True, True, True]  # even the first: it started with the call
+
+
+def test_the_warm_command_has_every_lock() -> None:
+    """WB-02: the same locks as every other question, plus JSON lines in and out."""
+    command = brain.build_live_command("chat-A", False, CALL)
+    assert value_after(command, "--tools") == ""
+    assert "--strict-mcp-config" in command
+    assert value_after(command, "--allowedTools") == value_after(build_command("hi"), "--allowedTools")
+    assert value_after(command, "--permission-mode") == "dontAsk"
+    assert value_after(command, "--setting-sources") == ""
+    assert value_after(command, "--system-prompt") == brain.SYSTEM_PROMPT
+    assert "live voice call" in value_after(command, "--append-system-prompt")
+    assert value_after(command, "--input-format") == value_after(command, "--output-format") == "stream-json"
+    assert value_after(command, "--session-id") == "chat-A" and "--resume" not in command
+    for server in json.loads(value_after(command, "--mcp-config"))["mcpServers"].values():
+        assert server["args"][1:] == ["--call", CALL, "--session", "chat-A"]  # no fixed "--request"
+    resumed = brain.build_live_command("chat-A", True, CALL)
+    assert value_after(resumed, "--resume") == "chat-A" and "--session-id" not in resumed
+
+
+def test_the_calls_style_is_never_a_frozen_chat_prompt() -> None:
+    """WB-10: Claude Code freezes a conversation's first system prompt; a call after typed chat must
+    still get the spoken style, so the call turns that off."""
+    assert value_after(brain.build_live_command("chat-A", True, CALL), "--system-prompt-snapshot") == "off"
+
+
+def test_each_question_of_a_call_has_its_own_id(live: Callable[..., LiveBrain]) -> None:
+    """WB-03: a new id on the board for each question; a card comes back with its own answer only,
+    and after I decide, the next question starts with Kairo's note."""
+    call = live()
+    first, second = (call.ask("who are you?").text.split()[-1] for _ in range(2))
+    assert first != second
+    [ticket] = call.ask("hand it over").tickets
+    assert call.ask("who are you?").tickets == []
+    approvals.approve(ticket.id, by="panel")
+    assert call.ask("echo").text.startswith(f"[Kairo: approval {ticket.id}")
+
+
+def test_words_before_a_tool_are_given_at_once(live: Callable[..., LiveBrain]) -> None:
+    """WB-05: "Let me check your battery." arrives while the tool runs; the reply is only the answer."""
+    heard: list[tuple[str, float]] = []
+    reply = live().ask("what's my battery?", on_progress=lambda words: heard.append((words, time.monotonic())))
+    answered = time.monotonic()
+    assert [words for words, _ in heard] == ["Let me check your battery."]
+    assert answered - heard[0][1] >= 0.4  # said during the 0.5 s tool, not together with the answer
+    assert reply.text == "It is full."
+
+
+def test_the_switch_ends_a_warm_brain_mid_answer(live: Callable[..., LiveBrain], temporary_data_dir: Path) -> None:
+    """WB-06 (D-31): the brain and what it started (its servers) are gone within about a second."""
+    call = live()
+    children = temporary_data_dir / "children.txt"
+
+    def stop_once_its_child_runs() -> None:
+        eventually(children.exists)
+        killswitch.stop("hotkey")
+
+    threading.Thread(target=stop_once_its_child_runs, daemon=True).start()
+    with pytest.raises(BrainError, match="Stopped by the kill switch"):
+        call.ask("hang on")
+    family = [int(launches(temporary_data_dir)[0].split()[0]), int(children.read_text().split()[0])]
+    assert eventually(lambda: all(gone(pid) for pid in family), seconds=3)
+    assert not current_question.board_file(call.call).exists()
+
+
+def test_a_brain_from_before_a_stop_is_never_reused(live: Callable[..., LiveBrain], temporary_data_dir: Path) -> None:
+    """WB-07 (D-31): stop while idle, Resume: a NEW Claude Code answers, in the same conversation."""
+    call = live()
+    first = call.ask("who are you?").text.split()[1]
+    killswitch.stop("panel")
+    with pytest.raises(BrainError, match="Kairo is stopped"):
+        call.ask("who are you?")
+    killswitch.resume("panel")
+    second = call.ask("who are you?").text.split()[1]
+    assert second != first
+    assert launches(temporary_data_dir) == [f"{first} new", f"{second} resume"]
+
+
+def test_a_brain_that_dies_is_replaced_and_resumes(live: Callable[..., LiveBrain], temporary_data_dir: Path) -> None:
+    """WB-08: the reason is shown, and the next question resumes the conversation in a new one."""
+    call = live()
+    with pytest.raises(BrainError, match="stopped in the middle of the answer: boom"):
+        call.ask("crash please")
+    assert call.ask("who are you?").text.startswith("pid")
+    assert [line.split()[1] for line in launches(temporary_data_dir)] == ["new", "resume"]
+
+
+def test_a_brain_that_never_answers_is_ended(live: Callable[..., LiveBrain], temporary_data_dir: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """WB-08: the timeout ends it and everything it started."""
+    monkeypatch.setattr(brain, "TIMEOUT_SECONDS", 1)
+    call = live()
+    with pytest.raises(BrainError, match="did not answer within 1 seconds"):
+        call.ask("hang on")
+    assert eventually(lambda: gone(int(launches(temporary_data_dir)[0].split()[0])), seconds=3)
+
+
+def test_an_error_answer_is_clear(live: Callable[..., LiveBrain]) -> None:
+    """B-06 in a call: Claude's own reason, never a crash."""
+    with pytest.raises(BrainError, match="usage limit reached"):
+        live().ask("limit")
+
+
+def test_a_conversation_claude_never_saved_starts_again(live: Callable[..., LiveBrain],
+                                                         temporary_data_dir: Path) -> None:
+    """WB-08: told to resume a conversation it never saved ("No conversation found", seen 2026-11-30):
+    once, Kairo starts it anew with the same id, and the question is answered."""
+    call = live("never-saved-conversation")
+    assert call.ask("who are you?").text.startswith("pid")
+    assert [line.split()[1] for line in launches(temporary_data_dir)] == ["resume", "new"]
+
+
+def test_hanging_up_ends_an_idle_brain(live: Callable[..., LiveBrain]) -> None:
+    """WB-09: it ends at once, the board goes away, and the call takes no more questions."""
+    call = live()
+    pid = int(call.ask("who are you?").text.split()[1])
+    assert current_question.board_file(call.call).exists()
+    call.close()
+    assert eventually(lambda: gone(pid))
+    assert eventually(lambda: not current_question.board_file(call.call).exists())
+    with pytest.raises(BrainError, match="The call has ended"):
+        call.ask("who are you?")
+
+
+def test_hanging_up_mid_answer_lets_the_answer_finish(live: Callable[..., LiveBrain]) -> None:
+    """WB-09: never half a task: the answer comes, then the brain ends."""
+    call = live()
+    call.start()
+    pid = call._running.process.pid if call._running else 0
+    answers: list[str] = []
+    asking = threading.Thread(target=lambda: answers.append(call.ask("slow one").text))
+    asking.start()
+    time.sleep(0.5)
+    call.close()
+    asking.join(timeout=10)
+    assert answers == ["done"]
+    assert eventually(lambda: gone(pid))

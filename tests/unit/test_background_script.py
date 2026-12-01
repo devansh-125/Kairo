@@ -53,3 +53,47 @@ def test_tabs_that_are_not_there() -> None:
     errors = run("tabs-that-are-not-there")
     assert errors["number"]["error"] == "This Chrome window has 3 tabs, so there is no tab 7."
     assert "netflix" in errors["words"]["error"] and "Say which tab" in errors["empty"]["error"]
+
+
+# ---------- Acting as a person through Chrome's debugger (BR-36, BR-37, D-41) ----------
+
+
+def test_full_screen_borrows_one_real_moment_and_lets_go() -> None:
+    """BR-36: the page said "needs a person": attach, one userGesture moment, ask again, detach."""
+    answer = run("fullscreen-as-a-person")
+    assert answer["state"]["fullscreen"] is True
+    assert answer["debugger"] == [["attach", 13, "1.3"], ["Runtime.evaluate", {"expression": "0", "userGesture": True}],
+                                  ["detach", 13]]
+
+
+def test_what_kairo_can_do_itself_never_uses_the_debugger() -> None:
+    """BR-36: no bar "Kairo started debugging this browser" when it is not needed."""
+    assert run("play-needs-no-person")["debugger"] == []
+
+
+def test_before_i_allow_it_the_ai_is_told_where() -> None:
+    """BR-36: the debugger is never touched without my permission; the message names the options page."""
+    answer = run("fullscreen-before-i-allowed-it")
+    assert "Let Kairo act as a person" in answer["error"] and "full screen" in answer["error"]
+    assert answer["debugger"] == []
+
+
+def test_a_click_as_a_person_is_a_real_mouse_click_at_the_middle() -> None:
+    """BR-37: move, press, release at the point page.js aimed at; then the debugger lets go."""
+    log = run("click-as-a-person")["debugger"]
+    assert [entry[0] for entry in log] == ["attach", "Input.dispatchMouseEvent", "Input.dispatchMouseEvent",
+                                           "Input.dispatchMouseEvent", "detach"]
+    assert [entry[1]["type"] for entry in log[1:4]] == ["mouseMoved", "mousePressed", "mouseReleased"]
+    assert all((entry[1]["x"], entry[1]["y"]) == (170, 110) for entry in log[1:4])
+
+
+def test_a_covered_click_clicks_nothing_and_still_lets_go() -> None:
+    """BR-37: a pop-up on top: no mouse event at all, and the debugger is detached anyway."""
+    answer = run("a-covered-click-still-lets-go-of-the-debugger")
+    assert "covers" in answer["error"] and answer["debugger"] == [["attach", 13, "1.3"], ["detach", 13]]
+
+
+def test_reload_answers_first_then_loads_the_newest_files() -> None:
+    """BR-39 (D-42): Kairo gets its answer before the extension restarts, then Chrome reloads it."""
+    answer = run("reload-answers-first-then-reloads")
+    assert answer == {"answer": {"reloading": True}, "reloaded_before_answering": False, "reloaded_after": True}

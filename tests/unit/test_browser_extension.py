@@ -17,11 +17,13 @@ SCRIPTS = {name: (FOLDER / name).read_text(encoding="utf-8") for name in ("backg
 
 
 def test_the_smallest_permissions() -> None:
-    """BR-23: no email or identity, and websites only as optional permissions, asked for on the options page."""
+    """BR-23: no email or identity; websites and the debugger only as optional permissions, asked for on the
+    options page."""
     assert MANIFEST["manifest_version"] == 3
     assert MANIFEST["permissions"] == ["nativeMessaging", "tabs", "tabGroups", "scripting", "storage", "alarms"]
     assert "host_permissions" not in MANIFEST
     assert MANIFEST["optional_host_permissions"] == ["http://*/*", "https://*/*"]
+    assert MANIFEST["optional_permissions"] == ["debugger"]  # "act as a person", only after I press Allow (D-41)
     assert all((FOLDER / path).exists() for path in MANIFEST["icons"].values())
     assert set(MANIFEST["icons"]) == {"16", "32", "48", "128"}
 

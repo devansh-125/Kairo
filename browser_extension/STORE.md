@@ -40,6 +40,7 @@ Let the Kairo desktop app open, read and act on web pages in this Chrome profile
 | `storage` | To remember the name the user gave this profile, and the connection status. |
 | `alarms` | To reconnect to the Kairo app once a minute if it was not running. |
 | Optional host permissions (`http://*/*`, `https://*/*`) | Asked for only after the user clicks "Allow on websites" on the options page. Needed to read and act on the pages the user asks Kairo to use, which can be any website. |
+| Optional `debugger` | Asked for only after the user clicks "Allow" under "Let Kairo act as a person" on the options page. Chrome lets only a real person turn on full screen, start picture-in-picture or start sound on a page nobody clicked, and some buttons ignore script clicks. The extension attaches to ONE tab of Kairo's group for ONE action, sends either one user-gesture moment (`Runtime.evaluate` of the constant `0` with `userGesture: true`) or one mouse click (`Input.dispatchMouseEvent`), and detaches at once. It sends no other debugger command, and reads nothing through it. Chrome shows its "started debugging" bar meanwhile. |
 
 - **Remote code:** No. All code is in the package.
 - **externally_connectable:** declared with no IDs, so no web page or other extension can send it messages.

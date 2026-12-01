@@ -1,7 +1,8 @@
 // Runs the REAL browser_extension/background.js in Node with a pretend `chrome` (no Chrome needed).
 // Used by tests/unit/test_background_script.py:  node background_harness.js <scenario>  prints JSON.
 // The pretend Chrome: window 1 (minimized) with my Gmail, my WhatsApp (showing) and Kairo's YouTube tab
-// (in the purple "Kairo" group), and window 2 with a Google Docs tab.
+// (in the purple "Kairo" group), and window 2 with a Google Docs tab. Its debugger (D-41) records every
+// command; Kairo's tab holds a pretend page whose full screen needs "a person just acted".
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -19,12 +20,27 @@ const windows = { 1: { id: 1, state: "minimized" }, 2: { id: 2, state: "normal" 
 let lastFocused = 1;
 const windowChanges = [];
 
-const listener = { addListener() {} };
+// Kairo's YouTube tab, as page.js answers in it. Full screen needs a person, like in real Chrome.
+const page = {
+  personActed: false,
+  media(action) {
+    if (action === "fullscreen" && !this.personActed) {
+      return { needs_person: true, why: "Chrome lets only a person turn on full screen." };
+    }
+    return { playing: true, fullscreen: action === "fullscreen" };
+  },
+  aim() { return this.covered ? { error: "Something covers that element on the page." } : { x: 170, y: 110 }; },
+};
+let personAllowed = true;  // the "Act as a person" permission from the options page
+const debuggerLog = [];
+
+const listener = { addListener() {}, removeListener() {} };
 globalThis.chrome = {
   runtime: {
     onStartup: listener, onInstalled: listener, lastError: null, openOptionsPage() {},
     connectNative() { throw new Error("no Kairo bridge in a test"); },
     getManifest: () => ({ version: "test" }),
+    reload() { debuggerLog.push(["runtime.reload"]); },
   },
   action: { onClicked: listener },
   alarms: { create() {}, onAlarm: listener },
@@ -33,13 +49,27 @@ globalThis.chrome = {
     TAB_GROUP_ID_NONE: -1,
     get: async (id) => ({ id, title: id === KAIRO_GROUP ? "Kairo" : "Other" }),
   },
+  permissions: { contains: async (asked) => (asked.permissions ? personAllowed : true) },
+  scripting: {
+    executeScript: async ({ files, args }) => (files ? [{}] : [{ result: page[args[0]](...args[1]) }]),
+  },
+  debugger: {
+    attach: async (target, version) => { debuggerLog.push(["attach", target.tabId, version]); },
+    sendCommand: async (target, method, params) => {
+      debuggerLog.push([method, params]);
+      if (method === "Runtime.evaluate" && params.userGesture) page.personActed = true;
+      return {};
+    },
+    detach: async (target) => { debuggerLog.push(["detach", target.tabId]); },
+  },
   tabs: {
+    onUpdated: listener,
     query: async (query) => tabs
       .filter((tab) => query.active === undefined || tab.active === query.active)
       .filter((tab) => query.windowId === undefined || tab.windowId === query.windowId)
       .filter((tab) => !query.lastFocusedWindow || tab.windowId === lastFocused)
       .map((tab) => ({ ...tab })),
-    get: async (id) => ({ ...tabs.find((tab) => tab.id === id) }),
+    get: async (id) => ({ ...tabs.find((tab) => tab.id === id), status: "complete" }),
     update: async (id, change) => {
       const chosen = tabs.find((tab) => tab.id === id);
       if (change.active) for (const tab of tabs) if (tab.windowId === chosen.windowId) tab.active = tab.id === id;
@@ -96,6 +126,41 @@ const SCENARIOS = {
     };
   },
 };
+
+Object.assign(SCENARIOS, {
+  async "fullscreen-as-a-person"() {
+    const state = await COMMANDS.media({ tab: 13, action: "fullscreen" });
+    return { state, debugger: debuggerLog };
+  },
+
+  async "play-needs-no-person"() {
+    const state = await COMMANDS.media({ tab: 13, action: "play" });
+    return { state, debugger: debuggerLog };
+  },
+
+  async "fullscreen-before-i-allowed-it"() {
+    personAllowed = false;
+    return { ...(await attempt(() => COMMANDS.media({ tab: 13, action: "fullscreen" }))), debugger: debuggerLog };
+  },
+
+  async "click-as-a-person"() {
+    const done = await COMMANDS.click({ tab: 13, ref: "e5", expect: {}, as_person: true });
+    return { tab: done.tab, debugger: debuggerLog };
+  },
+
+  async "reload-answers-first-then-reloads"() {
+    const answer = await COMMANDS.reload();
+    const before = debuggerLog.length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return { answer, reloaded_before_answering: before > 0, reloaded_after: debuggerLog.length === 1 };
+  },
+
+  async "a-covered-click-still-lets-go-of-the-debugger"() {
+    page.covered = true;
+    return { ...(await attempt(() => COMMANDS.click({ tab: 13, ref: "e5", expect: {}, as_person: true }))),
+             debugger: debuggerLog };
+  },
+});
 
 SCENARIOS[process.argv[2]]().then((result) => {
   process.stdout.write(JSON.stringify(result));

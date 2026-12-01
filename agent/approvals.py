@@ -234,7 +234,8 @@ def with_notes(question: str, tickets: list[Ticket]) -> str:
 def _note(ticket: Ticket) -> str:
     """One line for the AI about one approval. After a big delete it also says how to undo all of it."""
     note = f"[Kairo: approval {ticket.id} ({describe(ticket).title.lower()}): {status_text(ticket)}"
-    if ticket.status == "done" and len((ticket.result or {}).get("done", [])) > 1:
+    changed = (ticket.result or {}).get("done")  # a list of files; a hand-over's is just True (DEVLOG 2026-11-30)
+    if ticket.status == "done" and isinstance(changed, list) and len(changed) > 1:
         note += f" To put them all back, call undo_change with approval={ticket.id}."
     return note + "]"
 

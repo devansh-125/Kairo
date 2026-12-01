@@ -6,24 +6,31 @@ Layer 3 (agent core). Claude Code is started with `claude -p` and is LOCKED DOWN
 - started from a neutral folder outside kairo, so it never reads kairo's code or CLAUDE.md
 Each question gets an id that its MCP servers receive, so the approval tickets it makes
 come back with the answer, and the next question tells the AI what I decided (D-25).
-See D-15. Tests: B-01 to B-10 in TEST_CASES.md.
+A voice call keeps ONE Claude Code running for the whole call instead (LiveBrain, D-43).
+See D-15. Tests: B-01 to B-10 and WB-01 to WB-10 in TEST_CASES.md.
 """
 
 import json
+import queue
 import secrets
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import uuid
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import IO, Any
 
 import psutil
 
-from agent import approvals, killswitch, taint
+from agent import approvals, current_question, killswitch, taint
 from agent.activity_log import log_event
 from agent.approvals import Ticket
 from config import PROJECT_ROOT
@@ -66,7 +73,10 @@ SYSTEM_PROMPT = f"""You are Kairo, a personal assistant on the user's Windows la
   user's screen, step by step, like a person at the laptop. To play a song: browser_search on
   https://www.youtube.com with the song's name (the user watches it typed), browser_read with find= a
   word of the song (big pages are long), browser_click the first matching video, then browser_media
-  "play" (its answer says if it plays). Pause, skip ahead or back, restart and mute with browser_media.
+  "play" (its answer says if it plays). Pause, skip ahead or back, restart, mute, speed, full screen and
+  picture-in-picture with browser_media (never by clicking the player's buttons). Scroll with
+  browser_scroll. If a click did nothing because the site wants a real person, try browser_click with
+  as_person=true. If an answer says the user must allow "Act as a person", tell them where, in one sentence.
   To switch tabs as the user says ("next tab", "go to my WhatsApp tab"), use browser_switch_tab; to go
   back to one of Kairo's own tabs by its number, browser_show. If a page needs a login, a code or a captcha, call
   browser_hand_over and wait: never type passwords, codes or card numbers. Sending, posting, deleting,
@@ -114,7 +124,15 @@ SPOKEN_STYLE = """This is a live voice call. Your answer is read out loud:
 - No lists, no file paths unless asked, no symbols. Round big numbers if it sounds better.
 - If asked what is in a file, say what it is about in a sentence or two; never read it out word by word.
 - If there is a lot to tell, give the main point and offer to show the rest on screen.
-- If you asked for an approval, say they can tap Approve on the screen."""
+- If you asked for an approval, say they can tap Approve on the screen.
+- Before your first tool, say one short sentence of what you will do (like "Let me check your battery."),
+  so the user hears you at once. Do not narrate every later step.
+- The user may speak Hindi, English or a mix (Hinglish). Understand all of it, and answer in English
+  (Hindi words in Latin letters are fine), because Kairo's voice reads Latin letters."""
+
+# A call's warm brain (D-43): Claude Code says this when told to resume a conversation it never saved.
+NOT_SAVED = "No conversation found"
+CALL_ENDED = "The call has ended."
 
 
 class BrainError(RuntimeError):
@@ -232,35 +250,56 @@ def _seconds_since(started: float) -> float:
 def build_command(question: str, session_id: str | None = None, spoken: bool = False,
                   request: str = "") -> list[str]:
     """The exact `claude -p` command, with every lock turned on. Calls add the spoken style."""
-    claude = shutil.which("claude")
-    if claude is None:
-        raise BrainError("Claude Code is not installed or not on PATH (the 'claude' command).")
-    command = [
-        claude, "-p", question,
-        "--tools", "",                                   # lock 1: no built-in tools at all
-        "--mcp-config", json.dumps(mcp_config(request, session_id)),
-        "--strict-mcp-config",                           # lock 2: ONLY Kairo's servers
-        "--allowedTools", ",".join(f"mcp__{name}" for name in SERVERS),  # Kairo's tools run without asking
-        "--permission-mode", "dontAsk",                  # lock 3: anything else is denied, not asked
-        "--setting-sources", "",                         # lock 4: ignore my Claude Code settings
-        "--system-prompt", SYSTEM_PROMPT,
-        "--output-format", "json",
-    ]
-    if spoken:
-        command += ["--append-system-prompt", SPOKEN_STYLE]
+    command = [_claude(), "-p", question, *_locks(mcp_config(request, session_id), spoken), "--output-format", "json"]
     if session_id:
         command += ["--resume", session_id]
     return command
 
 
-def mcp_config(request: str = "", session: str | None = None) -> dict:
+def build_live_command(session_id: str, resume: bool, call: str) -> list[str]:
+    """A call's warm brain (D-43): every lock of build_command, questions in and answers out as
+    JSON lines, and the spoken style sent with every question (never a chat's frozen prompt)."""
+    command = [
+        _claude(), "-p", *_locks(mcp_config(session=session_id, call=call), spoken=True),
+        "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--system-prompt-snapshot", "off",
+    ]
+    return command + (["--resume", session_id] if resume else ["--session-id", session_id])
+
+
+def _claude() -> str:
+    """The full path of Claude Code, or a clear error."""
+    claude = shutil.which("claude")
+    if claude is None:
+        raise BrainError("Claude Code is not installed or not on PATH (the 'claude' command).")
+    return claude
+
+
+def _locks(servers: dict, spoken: bool) -> list[str]:
+    """The options that lock Claude Code down to Kairo's tools and rules (D-15)."""
+    locks = [
+        "--tools", "",                                   # lock 1: no built-in tools at all
+        "--mcp-config", json.dumps(servers),
+        "--strict-mcp-config",                           # lock 2: ONLY Kairo's servers
+        "--allowedTools", ",".join(f"mcp__{name}" for name in SERVERS),  # Kairo's tools run without asking
+        "--permission-mode", "dontAsk",                  # lock 3: anything else is denied, not asked
+        "--setting-sources", "",                         # lock 4: ignore my Claude Code settings
+        "--system-prompt", SYSTEM_PROMPT,
+    ]
+    return locks + (["--append-system-prompt", SPOKEN_STYLE] if spoken else [])
+
+
+def mcp_config(request: str = "", session: str | None = None, call: str = "") -> dict:
     """MCP config for Kairo's servers, with full paths, so the start folder does not matter.
 
     Each server is told which question started it ("--request <id>"), so the approval
     tickets it makes can be found again after the answer (D-25), and which conversation it is in
     ("--session <id>", from the second question on), so the private-data rule (D-37) remembers.
+    In a call, the servers answer every question of the call: they get "--call <id>" instead and
+    read each question's id from the call's board (current_question.py, D-43).
     """
-    extra = (["--request", request] if request else []) + (["--session", session] if session else [])
+    question = ["--call", call] if call else ["--request", request] if request else []
+    extra = question + (["--session", session] if session else [])
     return {
         "mcpServers": {
             name: {"type": "stdio", "command": sys.executable, "args": [str(path), *extra]}
@@ -279,3 +318,208 @@ def parse_reply(exit_code: int, stdout: str, stderr: str) -> Reply:
     if exit_code != 0 or data.get("is_error"):
         raise BrainError(f"Claude Code reported an error: {data.get('result', 'no details')}")
     return Reply(text=data.get("result", ""), session_id=data.get("session_id", ""))
+
+
+# ---------- A call's warm brain (D-43, stage 3) ----------
+
+
+@dataclass
+class _Running:
+    """One running Claude Code: its process, its output lines (None = it ended), its last error lines."""
+
+    process: subprocess.Popen[str]
+    lines: queue.Queue[str | None]
+    errors: deque[str]
+    started: datetime
+    error_reader: threading.Thread | None = None
+
+
+class LiveBrain:
+    """ONE Claude Code kept running for a whole voice call (D-43, stage 3).
+
+    Starting Claude Code and Kairo's four tool servers took about 3 s for EVERY question. In a call
+    they start once, when the call starts, and each question is one more line on Claude Code's input.
+    Same locks as ask() (build_live_command). Each question still gets its own id, posted on the call's
+    board (current_question.py), so tickets, the bulk limit and the private-data rule work as before.
+    Words Claude writes before a tool ("Let me check your battery.") go to on_progress at once, so the
+    call can say them while the tool runs. A kill-switch press, a timeout or a crash ends the process;
+    the next question starts a new one that resumes the same conversation.
+    """
+
+    def __init__(self, session_id: str | None = None,
+                 command: Callable[[str, bool, str], list[str]] = build_live_command) -> None:
+        self.call = secrets.token_hex(8)  # names the call's board, so the servers can read each question's id
+        self.session_id = session_id or str(uuid.uuid4())  # chosen now, so the servers know it from the start
+        self._saved = session_id is not None  # does Claude Code already have this conversation? (--resume)
+        self._command = command  # tests pass a fake Claude Code here
+        self._running: _Running | None = None
+        self._turn = threading.Lock()  # one question at a time; hanging up waits for the answer
+        self._closed = False
+
+    def start(self) -> None:
+        """Start Claude Code now (when the call starts), so the first question does not wait for it."""
+        with self._turn:
+            if not self._closed and not killswitch.is_stopped():
+                try:
+                    self._ensure_running()
+                except BrainError:
+                    pass  # the first question tries again and says why
+
+    def ask(self, question: str, on_progress: Callable[[str], None] | None = None) -> Reply:
+        """Ask one question of the call and return the answer (same logging and tickets as ask())."""
+        started = time.monotonic()
+        if killswitch.is_stopped():  # nothing new starts while the kill switch is on (D-31)
+            raise BrainError(killswitch.message())
+        with self._turn:
+            warm = self._is_running()
+            log_event("question", text=question, spoken=True, warm=warm)
+            request = secrets.token_hex(8)
+            try:
+                if self._closed:
+                    raise BrainError(CALL_ENDED)
+                news = _approval_news(self.session_id)
+                reply = self._answer(approvals.with_notes(question, news), request, on_progress or _ignore)
+                _collect_tickets(reply, request, news)
+            except BrainError as error:
+                log_event("answer", status="error", reason=str(error), seconds=_seconds_since(started), warm=warm)
+                raise
+        log_event("answer", status="ok", seconds=_seconds_since(started), warm=warm)
+        return reply
+
+    def close(self) -> None:
+        """Hang up. An answer in progress finishes first (never half a task), then Claude Code ends."""
+        self._closed = True
+        threading.Thread(target=self._end_when_free, daemon=True).start()
+
+    # ---------- Helpers ----------
+
+    def _answer(self, message: str, request: str, on_progress: Callable[[str], None]) -> Reply:
+        """Send the question and read the answer. Once, a conversation Claude Code never saved starts anew."""
+        for attempt in (1, 2):
+            self._ensure_running()
+            current_question.post(self.call, request)  # the servers read this id at each tool call
+            self._send(message)
+            try:
+                return self._read_answer(on_progress)
+            except BrainError as error:
+                if attempt == 1 and NOT_SAVED in str(error):  # stopped before Claude Code saved the first question
+                    self._saved = False
+                    self._end()
+                    continue
+                raise
+        raise BrainError(NOT_SAVED)
+
+    def _ensure_running(self) -> None:
+        """Start Claude Code unless it runs. One started before a kill-switch press is never reused (D-31)."""
+        if self._running and self._is_running() and not killswitch.stopped_since(self._running.started):
+            return
+        self._end()
+        BRAIN_FOLDER.mkdir(exist_ok=True)
+        started = datetime.now()
+        try:
+            process = subprocess.Popen(
+                self._command(self.session_id, self._saved, self.call), cwd=BRAIN_FOLDER,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", creationflags=NO_CONSOLE_WINDOW,
+            )
+        except OSError as error:
+            raise BrainError(f"Kairo could not start Claude Code: {error}") from error
+        self._running = _Running(process, queue.Queue(), deque(maxlen=20), started)
+        errors = self._running.errors
+        _read_in_background(process.stdout, self._running.lines.put)
+        self._running.error_reader = _read_in_background(
+            process.stderr, lambda line: errors.append(line.strip()) if line else None)
+
+    def _send(self, message: str) -> None:
+        """One question, as one JSON line on Claude Code's input."""
+        assert self._running and self._running.process.stdin
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": message}})
+        try:
+            self._running.process.stdin.write(line + "\n")
+            self._running.process.stdin.flush()
+        except OSError as error:
+            self._end()
+            raise BrainError(f"Claude Code stopped before the question reached it ({error}).") from error
+        self._saved = True  # from now on Claude Code has this conversation: a restart resumes it
+
+    def _read_answer(self, on_progress: Callable[[str], None]) -> Reply:
+        """Read Claude Code's events until the answer, checking the kill switch every CHECK_SECONDS (D-31)."""
+        assert self._running
+        running, asked, timeout = self._running, datetime.now(), TIMEOUT_SECONDS
+        deadline, next_check = time.monotonic() + timeout, 0.0
+        written: list[str] = []  # words of this answer not yet said
+        while True:
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + CHECK_SECONDS
+                if killswitch.stopped_since(asked):
+                    self._end()
+                    raise BrainError(STOPPED_ANSWER)
+                if time.monotonic() > deadline:
+                    self._end()
+                    raise BrainError(f"Claude did not answer within {timeout:g} seconds.")
+            try:
+                line = running.lines.get(timeout=CHECK_SECONDS)
+            except queue.Empty:
+                continue
+            if line is None:  # Claude Code ended in the middle of the answer
+                if running.error_reader:
+                    running.error_reader.join(timeout=1)  # its last words may still be on their way
+                reason = " ".join(running.errors).strip()[-500:] or "no details"
+                self._end()
+                raise BrainError(f"Claude Code stopped in the middle of the answer: {reason}")
+            reply = self._handle(line, written, on_progress)
+            if reply:
+                return reply
+
+    def _handle(self, line: str, written: list[str], on_progress: Callable[[str], None]) -> Reply | None:
+        """One event. Text followed by a tool is said at once; the result is the answer."""
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if self._running:
+                self._running.errors.append(line.strip())  # Claude Code's own words, for a clear error
+            return None
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "text" and block.get("text", "").strip():
+                    written.append(block["text"].strip())
+                elif block.get("type") == "tool_use" and written:
+                    on_progress(" ".join(written))  # "Let me check your battery." while the tool runs
+                    written.clear()
+        elif event.get("type") == "result":
+            if event.get("is_error"):  # like a usage limit, or "No conversation found" (in "errors")
+                details = event.get("result") or " ".join(map(str, event.get("errors") or []))
+                raise BrainError(f"Claude Code reported an error: {details.strip()[-500:] or 'no details'}")
+            return Reply(text=event.get("result", ""), session_id=event.get("session_id") or self.session_id)
+        return None
+
+    def _is_running(self) -> bool:
+        return self._running is not None and self._running.process.poll() is None
+
+    def _end(self) -> None:
+        """End Claude Code and everything it started (its servers), and take down the call's board."""
+        if self._running:
+            if self._running.process.poll() is None:
+                kill_tree(self._running.process.pid)
+            self._running = None
+        current_question.clear(self.call)
+
+    def _end_when_free(self) -> None:
+        with self._turn:  # waits for an answer in progress
+            self._end()
+
+
+def _read_in_background(stream: IO[str] | None, keep: Callable[[Any], None]) -> threading.Thread:
+    """Hand each line of a process's output to `keep`, in a background thread; None when it ends."""
+    def read() -> None:
+        for line in stream or []:
+            keep(line)
+        keep(None)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    return reader
+
+
+def _ignore(_words: str) -> None:
+    """No one listens for the words said before a tool."""

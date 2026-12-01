@@ -89,8 +89,9 @@ def prepare(arguments: dict[str, Any], _roots: Any) -> tuple[dict[str, Any], dic
     check_page(page)
     check_element(kind, element)
     exact = {"kind": kind, "profile": found["profile"], "tab": tab, "ref": ref, "why": why, "request": request,
-             "expect": element}
-    plan = {"kind": kind, "profile": found["profile"], "page": page, "element": short(element), "why": why}
+             "expect": element, "as_person": bool(arguments.get("as_person"))}
+    plan = {"kind": kind, "profile": found["profile"], "page": page, "element": short(element), "why": why,
+            "as_person": exact["as_person"]}
     if kind == "type":
         text, enter = arguments.get("text"), bool(arguments.get("enter"))
         if not isinstance(text, str) or not text or len(text) > MAX_TYPED:
@@ -106,7 +107,8 @@ def run(exact: dict[str, Any], _roots: Any, _ticket_id: int) -> dict[str, Any]:
     if kind == "open":
         page = browser_bridge.send(profile, "open", {"url": exact["url"]})
     elif kind == "click":
-        page = browser_bridge.send(profile, "click", {"tab": exact["tab"], "ref": exact["ref"], "expect": exact["expect"]})
+        page = browser_bridge.send(profile, "click", {"tab": exact["tab"], "ref": exact["ref"], "expect": exact["expect"],
+                                                      "as_person": bool(exact.get("as_person"))})
     else:
         page = browser_bridge.send(profile, "type", {"tab": exact["tab"], "ref": exact["ref"], "text": exact["text"],
                                                      "enter": exact["enter"], "expect": exact["expect"]})
@@ -128,6 +130,8 @@ def describe(plan: dict[str, Any]) -> tuple[str, list[str], str]:
     if element.get("href"):
         lines.append(f"The link goes to:  {element['href']}")
     if plan["kind"] == "click":
+        if plan.get("as_person"):
+            lines.append("As a person: a real mouse click, through Chrome's debugger")
         return f"Click {words(element)} on {site}", lines, footer
     lines += ["", "Kairo will type exactly this:", *plan["text"].splitlines()]
     enter = " and press Enter" if plan["enter"] else ""

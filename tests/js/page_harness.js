@@ -29,15 +29,17 @@ function fakeElement({ tagName, innerText = "", href, attributes = {} }) {
     scrollIntoView() {},
     focus() {},
     dispatchEvent: () => true,
+    contains(other) { return other === this; },
     click() { this.clicked = true; },
   });
 }
 
 const markers = [];  // the purple boxes Kairo put on the page
 
-function fakeMedia({ duration = 245, blocked = false } = {}) {
+function fakeMedia({ duration = 245, blocked = false, player = null } = {}) {
   return {
-    tagName: "VIDEO", paused: true, ended: false, muted: false, currentTime: 0, duration,
+    tagName: "VIDEO", paused: true, ended: false, muted: false, currentTime: 0, duration, playbackRate: 1,
+    parentElement: player,
     getBoundingClientRect: () => ({ width: 1280, height: 720 }),
     play() {
       if (blocked) return Promise.reject(Object.assign(new Error("play() failed"), { name: "NotAllowedError" }));
@@ -45,18 +47,46 @@ function fakeMedia({ duration = 245, blocked = false } = {}) {
       return Promise.resolve();
     },
     pause() { this.paused = true; },
+    async requestFullscreen() { document.fullscreenElement = this; },
+    async requestPictureInPicture() { document.pictureInPictureElement = this; },
   };
 }
+
+// YouTube's player around the video: its own "Full screen (f)" button puts the whole player in full screen.
+function fakePlayer() {
+  const player = { parentElement: null };
+  const button = fakeElement({ tagName: "BUTTON", attributes: { "aria-label": "Full screen (f)" } });
+  button.click = () => { button.clicked = true; document.fullscreenElement = player; };
+  player.querySelectorAll = () => [button];
+  return { player, button };
+}
+
+// Chrome's "a person just clicked or pressed a key" (user activation). The debugger gives one (D-41).
+function personJustActed(isActive) {
+  Object.defineProperty(globalThis.navigator, "userActivation", { value: { isActive }, configurable: true });
+}
+
+let coveredBy = null;  // something on top of the element (a pop-up), for elementFromPoint
+const scrolling = { scrollTop: 0, scrollHeight: 3000 };
 
 function setUpPage(elements, media = []) {
   globalThis.location = { href: "https://www.youtube.com/results?search_query=ishq" };
   globalThis.getComputedStyle = () => ({ visibility: "visible", display: "block" });
   globalThis.CSS = { escape: (value) => value };
+  globalThis.window = globalThis;
+  globalThis.innerHeight = 1000;
+  globalThis.scrollTo = ({ top }) => { scrolling.scrollTop = Math.max(0, Math.min(top, scrolling.scrollHeight - 1000)); };
+  personJustActed(false);
   globalThis.document = {
     title: "ishq - YouTube",
     body: { innerText: "Ishq\nFaheem Abdullah", appendChild: (marker) => markers.push(marker) },
     querySelector: () => null,
     createElement: () => ({ style: {}, setAttribute() {}, remove() { this.removed = true; } }),
+    elementFromPoint: () => coveredBy || elements[0],
+    scrollingElement: scrolling,
+    fullscreenElement: null,
+    pictureInPictureElement: null,
+    async exitFullscreen() { this.fullscreenElement = null; },
     querySelectorAll(selector) {
       const byRef = /^\[([\w-]+)="(.+)"\]$/.exec(selector);
       if (byRef) return elements.filter((el) => el.getAttribute(byRef[1]) === byRef[2]);
@@ -161,8 +191,60 @@ const SCENARIOS = {
     return globalThis.__kairo.media("pause", 10);
   },
 
+  async "fullscreen-without-a-person"() {
+    setUpPage([], [fakeMedia({ player: fakePlayer().player })]);
+    return globalThis.__kairo.media("fullscreen", 10, 1);
+  },
+
+  async "fullscreen-as-a-person-uses-the-players-button"() {
+    const { player, button } = fakePlayer();
+    setUpPage([], [fakeMedia({ player })]);
+    personJustActed(true);
+    const state = await globalThis.__kairo.media("fullscreen", 10, 1);
+    return { state, button_clicked: button.clicked === true, whole_player: document.fullscreenElement === player };
+  },
+
+  async "fullscreen-as-a-person-without-a-button"() {
+    const video = fakeMedia({ player: { parentElement: null, querySelectorAll: () => [] } });
+    setUpPage([], [video]);
+    personJustActed(true);
+    const state = await globalThis.__kairo.media("fullscreen", 10, 1);
+    const left = await globalThis.__kairo.media("exit_fullscreen", 10, 1);
+    return { state, the_video: document.fullscreenElement === null && state.fullscreen, left };
+  },
+
+  async "picture-in-picture-and-speed"() {
+    setUpPage([], [fakeMedia()]);
+    const before = await globalThis.__kairo.media("picture_in_picture", 10, 1);
+    personJustActed(true);
+    const after = await globalThis.__kairo.media("picture_in_picture", 10, 1);
+    const faster = await globalThis.__kairo.media("speed", 10, 1.5);
+    return { before, after: after.picture_in_picture, speed: faster.speed };
+  },
+
+  async "aim-a-real-click"() {
+    const button = fakeElement({ tagName: "BUTTON", innerText: "Play" });
+    setUpPage([button]);
+    const ref = globalThis.__kairo.snapshot(1000).elements[0].ref;
+    const expected = sortedKeys(globalThis.__kairo.describe(ref).element);
+    const free = await globalThis.__kairo.aim(ref, expected);
+    coveredBy = fakeElement({ tagName: "DIV", innerText: "Accept cookies" });
+    const covered = await globalThis.__kairo.aim(ref, expected);
+    return { free, covered, clicked: button.clicked };
+  },
+
+  async "scroll-like-the-mouse-wheel"() {
+    setUpPage([]);
+    const steps = {};
+    for (const direction of ["down", "down", "bottom", "up", "top"]) {
+      steps[`${Object.keys(steps).length} ${direction}`] = { ...(await globalThis.__kairo.scroll(direction)),
+                                                             at: scrolling.scrollTop };
+    }
+    return steps;
+  },
+
   "an-old-copy-is-replaced"() {
-    globalThis.__kairo = { version: 2, snapshot: () => "old" };
+    globalThis.__kairo = { version: 3, snapshot: () => "old" };
     setUpPage([]);
     return { version: globalThis.__kairo.version, has_media: typeof globalThis.__kairo.media === "function" };
   },

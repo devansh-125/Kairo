@@ -11,9 +11,11 @@ Three modes (D-18, D-19):
          listening until you say "bye" or hang up. Talk over it to interrupt.
          The mic stays open for the whole call (D-21); Voice mode closes it after each question.
          The call screen (call_view.py) shows it; this class runs the conversation.
+         A call keeps ONE warm brain for the whole call (LiveBrain, D-43): about 3 s faster per
+         question, and Kairo says what it is about to do ("Let me check...") while a tool runs.
 When an answer asks for a DANGEROUS action, an approval card shows the plan from the
 ticket (approval_card.py, D-25): in the chat, or on the call screen during a call.
-Tests: C-01 to C-07, V-15 to V-22 and AP-20 to AP-27 in TEST_CASES.md.
+Tests: C-01 to C-07, V-15 to V-22, AP-20 to AP-27 and WB-11 to WB-12 in TEST_CASES.md.
 """
 
 import queue
@@ -62,9 +64,14 @@ class ChatView(tk.Frame):
     def __init__(self, parent: tk.Misc, ask_function: Callable[[str, str | None], Reply] = ask,
                  voice_factory: Callable[[], VoiceSession] = VoiceSession,
                  approve_function: Callable[..., dict[str, Any]] = approvals.approve,
-                 deny_function: Callable[..., None] = approvals.deny) -> None:
+                 deny_function: Callable[..., None] = approvals.deny,
+                 call_brain: Callable[[str | None], Any] | None = None) -> None:
         super().__init__(parent, bg=COLORS["panel"])
         self.ask_function = ask_function  # tests pass a fake brain here
+        # A call's warm brain (LiveBrain, D-43), made with the conversation's id when a call starts.
+        # None: each question of a call starts its own brain through ask_function, like typed chat.
+        self.call_brain = call_brain
+        self.live: Any = None
         self.voice_factory = voice_factory  # ...and a fake microphone here
         self.approve_function = approve_function  # used by the approval cards (D-25)
         self.deny_function = deny_function
@@ -79,6 +86,7 @@ class ChatView(tk.Frame):
         self.listening = False
         self.call_started = 0.0
         self._question_number = 0
+        self._spoke_for = 0  # the question Kairo already said something about ("Let me check...")
         self.session_id: str | None = None
         self.busy = False
         self.replies: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -206,7 +214,8 @@ class ChatView(tk.Frame):
         self._write(f"Kairo  {THINKING_FRAMES[0]}\n", "thinking")
         self._animate_thinking()
         in_call = self.mode == "call"
-        threading.Thread(target=self._ask_in_background, args=(question, self.session_id, in_call),
+        threading.Thread(target=self._ask_in_background, args=(question, self.session_id, in_call,
+                                                               self.live if in_call else None),
                          daemon=True).start()
         self.after(CHECK_REPLY_MS, self._check_reply)
         if in_call:
@@ -220,24 +229,36 @@ class ChatView(tk.Frame):
         if self.busy:
             return
         self.session_id = None
+        if self.live:  # a call goes on, with a fresh conversation
+            self.live.close()
+            self._start_live_brain()
         self._write("— new chat —\n", "muted")
 
-    def _ask_in_background(self, question: str, session_id: str | None, spoken: bool) -> None:
+    def _ask_in_background(self, question: str, session_id: str | None, spoken: bool, live: Any = None) -> None:
         """Runs in the background thread. Never touches the window, only the queue."""
         try:
-            if spoken:  # a call: ask for a short answer that sounds natural out loud
+            if live:  # a call's warm brain; words before a tool come at once (D-43)
+                reply = live.ask(question, on_progress=lambda words: self.replies.put(("progress", words)))
+            elif spoken:  # a call: ask for a short answer that sounds natural out loud
                 reply = self.ask_function(question, session_id, spoken=True)  # type: ignore[call-arg]
             else:
                 reply = self.ask_function(question, session_id)
             self.replies.put(("ok", reply))
         except BrainError as error:
             self.replies.put(("error", str(error)))
+        except Exception as error:  # noqa: BLE001 - a bug in Kairo must never leave the chat on "Wait..." (AP-36)
+            log_event("panel_error", status="error", error=f"{type(error).__name__}: {error}", where="asking")
+            self.replies.put(("error", f"Kairo hit an unexpected problem ({type(error).__name__}: {error})."))
 
     def _check_reply(self) -> None:
         """Runs on the main thread: show the answer when it arrives."""
         try:
             kind, payload = self.replies.get_nowait()
         except queue.Empty:
+            self.after(CHECK_REPLY_MS, self._check_reply)
+            return
+        if kind == "progress":
+            self._say_progress(str(payload))
             self.after(CHECK_REPLY_MS, self._check_reply)
             return
         self._remove_thinking()
@@ -285,6 +306,7 @@ class ChatView(tk.Frame):
         self.call_started = time.monotonic()
         voice = self._ensure_voice()
         self._write("📞  Call started. Just talk. Say \"bye\" to hang up.\n", "muted")
+        self._start_live_brain()  # Claude Code starts while you say your first sentence
         self._emit("state", "connecting")
         self.listening = True
         voice.listen(keep_mic_open=True)  # the mic stays on for the whole call, like a phone (D-21)
@@ -293,6 +315,9 @@ class ChatView(tk.Frame):
         """Hang up: stop listening and speaking, go back to typing."""
         if self.voice:
             self.voice.stop()
+        if self.live:  # an answer still coming finishes first, then the call's brain ends
+            self.live.close()
+            self.live = None
         self.listening = False
         minutes, seconds = divmod(int(time.monotonic() - self.call_started), 60)
         self._write(f"📞  Call ended ({minutes}:{seconds:02d}).\n", "muted")
@@ -334,9 +359,29 @@ class ChatView(tk.Frame):
             self.voice.interrupt()
 
     def _say_filler(self, question_number: int) -> None:
-        """If an answer takes a while, say "One moment" like a person on a call would."""
-        if self.mode == "call" and self.busy and question_number == self._question_number and self.voice:
-            self.voice.say(FILLERS[question_number % len(FILLERS)])
+        """If an answer takes a while, say "One moment" like a person on a call would
+        (not when Kairo already said what it is doing)."""
+        if (self.mode == "call" and self.busy and question_number == self._question_number
+                and self._spoke_for != question_number and self.voice):
+            self.voice.say(FILLERS[question_number % len(FILLERS)], filler=True)
+
+    def _say_progress(self, words: str) -> None:
+        """Words Claude wrote before using a tool ("Let me check your battery."): show them, and in a
+        call say them now, while the tool runs. The dots go on: the answer is still coming."""
+        words = plain_text(words)
+        self._remove_thinking()
+        self._add_message("Kairo", words, "kairo")
+        self._write(f"Kairo  {THINKING_FRAMES[self._frame]}\n", "thinking")
+        if self.mode == "call" and self.voice:
+            self._spoke_for = self._question_number
+            self._emit("kairo", words)
+            self.voice.say(words)
+
+    def _start_live_brain(self) -> None:
+        """A call's warm brain (D-43), started in the background so the window never waits."""
+        if self.call_brain:
+            self.live = self.call_brain(self.session_id)
+            threading.Thread(target=self.live.start, daemon=True).start()
 
     def _emit(self, kind: str, text: Any) -> None:
         """Tell the call screen what is happening (the orb, the state, live captions, approval cards)."""

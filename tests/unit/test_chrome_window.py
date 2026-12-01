@@ -117,7 +117,8 @@ def bridge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[int, s
     key.write_bytes(b"k" * 32)
     raised: list[tuple[int, str]] = []
     monkeypatch.setattr(browser_bridge, "send", real_send)
-    monkeypatch.setattr(browser_bridge, "profiles", lambda: [browser_bridge.Profile("Personal", 4242, "pipe")])
+    monkeypatch.setattr(browser_bridge, "profiles", lambda: [browser_bridge.Profile("Personal", 4242, "pipe",
+                                                                                     browser_bridge.expected_version())])
     monkeypatch.setattr(browser_bridge, "key_file", lambda: key)
     monkeypatch.setattr(browser_bridge, "Client", FakeConnection)
     monkeypatch.setattr(chrome_window, "bring_to_front", lambda pid, title: raised.append((pid, title)) or True)

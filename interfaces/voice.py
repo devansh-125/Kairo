@@ -3,8 +3,11 @@
 Layer 5 (interface). Everything stays on this laptop:
 - Ears: the default Windows microphone, recorded at 16 kHz in 0.1 s pieces. In a call
   the mic stays open until Mute or End (D-21). Audio stays in memory, never saved.
-- Speech to text: OpenAI's Whisper model ("small.en"), running locally with
-  faster-whisper. GPU if it works, otherwise CPU. Downloaded once (see D-18).
+  Silero VAD (the speech detector inside faster-whisper) says whether a piece is a PERSON
+  talking, so music and noise never count as speech, and a turn ends after 0.8 s (D-43).
+- Speech to text: OpenAI's Whisper, running locally with faster-whisper. On the NVIDIA GPU:
+  "large-v3-turbo", Hindi and English (D-43); without a GPU: "small.en" on the CPU.
+  Downloaded once (see D-18). Text Whisper invents (in noise, or looping) is dropped.
 - Mouth: Windows' built-in voice turns the answer into sound inside a PowerShell
   process (the text goes in through stdin, never the command line). Python plays
   the sound itself, so Kairo knows exactly how loud it is talking at every moment.
@@ -17,15 +20,18 @@ Tests: V-07 to V-14 and V-19 to V-30 in TEST_CASES.md.
 """
 
 import contextlib
+import glob
 import io
+import os
 import queue
 import re
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import wave
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -41,7 +47,8 @@ NOISE_FACTOR = 3.0              # speech must be 3 times louder than the backgro
 MIN_THRESHOLD = 0.01            # ...and never quieter than this
 SPEECH_WINDOW_CHUNKS = 5        # speech = at least 3 loud pieces among the last 5 (0.5 s),
 SPEECH_LOUD_CHUNKS = 3          # so tiny gaps between syllables do not reset it, but a click never counts
-END_SILENCE_SECONDS = 1.2       # stop after 1.2 s of quiet once you have spoken
+END_SILENCE_SECONDS = 1.2       # stop after 1.2 s of quiet once you have spoken (loudness only)
+QUICK_END_SILENCE_SECONDS = 0.8 # ...or 0.8 s when Silero VAD judges the speech (D-43)
 NO_SPEECH_TIMEOUT_SECONDS = 8   # give up if you say nothing for 8 s
 MAX_RECORD_SECONDS = 30
 MIC_SILENT_SECONDS = 3          # no sound at all from the mic for this long = it stopped working
@@ -61,9 +68,26 @@ PRE_ROLL_CHUNKS = 5             # when you interrupt, keep the 0.5 s before, so 
 ECHO_WORDS_SHARED = 0.6         # a transcript sharing 60% of its word pairs with Kairo's answer is echo
 QUEUE_CHUNKS = 20               # the open mic keeps at most 2 s waiting; older pieces are dropped
 
-MODEL_NAME = "small.en"
+GPU_MODEL = "large-v3-turbo"    # on the NVIDIA GPU: multilingual, Hindi + English (D-43)
+CPU_MODEL = "small.en"          # without a GPU: the old, smaller English model
+MODEL_NAME = CPU_MODEL          # (old name, kept for --download and the tests)
+GPU_START_SECONDS = 90          # a broken NVIDIA setup can hang: then the CPU model is used (DEVLOG 2026-11-30)
+SPOKEN_LANGUAGES = ("en", "hi") # Whisper's guess must be one of these; anything else is read again as English
 # Words Kairo hears often. Telling Whisper about them makes it spell them right.
-VOCABULARY_HINT = "Kairo, Downloads, Documents, Desktop, OneDrive, screenshots, PDF, resume, folder, file."
+VOCABULARY_HINT = ("Kairo, YouTube, Chrome, full screen, Downloads, Documents, Desktop, OneDrive, screenshots, "
+                   "PDF, resume, folder, file.")
+
+# Whisper's own signs that it invented text (its defaults for "try again"): it thinks nobody spoke,
+# or the text repeats itself so much that it squeezes small (a loop like "bread piece, bread piece").
+NO_SPEECH_PROBABILITY = 0.6
+LOW_CONFIDENCE = -1.0           # average log-probability of the words
+MAX_COMPRESSION = 2.4
+LOOP_REPEATS = 3                # the same 2+ word phrase 3 times = a loop, not a person
+
+# Silero VAD (D-43): a piece is speech when its speech probability reaches this.
+SPEECH_PROBABILITY = 0.5
+VAD_WINDOW = 512                # Silero judges 32 ms at a time
+VAD_HISTORY = 16 * VAD_WINDOW   # it looks at the last 0.5 s, so a word is judged with its surroundings
 MAX_SPOKEN_CHARACTERS = 600
 
 # Kairo's voice. The first one installed is used. Indian English: "Microsoft Heera" or "Microsoft Ravi".
@@ -144,8 +168,9 @@ class SpeechDetector:
     "nothing" (you never spoke). `threshold` may change while it runs (higher while Kairo speaks).
     """
 
-    def __init__(self, threshold: float) -> None:
+    def __init__(self, threshold: float, end_silence_seconds: float = END_SILENCE_SECONDS) -> None:
         self.threshold = threshold
+        self.end_silence_chunks = _chunks(end_silence_seconds)
         self.heard_speech = False
         # Counted in whole chunks, not seconds: adding 0.1 eighty times gives 7.9999999,
         # not 8.0, so a time limit in seconds might never be reached (see DEVLOG).
@@ -163,7 +188,7 @@ class SpeechDetector:
                 self.heard_speech = True
         else:
             self.silent_chunks += 1
-        if self.heard_speech and self.silent_chunks >= _chunks(END_SILENCE_SECONDS):
+        if self.heard_speech and self.silent_chunks >= self.end_silence_chunks:
             return "done"
         if self.chunks >= _chunks(MAX_RECORD_SECONDS):
             return "done" if self.heard_speech else "nothing"
@@ -173,11 +198,28 @@ class SpeechDetector:
 
 
 def clean_transcript(text: str) -> str:
-    """Tidy Whisper's text. Returns "" for the phantom words Whisper invents in silence."""
+    """Tidy Whisper's text. Returns "" for the phantom words Whisper invents in silence, and for loops."""
     text = " ".join(text.split())
-    if _normalize(text) in HALLUCINATIONS:
+    if _normalize(text) in HALLUCINATIONS or loops(text):
         return ""
     return text
+
+
+def loops(text: str) -> bool:
+    """True if a phrase of 2 or more words comes back LOOP_REPEATS times ("bread piece, bread piece, bread
+    piece"): Whisper looping on noise or a video, not a person asking something."""
+    words = _normalize(text).split()
+    for size in range(2, 6):
+        phrases = Counter(tuple(words[start:start + size]) for start in range(len(words) - size + 1))
+        if phrases and max(phrases.values()) >= LOOP_REPEATS:
+            return True
+    return False
+
+
+def is_trustworthy(segment: Any) -> bool:
+    """A piece of Whisper's text it did not invent: not "nobody spoke", and not repeating itself."""
+    nobody_spoke = segment.no_speech_prob > NO_SPEECH_PROBABILITY and segment.avg_logprob < LOW_CONFIDENCE
+    return not nobody_spoke and segment.compression_ratio <= MAX_COMPRESSION
 
 
 def is_stop_phrase(text: str) -> bool:
@@ -217,6 +259,31 @@ def _normalize(text: str) -> str:
 def _word_pairs(text: str) -> list[tuple[str, str]]:
     words = _normalize(text).split()
     return list(zip(words, words[1:]))
+
+
+class SpeechGate:
+    """Is the newest 0.1 s a PERSON talking? Silero VAD, the small neural model that ships inside faster-whisper
+    (D-43). Loudness alone cannot tell a voice from music, a fan or a door; this can. Runs on the CPU in ~1 ms."""
+
+    def __init__(self, model: Any = None) -> None:
+        self._model = model  # tests pass a fake; the real one loads on first use
+        self._audio = np.zeros(0, dtype=np.float32)
+
+    def is_speech(self, chunk: np.ndarray) -> bool:
+        self._audio = np.concatenate([self._audio, chunk.astype(np.float32)])[-VAD_HISTORY:]
+        usable = len(self._audio) // VAD_WINDOW * VAD_WINDOW
+        if usable == 0:
+            return False
+        newest = max(1, len(chunk) // VAD_WINDOW)  # only windows fully inside this chunk, never the one before
+        chances = np.asarray(self._vad()(self._audio[-usable:])).reshape(-1)
+        return float(chances[-newest:].max()) >= SPEECH_PROBABILITY
+
+    def _vad(self) -> Any:
+        if self._model is None:
+            from faster_whisper.vad import get_vad_model
+
+            self._model = get_vad_model()
+        return self._model
 
 
 # ---------- Ears: the microphone ----------
@@ -356,8 +423,12 @@ class Recorder:
     `last_turn` has a few numbers about the last recording, for the activity log (D-21).
     """
 
-    def __init__(self, chunk_source: Callable[[threading.Event], Iterator[np.ndarray]]) -> None:
+    def __init__(self, chunk_source: Callable[[threading.Event], Iterator[np.ndarray]],
+                 gate: SpeechGate | None = None) -> None:
         self.chunk_source = chunk_source  # the Microphone, or fake audio in tests
+        self.gate = gate                  # Silero VAD (D-43); without it, loudness alone decides
+        self.end_silence = QUICK_END_SILENCE_SECONDS if gate else END_SILENCE_SECONDS
+        self.speech_level = 0.0           # this piece's loudness, or 0 when the gate says it is not a person
         self.level = 0.0
         self.noise_floor: float | None = None
         self.echo_ratios: deque[float] = deque(maxlen=ECHO_SAMPLES)
@@ -393,9 +464,10 @@ class Recorder:
         try:
             for chunk in self.chunk_source(stop_event):
                 self.level = rms(chunk)
+                self.speech_level = self.level if self.gate is None or self.gate.is_speech(chunk) else 0.0
                 if playback.active() and not interrupted:
                     kairo_was_talking = True
-                    detector = detector or SpeechDetector(self._normal_threshold())
+                    detector = detector or self._detector()
                     recent.append(chunk)
                     if self._hears_you_over_kairo(detector, playback.reference_level()):
                         interrupted = True
@@ -407,16 +479,16 @@ class Recorder:
                     # Kairo finished and you did not interrupt: all of that was Kairo. Start fresh.
                     kairo_was_talking = False
                     recent.clear()
-                    detector = SpeechDetector(self._normal_threshold())
+                    detector = self._detector()
                 if detector is None:
                     calibration.append(self.level)
                     if len(calibration) == CALIBRATION_CHUNKS:  # the first 0.3 s: measure the room
                         self.noise_floor = float(np.mean(calibration))
-                        detector = SpeechDetector(self._normal_threshold())
+                        detector = self._detector()
                     continue
                 kept.append(chunk)
                 detector.threshold = self._normal_threshold()
-                state = detector.feed(self.level)
+                state = detector.feed(self.speech_level)
                 if state == "done":
                     break
                 if state == "nothing":
@@ -433,7 +505,7 @@ class Recorder:
         """One 0.1 s piece while Kairo talks. True once you are clearly talking over Kairo."""
         bar = max(self._normal_threshold() * BARGE_IN_FACTOR, self.echo_ratio * reference * ECHO_MARGIN)
         detector.threshold = bar
-        detector.feed(self.level)
+        detector.feed(self.speech_level)
         if self.level < bar and reference >= MIN_REFERENCE:
             self.echo_ratios.append(self.level / reference)  # this piece is Kairo's echo: learn how loud it is
         if self.level >= self.last_turn.get("loudest_while_kairo_talked", -1.0):
@@ -446,54 +518,117 @@ class Recorder:
     def _normal_threshold(self) -> float:
         return max(MIN_THRESHOLD, (self.noise_floor or 0.0) * NOISE_FACTOR)
 
+    def _detector(self) -> SpeechDetector:
+        return SpeechDetector(self._normal_threshold(), self.end_silence)
+
 
 # ---------- Speech to text: Whisper ----------
 
 
 class Transcriber:
-    """Whisper on this laptop. Loads the model the first time it is needed (a few seconds)."""
+    """Whisper on this laptop. Loads the model the first time it is needed (a few seconds).
 
-    def __init__(self, model_name: str = MODEL_NAME) -> None:
-        self.model_name = model_name
+    No model name: the best this laptop can run (D-43): large-v3-turbo (Hindi + English) on the NVIDIA GPU,
+    else small.en on the GPU, else small.en on the CPU. `device`, `model_name` and `last_ms` say what was used.
+    """
+
+    def __init__(self, model_name: str | None = None) -> None:
+        self.requested = model_name
+        self.model_name = model_name or ""
         self.device = ""
+        self.language = ""
+        self.last_ms = 0
         self._model: Any = None
         self._lock = threading.Lock()
+
+    @property
+    def multilingual(self) -> bool:
+        return bool(self.model_name) and not self.model_name.endswith(".en")
 
     def load(self) -> None:
         """Load the model from the local cache. Never downloads silently."""
         with self._lock:
             if self._model is not None:
                 return
-            from faster_whisper.utils import download_model
+            choices = [self.requested] if self.requested else [GPU_MODEL, CPU_MODEL]
+            downloaded = [(name, path) for name in choices if (path := _cached_model(name))]
+            if not downloaded:
+                raise VoiceError(MODEL_MISSING)
+            for name, path in downloaded:  # the GPU first, for every model that is here
+                model = _open_on_gpu(path)
+                if model is not None:
+                    self._model, self.device, self.model_name = model, "GPU", name
+                    return
+            name, path = downloaded[-1]  # no GPU: the smallest model that is here, on the CPU
+            self._model, self.device, self.model_name = _open_on_cpu(path), "CPU", name
 
-            try:
-                path = download_model(self.model_name, local_files_only=True)
-            except Exception as error:  # the cache has no model yet
-                raise VoiceError(MODEL_MISSING) from error
-            self._model, self.device = _open_model(path)
-
-    def transcribe(self, audio: np.ndarray) -> str:
-        """Speech (16 kHz numbers) to text."""
+    def transcribe(self, audio: np.ndarray, hint: str = VOCABULARY_HINT) -> str:
+        """Speech (16 kHz numbers) to text, without the pieces Whisper invented."""
         self.load()
-        segments, _info = self._model.transcribe(audio, language="en", beam_size=5,
-                                                 initial_prompt=VOCABULARY_HINT,
-                                                 condition_on_previous_text=False)
-        return " ".join(segment.text for segment in segments).strip()
+        started = time.perf_counter()
+        options = {"beam_size": 5, "initial_prompt": hint, "condition_on_previous_text": False}
+        if self.multilingual:  # Hindi, English or both (D-43); a wild guess (Welsh for a cough) is read as English
+            segments, info = self._model.transcribe(audio, language=None, **options)
+            if info.language not in SPOKEN_LANGUAGES:
+                segments, info = self._model.transcribe(audio, language="en", **options)
+        else:
+            segments, info = self._model.transcribe(audio, language="en", **options)
+        text = " ".join(segment.text for segment in segments if is_trustworthy(segment)).strip()
+        self.language, self.last_ms = info.language, round((time.perf_counter() - started) * 1000)
+        return text
 
 
-def _open_model(path: str) -> tuple[Any, str]:
-    """Try the GPU (fast), and fall back to the CPU if the GPU libraries are missing."""
+def _cached_model(name: str) -> str:
+    """The model's folder if it is already downloaded, else ""."""
+    from faster_whisper.utils import download_model
+
+    try:
+        return download_model(name, local_files_only=True)
+    except Exception:  # noqa: BLE001 - not in the cache (faster-whisper raises several kinds)
+        return ""
+
+
+def use_nvidia_runtime() -> list[str]:
+    """Tell Windows where NVIDIA's CUDA files are (the nvidia-cublas/cudnn packages, D-43), before Whisper's
+    engine looks for them. Without them the GPU attempt failed or hung, and Kairo used the CPU."""
+    folders = sorted(glob.glob(os.path.join(sysconfig.get_paths()["purelib"], "nvidia", "*", "bin")))
+    for folder in folders:
+        os.add_dll_directory(folder)
+    if folders and folders[0] not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = os.pathsep.join([*folders, os.environ.get("PATH", "")])
+    return folders
+
+
+def _open_on_gpu(path: str) -> Any:
+    """The model on the NVIDIA GPU, or None. Tried in a helper thread with a time limit: a broken NVIDIA
+    setup can hang forever (it did on 2026-11-30), and a call must never hang with it."""
+    use_nvidia_runtime()
     import ctranslate2
-    from faster_whisper import WhisperModel
 
-    if ctranslate2.get_cuda_device_count() > 0:
+    if ctranslate2.get_cuda_device_count() == 0:
+        return None
+    opened: dict[str, Any] = {}
+
+    def attempt() -> None:
+        from faster_whisper import WhisperModel
+
         try:
             model = WhisperModel(path, device="cuda", compute_type="float16")
             list(model.transcribe(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), language="en")[0])  # test run
-            return model, "GPU"
+            opened["model"] = model
         except Exception:  # noqa: BLE001 - any GPU problem means: use the CPU
             pass
-    return WhisperModel(path, device="cpu", compute_type="int8"), "CPU"
+
+    helper = threading.Thread(target=attempt, daemon=True)
+    helper.start()
+    helper.join(GPU_START_SECONDS)
+    return opened.get("model")
+
+
+def _open_on_cpu(path: str) -> Any:
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(path, device="cpu", compute_type="int8")
 
 
 # ---------- Mouth: Windows' voice makes the sound, Python plays it ----------
@@ -502,6 +637,10 @@ def _open_model(path: str) -> tuple[Any, str]:
 class Speaker:
     """Kairo's voice. Playing the sound ourselves (not letting Windows play it) means
     `playback` always knows how loud Kairo is right now, and stopping is instant.
+    Never two voices at once: sentences wait their turn, in order, and a new one never cuts the one
+    playing ("Let me check your battery." is finished before the answer, D-43). Only a filler
+    ("One moment.") gives way at once when real words are ready. stop() ends the one playing AND
+    every one waiting (talking over Kairo, hanging up, the kill switch).
     """
 
     def __init__(self) -> None:
@@ -510,17 +649,39 @@ class Speaker:
         # One stop flag per thing said. A shared flag could be cleared by the next answer
         # before "One moment." noticed it, and then both would play at once.
         self._stopped = threading.Event()
+        self._line = threading.Condition()  # the queue of things to say
+        self._tickets = 0       # the next place in the queue
+        self._serving = 0       # whose turn it is
+        self._stops = 0         # stop() presses: anything waiting from before one is dropped
+        self._filler_playing = False
 
-    def speak(self, text: str) -> None:
-        """Speak and wait until finished or stopped (call it from a background thread)."""
-        self.stop()  # never two voices at once
-        stopped = self._stopped = threading.Event()
-        audio, rate = self._synthesize(speakable(text))
-        if len(audio) and not stopped.is_set():
-            self._play(audio, rate, stopped)
+    def speak(self, text: str, filler: bool = False) -> None:
+        """Speak after what is already queued, and wait until finished or stopped (from a background thread)."""
+        with self._line:
+            place, stops = self._tickets, self._stops
+            self._tickets += 1
+            if self._filler_playing:
+                self._stopped.set()  # "One moment." gives way to real words
+            while self._serving != place:
+                self._line.wait()
+            stopped = self._stopped = threading.Event()
+            self._filler_playing = filler
+        try:
+            if stops != self._stops:  # stop() was pressed while this waited
+                return
+            audio, rate = self._synthesize(speakable(text))
+            if len(audio) and not stopped.is_set():
+                self._play(audio, rate, stopped)
+        finally:
+            with self._line:
+                self._filler_playing = False
+                self._serving += 1
+                self._line.notify_all()
 
     def stop(self) -> None:
-        self._stopped.set()
+        with self._line:
+            self._stops += 1
+            self._stopped.set()
         if self._process and self._process.poll() is None:
             self._process.kill()
 
@@ -578,12 +739,13 @@ class VoiceSession:
     def __init__(self, recorder: Any = None, transcriber: Any = None, speaker: Any = None,
                  microphone: Any = None) -> None:
         self.microphone = microphone or Microphone()
-        self.recorder = recorder or Recorder(self.microphone.chunks)
+        self.recorder = recorder or Recorder(self.microphone.chunks, gate=SpeechGate())
         self.transcriber = transcriber or Transcriber()
         self.speaker = speaker or Speaker()
         self.events: queue.Queue[tuple[str, str]] = queue.Queue()
         self.stop_event = threading.Event()
         self.last_spoken = ""  # what Kairo said last, to recognize its own echo
+        self._said_while_thinking = ""  # "Let me check..." before the answer: its echo is Kairo's too
 
     @property
     def level(self) -> float:
@@ -602,12 +764,15 @@ class VoiceSession:
     def speak_then_listen(self, text: str) -> None:
         """Call mode: speak the answer while listening; talking over Kairo interrupts it."""
         self.stop_event.clear()
-        self.last_spoken = speakable(text)
+        self.last_spoken = f"{self._said_while_thinking} {speakable(text)}".strip()
+        self._said_while_thinking = ""
         self._start(self._speak_then_listen_worker, text)
 
-    def say(self, text: str) -> None:
-        """Say something short (like "One moment") without listening or reporting."""
-        self._start(self._say_worker, text)
+    def say(self, text: str, filler: bool = False) -> None:
+        """Say something short ("Let me check...", or a filler like "One moment") without listening.
+        It waits for what Kairo is already saying; a filler gives way to the next real words."""
+        self._said_while_thinking = f"{self._said_while_thinking} {speakable(text)}".strip()
+        self._start(self._say_worker, text, filler)
 
     def interrupt(self) -> None:
         """Stop speaking, but keep listening."""
@@ -636,9 +801,9 @@ class VoiceSession:
         self.events.put(("status", "listening"))
         self._record_and_transcribe(keep_mic_open=keep_mic_open)
 
-    def _say_worker(self, text: str) -> None:
+    def _say_worker(self, text: str, filler: bool = False) -> None:
         try:
-            self.speaker.speak(text)
+            self.speaker.speak(text, filler=filler)
         except VoiceError as error:
             self.events.put(("error", str(error)))
 
@@ -666,6 +831,10 @@ class VoiceSession:
                 return
             self.events.put(("status", "transcribing"))
             text = clean_transcript(self.transcriber.transcribe(audio))
+            turn = getattr(self.recorder, "last_turn", None)
+            if isinstance(turn, dict):  # for the log: how long you spoke, how long Whisper took, which language
+                turn.update(heard_ms=getattr(self.transcriber, "last_ms", 0), seconds=round(len(audio) / SAMPLE_RATE, 1),
+                            language=getattr(self.transcriber, "language", ""))
             if text and is_echo(text, self.last_spoken):
                 self._report("echo")  # the mic heard Kairo's own words: never send them as a question
             elif text:
@@ -693,18 +862,20 @@ def main() -> None:
     if "--download" in sys.argv:
         from faster_whisper.utils import download_model
 
-        print(f"Downloading {MODEL_NAME} from Hugging Face (one time)...")
-        print("Saved to:", download_model(MODEL_NAME))
+        for name in (GPU_MODEL, CPU_MODEL):
+            print(f"Downloading {name} from Hugging Face (one time)...")
+            print("Saved to:", download_model(name))
     elif "--test" in sys.argv:
         transcriber = Transcriber()
         transcriber.load()
-        print(f"Model loaded on the {transcriber.device}. Say something...")
+        print(f"{transcriber.model_name} loaded on the {transcriber.device}. Say something...")
         microphone = Microphone()
         try:
-            audio = Recorder(microphone.chunks).record_until_silence(threading.Event())
+            audio = Recorder(microphone.chunks, gate=SpeechGate()).record_until_silence(threading.Event())
         finally:
             microphone.close()
-        print("Heard:", "(nothing)" if audio is None else clean_transcript(transcriber.transcribe(audio)))
+        text = "(nothing)" if audio is None else clean_transcript(transcriber.transcribe(audio))
+        print(f"Heard ({transcriber.language}, {transcriber.last_ms} ms):", text)
 
 
 if __name__ == "__main__":
