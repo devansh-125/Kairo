@@ -62,7 +62,7 @@ def test_play_a_song_on_youtube_needs_no_card(chrome: FakeChrome) -> None:
     assert clicked["url"] == VIDEO and clicked["title"] == "You Are The One - YouTube"
     played = browser_logic.browser_media(1, "play")
     assert played == {"action": "play", "tab": 1, "playing": True, "muted": False, "time": 0, "duration": 245,
-                      "profile": "Personal"}
+                      "speed": 1, "fullscreen": False, "picture_in_picture": False, "profile": "Personal"}
     assert approvals.waiting() == []
 
 
@@ -135,7 +135,7 @@ def test_a_click_that_acts_as_me_makes_a_card(chrome: FakeChrome) -> None:
     assert approvals.describe(ticket).title == "Click “Subscribe” on youtube.com"
     approvals.approve(ticket.id, by="panel")
     assert chrome.did("click") == [{"tab": 1, "ref": "e3", "expect": {"ref": "e3", "kind": "button", "tag": "button",
-                                                                       "name": "Subscribe"}}]
+                                                                       "name": "Subscribe"}, "as_person": False}]
 
 
 def test_a_card_for_a_page_that_changed_does_nothing(chrome: FakeChrome) -> None:
@@ -356,7 +356,7 @@ def test_media_dry_run_changes_nothing(chrome: FakeChrome) -> None:
 
 @pytest.mark.parametrize(("action", "seconds", "message"), [
     ("next", 10, "Unknown action"), ("forward", 0, "seconds must be"), ("forward", 99999, "seconds must be"),
-    ("forward", True, "seconds must be"),
+    ("forward", True, "seconds must be"), ("eject", 10, "Unknown action"),
 ])
 def test_media_refuses_unknown_actions_and_odd_seconds(chrome: FakeChrome, action: str, seconds: int,
                                                        message: str) -> None:
@@ -367,14 +367,14 @@ def test_media_refuses_unknown_actions_and_odd_seconds(chrome: FakeChrome, actio
 
 
 def test_media_errors_reach_the_ai(chrome: FakeChrome) -> None:
-    """BR-30: a page without a video; and Chrome's autoplay rule."""
+    """BR-30, BR-36: a page without a video; and what Chrome lets only a person do, before I allowed it."""
     ask(browser_logic.browser_open, RESULTS)
     with pytest.raises(BrowserError, match="no video or song"):
         browser_logic.browser_media(1, "pause")
-    chrome.pages[VIDEO]["media"]["blocked"] = True
+    chrome.pages[VIDEO]["media"]["no_person"] = True
     ask(browser_logic.browser_open, VIDEO)
-    with pytest.raises(BrowserError, match="did not let Kairo start the sound"):
-        browser_logic.browser_media(2, "play")
+    with pytest.raises(BrowserError, match="Let Kairo act as a person"):
+        browser_logic.browser_media(2, "fullscreen")
 
 
 def test_kairo_shows_the_tab_it_works_in(chrome: FakeChrome) -> None:
@@ -539,3 +539,73 @@ def test_switch_dry_run_changes_nothing(my_tabs: FakeChrome) -> None:
     """BR-33"""
     answer = browser_logic.browser_switch_tab("gmail", dry_run=True)
     assert answer["dry_run"] is True and answer["would_switch_to"] == 100 and my_tabs.shown == 1
+
+
+
+# ---------- What Chrome lets only a person do (BR-36 to BR-38, D-41) ----------
+
+
+def test_full_screen_picture_in_picture_and_speed(chrome: FakeChrome) -> None:
+    """BR-36: the answer says the new state, so the AI can tell the user it worked."""
+    ask(browser_logic.browser_open, VIDEO)
+    assert browser_logic.browser_media(1, "fullscreen")["fullscreen"] is True
+    assert browser_logic.browser_media(1, "exit_fullscreen")["fullscreen"] is False
+    assert browser_logic.browser_media(1, "picture_in_picture")["picture_in_picture"] is True
+    assert browser_logic.browser_media(1, "speed", speed=1.5)["speed"] == 1.5
+    assert browser_logic.browser_media(1, "speed", speed=2, dry_run=True)["would"] == "play at 2x speed"
+
+
+@pytest.mark.parametrize("speed", [0.1, 4, True, "fast"])
+def test_odd_speeds_are_refused(chrome: FakeChrome, speed: object) -> None:
+    """BR-36"""
+    ask(browser_logic.browser_open, VIDEO)
+    with pytest.raises(BrowserError, match="speed must be"):
+        browser_logic.browser_media(1, "speed", speed=speed)
+
+
+def test_a_click_as_a_person_goes_to_chrome_as_one(chrome: FakeChrome) -> None:
+    """BR-37: the same element check; the extension clicks through the debugger."""
+    ask(browser_logic.browser_open, RESULTS)
+    ask(browser_logic.browser_click, 1, "e2", as_person=True)
+    assert chrome.did("click")[0]["as_person"] is True
+
+
+def test_a_click_as_a_person_keeps_every_rule(chrome: FakeChrome) -> None:
+    """BR-37: Subscribe still waits for my card (which says it is a real click); Buy is still refused."""
+    ask(browser_logic.browser_open, RESULTS)
+    answer = ask(browser_logic.browser_click, 1, "e3", as_person=True)
+    assert answer["needs_approval"] is True and chrome.did("click") == []
+    ticket = approvals.get(answer["ticket"])
+    assert "As a person: a real mouse click, through Chrome's debugger" in approvals.describe(ticket).lines
+    approvals.approve(ticket.id, by="panel")
+    assert chrome.did("click")[0]["as_person"] is True
+    with pytest.raises(WebRuleError, match="never buys"):
+        ask(browser_logic.browser_click, 1, "e4", as_person=True)
+
+
+def test_scroll_like_the_mouse_wheel(chrome: FakeChrome) -> None:
+    """BR-38: on screen, in front; the AI hears when it reached the bottom."""
+    ask(browser_logic.browser_open, RESULTS)
+    ask(browser_logic.browser_open, CONTACT)
+    answer = browser_logic.browser_scroll(1, "bottom")
+    assert answer == {"scrolled": "bottom", "tab": 1, "at_top": False, "at_bottom": True, "profile": "Personal"}
+    assert chrome.scrolled == [(1, "bottom")] and chrome.shown == 1
+
+
+def test_scroll_refuses_odd_directions_and_dry_run_moves_nothing(chrome: FakeChrome) -> None:
+    """BR-38"""
+    ask(browser_logic.browser_open, RESULTS)
+    with pytest.raises(BrowserError, match="Unknown direction"):
+        browser_logic.browser_scroll(1, "sideways")
+    assert browser_logic.browser_scroll(1, "down", dry_run=True)["would"] == "scroll down in tab 1"
+    assert chrome.scrolled == []
+
+
+
+def test_needs_a_person_never_looks_like_the_videos_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BR-39: today's bug. An older extension passed page.js's answer on, and Kairo read it as "paused, not full
+    screen" with no reason. Now it is an error that says why."""
+    answer = {"needs_person": True, "why": "Chrome lets only a person turn on full screen.", "profile": "Personal"}
+    monkeypatch.setattr(browser_logic.browser_bridge, "send", lambda *arguments, **options: answer)
+    with pytest.raises(BrowserError, match="only a person turn on full screen.*did not act as a person"):
+        browser_logic.browser_media(1, "fullscreen")

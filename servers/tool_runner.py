@@ -14,12 +14,12 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
-from agent import killswitch
+from agent import current_question, killswitch
 from agent.activity_log import log_event
 from servers.path_safety import PathNotAllowedError
 
-# When this server process started. Each question starts its own servers, so a server that
-# started before the latest kill-switch press belongs to a stopped question (D-31).
+# When this server process started. Each question (or each voice call, D-43) starts its own servers,
+# so a server that started before the latest kill-switch press belongs to stopped work (D-31).
 STARTED = datetime.now()
 STALE_SERVER = "This question was stopped by the kill switch, so nothing was done. Ask again."
 
@@ -77,3 +77,33 @@ def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,
         raise ToolError(reason) from error
     log("waiting" if result.get("needs_approval") else "ok", summarize(result))
     return result
+
+
+def option_from(arguments: list[str], name: str) -> str:
+    """The value after "--name" in the command line, or "" (started by hand)."""
+    flag = f"--{name}"
+    return arguments[arguments.index(flag) + 1] if flag in arguments[:-1] else ""
+
+
+def question_reader(server: str, arguments: list[str]) -> Callable[[], str]:
+    """How a server learns which question a tool call belongs to (D-25, D-32, D-37).
+
+    "--request <id>": the server lives for one question, so the id never changes.
+    "--call <id>": a voice call, where one set of servers answers every question (D-43): the id is
+    read from the call's board at each tool call. If the board cannot be read, the tool is logged and
+    refused before it does anything, because a lost id would hide a card or lose a private-data mark.
+    "" when started by hand (the MCP Inspector, tests).
+    """
+    call = option_from(arguments, "call")
+    if not call:
+        request = option_from(arguments, "request")
+        return lambda: request
+
+    def from_the_board() -> str:
+        try:
+            return current_question.current(call)
+        except current_question.NoQuestion as error:
+            log_event("tool", server=server, status="error", summary=str(error))
+            raise ToolError(str(error)) from error
+
+    return from_the_board

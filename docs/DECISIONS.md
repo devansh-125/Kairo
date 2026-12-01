@@ -181,6 +181,90 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-43: A fast voice: streaming, on my GPU, Claude stays the brain (2026-11-30)
+- **Decision:** Rebuild calls as a streaming pipeline that runs on my laptop's RTX 3070 Ti (8 GB):
+  1. **Echo cancel against everything the laptop plays** (YouTube and Kairo's own voice), not only Kairo.
+  2. **Silero VAD** (the neural speech detector already inside faster-whisper) decides "a person is talking"
+     and the end of a turn in ~0.4 s, instead of loudness and a fixed 1.2 s wait.
+  3. **Whisper large-v3-turbo on the GPU**, multilingual (Hindi + English), with recent words as hints.
+  4. **Claude stays the brain**, but ONE warm Claude Code session for the whole call, its answer streamed;
+     a **fast lane** answers "pause", "next", "volume up", "full screen" without the AI (harmless tools only).
+  5. **Kokoro voice on the GPU**, spoken sentence by sentence while Claude is still writing.
+  Then the "Wake up Kairo" wake word opens this call. Built in stages, each measured (time to first word).
+- **Other options:** cloud ears and voice (Deepgram + ElevenLabs/Cartesia: most accurate, pay per minute, call
+  audio leaves the laptop); a speech-to-speech model (OpenAI Realtime / Gemini Live: fastest, but the brain
+  would no longer be Claude, so Kairo's tools, cards and rules would need rebuilding); keep today's voice.
+- **Why:** Measured on 2026-11-30: many "questions" were the YouTube video on my speakers ("Please subscribe
+  to the channel"); `small.en` ran on the CPU (the GPU lacked NVIDIA's runtime files), English-only, so
+  Hinglish became nonsense; the brain took a median 6 s even with no tool (12 s with tools), because it
+  restarted Claude Code and 4 tool servers for every question. My choice: local, free, private, Hinglish.
+- **Trade-off:** About 3 GB of downloads (NVIDIA runtime, Whisper turbo, Kokoro) and GPU memory while Kairo
+  runs. The warm session means a question's id can no longer reach the tool servers through their start-up
+  (`--request`), so it must reach them another way. Claude still needs seconds when it uses tools.
+- **Stage 3, the warm brain (built 2026-11-30):** `LiveBrain` (agent/brain.py) starts ONE Claude Code when
+  the call starts (`--input-format stream-json --output-format stream-json`), with the same locks as every
+  question. Each question is one more JSON line on its input. Details:
+  - **How each question's id reaches the servers:** the servers start with `--call <id>` and read the
+    current question's id from the call's **board**, a tiny file in `%LOCALAPPDATA%\Kairo\calls`
+    (agent/current_question.py) that brain.py rewrites before each question. So cards, the bulk limit
+    and the private-data rule still belong to ONE question. If the board cannot be read, the tool refuses
+    before doing anything (fail closed). Other options: one id for the whole call (simpler, but the bulk
+    limit would count the whole call, and cards would come back with later answers); passing the id
+    through the AI (never: the AI could fake it).
+  - **The conversation id is chosen by Kairo** (`--session-id <uuid>`), so the servers know it from the
+    start; a restart uses `--resume`. Claude Code refuses both mistakes ("already in use", "No conversation
+    found"), so Kairo tracks whether a question was ever sent, and once starts anew on "No conversation found".
+  - **`--system-prompt-snapshot off`** for calls: Claude Code freezes a conversation's first system prompt,
+    so a call after typed chat would have lost the spoken style.
+  - **Words before a tool are said at once** ("Let me check your battery."), and they replace the canned
+    "One moment". Kairo's voice now queues sentences in order and never cuts its own sentence; only a
+    filler gives way. Real streaming of the answer, sentence by sentence, comes with Kokoro (stage 4).
+  - **Measured** with the real Claude Code: "Hi Kairo" 4.9 s → 1.2 s; battery 5.4 s → first words 1.0 s,
+    answer 2.2 s; disk space → first words 0.9 s, answer 2.1 s. Typed chat still starts a new Claude Code
+    per question (an always-running brain for a panel that is idle most of the day was not worth it yet).
+
+### D-42: Chrome must run exactly Kairo's extension version; from 0.5.0 Kairo updates it itself (2026-11-30)
+- **Decision:** The extension's hello carries its version; the bridge writes it into its registration file;
+  before EVERY command, `browser_bridge.send` compares it with `browser_extension/manifest.json`. The same:
+  go on. Older but 0.5.0 or newer: Kairo sends `reload`; the extension answers, then reloads itself from
+  this PC (`chrome.runtime.reload()`); Kairo waits up to 15 seconds for the new bridge and sends the command
+  there. Older than 0.5.0 (or unknown): nothing is sent, and the answer says exactly what I click, once.
+- **Other options:** remember to reload by hand after each change (it failed today: no one noticed for a
+  whole call); a warning but go on anyway (a mix fails silently, like today's "paused"); Chrome Web Store
+  auto-updates (only for the published extension, and only every few hours).
+- **Why:** Today's bug: page.js (read fresh from disk each time) and background.js (loaded once) were from
+  different versions, and full screen "failed" with no reason. A version handshake makes a mix impossible.
+- **Trade-off:** Every browser tool stops until an extension older than 0.5.0 is reloaded once. The reload
+  takes a few seconds the first time after each update, and closes the extension's options page.
+
+### D-41: "Act as a person": Chrome's debugger, optional, for what Chrome lets only a person do (2026-11-30)
+- **Decision:** Chrome lets only a REAL person turn on full screen, start picture-in-picture, or start sound
+  on a page nobody clicked ("user activation"), and some buttons ignore clicks made by a script. Kairo's
+  clicks come from a script (`isTrusted = false`), so Chrome quietly refused: Kairo clicked YouTube's real
+  "Full screen (f)" button twice and nothing happened. Now the extension has an OPTIONAL `debugger`
+  permission that I allow once on its options page ("3. Let Kairo act as a person"). Kairo always tries
+  the normal way first; only when the page answers "needs a person" does it attach Chrome's debugger to
+  that ONE tab for ONE action, then detach at once:
+  - **full screen, picture-in-picture, sound:** one moment of "a person just acted" (`Runtime.evaluate`
+    of the constant `0` with `userGesture: true`); the page's own code then presses the player's own
+    Full screen button (so YouTube keeps its controls), or uses the video itself;
+  - **`browser_click(as_person=true)`:** a real mouse click (move, press, release) at the element's middle,
+    after page.js checked that nothing covers it (a pop-up on top would get the click instead).
+  The same rules as every click: Subscribe still needs a card, Buy is still refused. Also new, without the
+  debugger: `browser_media` speed and exit full screen / picture-in-picture, and `browser_scroll`.
+- **Other options:** real Windows input from Kairo's Python side (SendInput: moves MY mouse, presses keys
+  on whatever window is in front, and a wrong window gets the click; no permission, but riskier);
+  keyboard shortcuts like YouTube's F (one site only, and a letter can mean "delete" on another site, like
+  Gmail's #); the debugger attached all the time (the bar would never go away, and the page could use the
+  "person" moments whenever it liked); leave it to me ("press F").
+- **Why:** My choice: "write the capabilities". The debugger is Chrome's own channel for this (test tools
+  like Puppeteer use it), its input stays inside that one tab, and I see the bar each time.
+- **Trade-off:** The debugger is a powerful permission (the Web Store asks why: `STORE.md` explains), so it
+  is optional, used for one action at a time, and only two kinds of commands are ever sent. Chrome's bar
+  "Kairo started debugging this browser" flashes during each such action. For the few seconds after a
+  "person" moment, the page itself could also use it (for example to open a pop-up), so it is given only
+  right before Kairo's own action uses it.
+
 ### D-40: Kairo may switch to ANY of my tabs, but reads and acts only in its own (2026-11-30)
 - **Decision:** `browser_switch_tab` shows any tab of my Chrome profile, like me pressing Ctrl+Tab:
   "next", "previous", "first", "last", a position ("3"), or words from the tab's name or address

@@ -1,6 +1,6 @@
 """Smoke tests: build the real desktop app windows (hidden) with a FAKE brain, and check what they show.
 
-Cases D-05, C-01 to C-04, A-01 to A-03 and AP-20 to AP-25 in TEST_CASES.md. No real Claude
+Cases D-05, C-01 to C-04, A-01 to A-03, AP-20 to AP-25 and WB-11 to WB-12 in TEST_CASES.md. No real Claude
 is ever called, and approval tests delete only in a temporary sandbox with a fake Recycle Bin.
 """
 
@@ -8,9 +8,10 @@ import gc
 import json
 import os
 import queue
+import threading
 import time
 import tkinter as tk
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -191,6 +192,7 @@ class FakeVoice:
         self.error = error
         self.spoken: list[str] = []   # answers spoken in a call
         self.said: list[str] = []     # short things like "One moment."
+        self.fillers = 0              # ...how many of them were fillers (they may be cut short)
         self.listens = 0
         self.stops = 0
         self.interrupts = 0
@@ -215,8 +217,9 @@ class FakeVoice:
         self.events.put(("status", "speaking"))
         self.listen(keep_mic_open=True)
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, filler: bool = False) -> None:
         self.said.append(text)
+        self.fillers += filler
 
     def interrupt(self) -> None:
         self.interrupts += 1
@@ -304,6 +307,72 @@ def test_slow_answer_gets_a_filler(root: tk.Toplevel, monkeypatch: pytest.Monkey
     chat.set_mode("call")
     wait_until(root, lambda: fake.spoken == ["Found it."])
     assert fake.said and fake.said[0] in chat_view_module.FILLERS
+    assert fake.fillers == 1  # marked as a filler, so the answer may cut it short (WB-13)
+
+
+class FakeLiveBrain:
+    """A pretend warm brain for a call (D-43). A "battery" question first says "Let me check your
+    battery." (like Claude before a tool), then the tool takes 0.6 s."""
+
+    def __init__(self, session_id: str | None) -> None:
+        self.session_id = session_id
+        self.started = threading.Event()
+        self.asked: list[str] = []
+        self.closed = False
+
+    def start(self) -> None:
+        self.started.set()
+
+    def ask(self, question: str, on_progress: Callable[[str], None] | None = None) -> Reply:
+        self.asked.append(question)
+        if "battery" in question and on_progress:
+            on_progress("Let me check your **battery**.")
+            time.sleep(0.6)
+        return Reply("It is full.", "call-session")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_call_keeps_one_warm_brain(root: tk.Toplevel) -> None:
+    """WB-11: the call starts its brain at once and in the same conversation, every question uses it,
+    "new chat" starts a fresh one, and hanging up closes it. Typed chat's brain is not used in the call."""
+    brains: list[FakeLiveBrain] = []
+    cold: list[str] = []
+    fake = FakeVoice(heard=["hello", "and now?"])
+    chat = ChatView(root, lambda question, session_id, spoken=False: cold.append(question) or Reply("cold", "s"),
+                    voice_factory=lambda: fake,
+                    call_brain=lambda session_id: brains.append(FakeLiveBrain(session_id)) or brains[-1])
+    chat.session_id = "typed-chat"
+    chat.set_mode("call")
+    assert [brain.session_id for brain in brains] == ["typed-chat"]
+    wait_until(root, lambda: brains[0].started.is_set())
+    wait_until(root, lambda: len(fake.spoken) == 2 and not chat.busy)
+    assert brains[0].asked == ["hello", "and now?"] and cold == []
+    assert chat.session_id == "call-session"
+    chat.new_chat()
+    assert brains[0].closed and [brain.session_id for brain in brains] == ["typed-chat", None]
+    chat.end_call()
+    assert brains[1].closed and chat.live is None
+
+
+def test_kairo_says_what_it_is_doing_before_the_answer(root: tk.Toplevel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """WB-12: "Let me check your battery." is said and shown while the tool runs, before the answer,
+    and no "One moment" filler comes after it."""
+    import interfaces.chat_view as chat_view_module
+
+    monkeypatch.setattr(chat_view_module, "FILLER_AFTER_MS", 300)
+    fake = FakeVoice(heard=["what's my battery?"])
+    events: list[tuple[str, str]] = []
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("cold", "s"), voice_factory=lambda: fake,
+                    call_brain=FakeLiveBrain)
+    chat.on_call_event = lambda kind, text: events.append((kind, text))
+    chat.set_mode("call")
+    wait_until(root, lambda: fake.spoken == ["It is full."])
+    assert fake.said == ["Let me check your battery."] and fake.fillers == 0  # markdown gone, no filler
+    assert [text for kind, text in events if kind == "kairo"] == ["Let me check your battery.", "It is full."]
+    shown = transcript(chat)
+    assert shown.index("Let me check your battery.") < shown.index("It is full.")
 
 
 def test_mute_and_interrupt(root: tk.Toplevel) -> None:
@@ -540,6 +609,19 @@ def test_any_error_while_showing_an_answer_never_leaves_the_chat_on_wait(
     chat.submit("hi")
     wait_until(root, lambda: not chat.busy)
     assert chat.send_button.cget("text") == "Send  ➤"
+
+
+def test_a_bug_while_asking_never_leaves_the_chat_on_wait(root: tk.Toplevel, temporary_activity_log: Path) -> None:
+    """AP-36: any bug while asking (not only a BrainError) is shown and logged, and typing works again.
+    Real case, 2026-11-30: the note about a done hand-over card crashed with a TypeError (AP-35)."""
+    def buggy_brain(question: str, session_id: str | None) -> Reply:
+        raise TypeError("object of type 'bool' has no len()")
+
+    chat = ChatView(root, buggy_brain)
+    chat.submit("go on")
+    wait_until(root, lambda: not chat.busy)
+    assert "unexpected problem (TypeError" in transcript(chat)
+    assert '"panel_error"' in temporary_activity_log.read_text(encoding="utf-8")
 
 
 def test_in_a_call_a_card_that_cannot_be_shown_never_breaks_the_call_or_hanging_up(

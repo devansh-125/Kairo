@@ -33,13 +33,14 @@ def chrome(monkeypatch: pytest.MonkeyPatch) -> FakeChrome:
 
 
 async def test_every_tool_and_its_level() -> None:
-    """BR-18: twelve tools; only hand_over makes a card by itself, so it is DANGEROUS."""
+    """BR-18: thirteen tools; only hand_over makes a card by itself, so it is DANGEROUS."""
     async with Client(mcp) as client:
         tools = {tool.name: tool.meta["kairo_level"] for tool in (await client.list_tools()).tools}
     assert tools == {"browser_profiles": "READ", "browser_tabs": "READ", "browser_read": "READ",
                      "browser_open": "WRITE", "browser_search": "WRITE", "browser_click": "WRITE",
-                     "browser_type": "WRITE", "browser_switch_tab": "WRITE", "browser_show": "WRITE",
-                     "browser_media": "WRITE", "browser_close": "WRITE", "browser_hand_over": "DANGEROUS"}
+                     "browser_type": "WRITE", "browser_scroll": "WRITE", "browser_switch_tab": "WRITE",
+                     "browser_show": "WRITE", "browser_media": "WRITE", "browser_close": "WRITE",
+                     "browser_hand_over": "DANGEROUS"}
 
 
 async def test_show_and_media_through_mcp(chrome: FakeChrome, temporary_activity_log: Path) -> None:

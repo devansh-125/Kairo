@@ -95,12 +95,13 @@ Windows Credential Manager, never in code and never on my servers.
 | `browser_tabs` | Kairo's own tabs (the purple "Kairo" group), and which one is showing | READ | 10 | ✅ |
 | `browser_open` | Opens a page in a new tab of the Kairo group in my own Chrome, in front. After private data: a new site, or an address with text in it, needs a card (D-37), except trusted sites (YouTube, Google Search, Wikipedia) and bare home pages (D-38) | WRITE | 10 | ✅ |
 | `browser_read` | The page's text and numbered elements, one short line each, no ads; `find=` for only matching lines; untrusted data; counts as private data unless the site is trusted (D-37, D-38); says when a login, code or captcha needs me | READ | 10 | ✅ |
-| `browser_click` | Clicks one element. Send, post, delete, log in, subscribe, submit a form: a card. Buy, pay, checkout: refused (D-37) | WRITE | 10 | ✅ |
+| `browser_click` | Clicks one element, with a purple box first. `as_person`: a real mouse click through Chrome's debugger, for buttons that only answer a person (D-41). Send, post, delete, log in, subscribe, submit a form: a card. Buy, pay, checkout: refused (D-37) | WRITE | 10 | ✅ |
+| `browser_scroll` | Scrolls a Kairo tab on screen: down, up, top, bottom; says when it reached the top or bottom; dry_run | WRITE | 10 | ✅ |
 | `browser_type` | Types into one field, letter by letter on screen (text only as a length in the log). Never passwords, codes or card fields. After private data, or Enter outside a search box: a card (D-37) | WRITE | 10 | ✅ |
 | `browser_search` | Searches a site like a person, on screen: opens it, types into its search box, Enter. Same cards as open and type (D-39); dry_run | WRITE | 10 | ✅ |
 | `browser_switch_tab` | Switches to ANY of my tabs: next, previous, a number, or words from its name. Only shows it; the AI hears the site, never my tab names (D-40); dry_run | WRITE | 10 | ✅ |
 | `browser_show` | Switches to one of Kairo's tabs by its number and brings Chrome to the front (D-39); dry_run | WRITE | 10 | ✅ |
-| `browser_media` | Play, pause, skip forward or back, restart, mute the video in a Kairo tab; answers playing, time, length (D-39); dry_run | WRITE | 10 | ✅ |
+| `browser_media` | Play, pause, skip forward or back, restart, mute, speed, full screen, picture-in-picture for the video in a Kairo tab; answers its state (D-39). What Chrome lets only a person do goes through its debugger once I allowed it (D-41); dry_run | WRITE | 10 | ✅ |
 | `browser_close` | Closes one of Kairo's tabs | WRITE | 10 | ✅ |
 | `browser_hand_over` | "Your turn in Chrome": a card for a login, 2FA, captcha or verification; Approve = done, and Kairo goes on (D-37) | DANGEROUS | 10 | ✅ |
 

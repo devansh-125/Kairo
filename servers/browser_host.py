@@ -10,7 +10,8 @@ Kairo's key (in %LOCALAPPDATA%\\Kairo\\browser, which Kairo's tools never open) 
 programs (KAIRO_SCRIPTS, KAIRO_MODULES, checked from the caller's process). So every action goes through
 Kairo's rules, and no other program can drive my Chrome through the bridge. It also checks that Chrome
 started it for the Kairo extension (the origin Chrome passes in).
-It announces itself with one small file there (profile name and pipe), removed when Chrome closes.
+It announces itself with one small file there (profile name, pipe, and the extension's version, so Kairo
+can keep the extension in step with itself, D-42), removed when Chrome closes.
 While the kill switch is on, it refuses every command (D-31).
 Tests: BR-15, BR-17, BR-21 and BR-24 in TEST_CASES.md.
 """
@@ -98,6 +99,7 @@ class Bridge:
     def __init__(self, to_chrome: BinaryIO) -> None:
         self.to_chrome = to_chrome
         self.profile = ""
+        self.version = ""  # the extension's version, from its hello
         self._lock = threading.Lock()
         self._next_id = 0
         self._waiting: dict[int, threading.Event] = {}
@@ -118,9 +120,10 @@ class Bridge:
         return self._replies.pop(number)
 
     def on_message(self, message: dict[str, Any]) -> None:
-        """A message from the extension: its hello (with the profile's name), or a reply."""
+        """A message from the extension: its hello (the profile's name and the extension's version), or a reply."""
         if message.get("type") == "hello":
             self.profile = str(message.get("profile") or "Chrome")[:60]
+            self.version = str(message.get("version") or "")[:20]
         elif message.get("type") == "reply" and message.get("id") in self._waiting:
             self._replies[message["id"]] = message
             self._waiting.pop(message["id"]).set()
@@ -196,11 +199,11 @@ def _answer(bridge: Bridge, connection: Any) -> None:
 # ---------- Announcing it to Kairo ----------
 
 
-def register(pipe: str, profile: str) -> Path:
+def register(pipe: str, profile: str, version: str = "") -> Path:
     """One small file per connected profile: Kairo reads these to find its Chrome profiles."""
     path = bridge_dir() / f"{os.getpid()}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"pid": os.getpid(), "pipe": pipe, "profile": profile,
+    path.write_text(json.dumps({"pid": os.getpid(), "pipe": pipe, "profile": profile, "version": version,
                                 "since": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
     return path
 
@@ -228,7 +231,7 @@ def main() -> None:
         while (message := read_message(sys.stdin.buffer)) is not None:
             bridge.on_message(message)
             if message.get("type") == "hello":
-                announced = register(pipe, bridge.profile)
+                announced = register(pipe, bridge.profile, bridge.version)
     finally:
         stopping.set()
         if announced:

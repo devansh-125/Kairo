@@ -476,3 +476,74 @@ What I did. What broke. What I learned. What is next.
   version and no reload button (both live only on chrome://extensions). Now the options page shows
   "Running version ..." and a "Load the newest Kairo" button (`chrome.runtime.reload()`). Because Chrome
   reads an unpacked extension's options page from disk, a refresh (F5) was enough to get the new page.
+- **Full screen did nothing (D-41).** In a call I said "make it full screen". The log showed Kairo found
+  YouTube's real "Full screen (f)" button and clicked it, twice, "ok" both times, and nothing happened.
+  Chrome's "user activation" rule: full screen, picture-in-picture and sound on an unclicked page need a
+  REAL person's click or key just before, and Chrome can tell a script's click (`isTrusted = false`).
+  The AI then guessed "Chrome doesn't let me", which was right this time, but only by luck. Fix: an
+  optional "Act as a person" permission (Chrome's debugger), used only when the page answers "needs a
+  person", for one action, then let go. Tested in Node with the real page.js and background.js: the
+  debugger is never touched for play or speed, is always let go even after an error, and a real click
+  never fires when a pop-up covers the button.
+- **Lesson.** "Clicked" is not "done". A click that returns ok can still change nothing. The media tool
+  answers with the video's real state (fullscreen: true/false), so the AI can say what really happened.
+- **"Full screen still didn't turn on, and Chrome didn't say why" (D-42).** I asked Kairo to test it. The
+  log said `browser_media fullscreen` was "ok" and the video "paused", while it was playing. A harmless
+  probe (`speed 1`) failed with "non-finite", which only the OLD background.js (0.3.0) causes. So Chrome
+  was running a MIX: page.js is read fresh from disk at every injection (the new one, which correctly
+  answered "needs a person"), but background.js only changes when the extension reloads (the old one,
+  which did not know that answer and passed it on as the video's state: no "playing", no "fullscreen").
+  And my new "Allow" button could not work either: an extension cannot ask for a permission its LOADED
+  manifest does not list, and the button swallowed Chrome's error.
+- **Fix: Chrome must run exactly Kairo's extension version.** The extension's hello already carried its
+  version; now the bridge writes it into its registration, and every command first compares it with
+  `browser_extension/manifest.json`. Older than 0.5.0: nothing is sent, and the AI is told exactly what
+  I click (once). From 0.5.0: Kairo sends `reload`, the extension answers and reloads itself, and Kairo
+  waits for the new bridge, so later updates need no clicks at all. Also: the media tool never treats
+  "needs a person" as a state again, and the Allow button shows Chrome's error.
+- **Lesson.** Two parts that update differently (a file read at each use, a file loaded once) can drift
+  apart. The fix is not "remember to reload", it is a version handshake that refuses a mix.
+
+## 2026-11-30 (evening: "slow, and it misunderstands me"; the fast voice, stage 1, D-43)
+- **Measured before changing anything.** 129 spoken questions in my log: the brain alone took a median
+  6 s with no tool (12 s with tools), because every question started Claude Code and 4 tool servers from
+  zero. Many "questions" were not me at all: the YouTube video on my speakers ("Please subscribe to the
+  channel") or Whisper looping on noise ("bread piece, bread piece, bread piece").
+- **The GPU was never used.** My laptop has an RTX 3070 Ti, but Whisper's engine (ctranslate2 4.9) needs
+  NVIDIA's cuBLAS 12 and cuDNN 9 files. Without them the GPU test HUNG for minutes (not even an error).
+  The newest `nvidia-cublas-cu12` has no Windows build; 12.8 does. Now `use_nvidia_runtime()` tells
+  Windows where the files are, and the GPU is tried in a helper thread with a time limit.
+- **Stage 1, the ears:** large-v3-turbo on the GPU (Hindi + English): ~0.44 s per sentence, against ~1.8 s+
+  for small.en on the CPU. "Make the video full screen." is now heard exactly (it was "you can follow the
+  screen in the video"). Silero VAD (already inside faster-whisper) judges "a person is talking": 0% for
+  silence and hum, and the turn ends after 0.8 s instead of 1.2 s. Loops and "nobody spoke" text are dropped.
+- **A bug found by a test, not by me.** To judge the newest 0.1 s (1,600 samples), the gate took 4 windows of
+  512 = 2,048 samples, so a window from the piece before leaked in, and speech "ended" one piece late.
+- **Next stages (D-43):** echo cancel against everything the laptop plays (the video problem), one warm Claude
+  session with streamed answers, Kokoro's voice sentence by sentence, the fast lane, then "Wake up Kairo".
+
+## 2026-11-30 (late: the warm brain for calls, stage 3 of D-43)
+- **Where the brain's seconds went.** Timed the same question three ways: a new Claude Code per question
+  took 2.8 to 3.6 s just to START (Claude Code plus Kairo's 4 tool servers), before the model even began.
+  One Claude Code kept running for the call (stream-json in and out) answered "Hi Kairo" in 1.2 s (was 4.9 s)
+  and the battery in 2.2 s (was 5.4 s). Starting it when the call starts hides the start-up behind my first
+  sentence.
+- **The catch: a question's id rode on the servers' command line** (`--request <id>`), and warm servers
+  start only once. The id still matters: cards come back with their own answer, the 20-change limit counts
+  one question, and the private-data rule marks one question. Now each call has a "board" file the servers
+  read at each tool call; if it is missing they refuse before doing anything. A real run proved it: in a
+  call, read_file's private-data mark carried that question's id and was linked to the call's conversation.
+- **Claude Code's session gotchas, found by trying them first:** resuming an id it never saved fails ("No
+  conversation found"), and starting a new conversation with an id it already has fails ("already in use").
+  The error is in the result's `errors` list, not in `result`. And by default it FREEZES a conversation's first
+  system prompt: a call after typed chat would have lost the "short spoken answers" style. Calls turn that off.
+- **"Let me check your battery." while the tool runs.** Claude writes that sentence ~1 s in, and its tool
+  takes another second. The call now says it at once instead of the canned "One moment". Kairo's voice used
+  to STOP whatever it was saying when it had something new to say; now sentences wait in line (only a
+  filler gives way), so the answer never cuts off the "Let me check..." sentence.
+- **A real bug, caught by a new test.** The test approved a "your turn in Chrome" card and asked again. Kairo
+  crashed writing its note about the card: it expected the list of files a delete returns, but a hand-over
+  returns just `done: True` (`len(True)`). In the panel, that crash would have killed the answer's thread and
+  left the chat on "Wait..." right after my hand-over. Fixed, with its own test (AP-35).
+  And a second guard: any unexpected error while asking is now shown and logged, so the chat can never be
+  left on "Wait..." by a bug like this again (AP-36).

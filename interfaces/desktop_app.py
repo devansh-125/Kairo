@@ -28,6 +28,7 @@ from typing import Any
 
 from agent import killswitch
 from agent.activity_log import log_event, log_file
+from agent.brain import LiveBrain
 from agent.trash import purge_old_trash, trash_dir
 from config import KILL_SWITCH_KEY, PROJECT_ROOT
 from interfaces.call_view import CallView
@@ -243,7 +244,8 @@ class KairoApp:
         self.tabs = ttk.Notebook(root, takefocus=False)
         self.tabs.pack(fill="both", expand=True, padx=pad)
         fakes = {"ask_function": ask_function, "voice_factory": voice_factory}  # tests pass fakes; real use passes none
-        self.chat = ChatView(self.tabs, **{name: fake for name, fake in fakes.items() if fake is not None})
+        warm = {} if ask_function else {"call_brain": LiveBrain}  # real calls keep one warm brain (D-43)
+        self.chat = ChatView(self.tabs, **{name: fake for name, fake in fakes.items() if fake is not None}, **warm)
         self.activity = ActivityView(self.tabs)
         self.tabs.add(self.chat, text="Chat")
         self.tabs.add(self.activity, text="Activity")

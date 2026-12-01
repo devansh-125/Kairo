@@ -4,7 +4,7 @@
 // WHAT may be clicked or typed lives in Kairo's own code (agent/web_rules.py), never here.
 (() => {
   // A page opened before the extension was updated may still hold the old tools: replace them.
-  const VERSION = 3;
+  const VERSION = 4;
   if (globalThis.__kairo && globalThis.__kairo.version === VERSION) return;
 
   // A random attribute name for each page, so a page cannot plant fake element numbers in advance.
@@ -258,7 +258,20 @@
     return {
       playing: !media.paused && !media.ended, muted: media.muted, time: Math.round(media.currentTime),
       duration: Number.isFinite(media.duration) ? Math.round(media.duration) : null,
+      fullscreen: Boolean(document.fullscreenElement), picture_in_picture: document.pictureInPictureElement === media,
+      speed: media.playbackRate,
     };
+  }
+
+  // ---------- What Chrome lets only a PERSON start (D-41) ----------
+  // Full screen, picture-in-picture and sound on a page nobody clicked need a real click or key press just
+  // before ("user activation"). Kairo's script clicks are not real, so Chrome refuses them. Then the page
+  // answers { needs_person } and background.js gives Chrome one real moment through its debugger, and asks again.
+
+  class NeedsPerson extends Error {}
+
+  function aPersonJustActed() {
+    return Boolean(navigator.userActivation && navigator.userActivation.isActive);
   }
 
   async function play(media) {
@@ -270,8 +283,7 @@
       await Promise.race([started, waited]);  // a slow video: report how it is after 5 seconds
     } catch (error) {
       if (error && error.name === "NotAllowedError") {
-        throw new Error("Chrome did not let Kairo start the sound, because nobody has clicked on this page yet. " +
-                        "Use media_control with play_pause (the media key counts as the user), or ask the user to press play.");
+        throw new NeedsPerson("Chrome lets only a person start the sound on a page nobody has clicked yet.");
       }
       throw error;
     } finally {
@@ -279,19 +291,95 @@
     }
   }
 
-  async function media(action, seconds) {
+  async function until(check, ms) {
+    const end = Date.now() + ms;
+    while (!check() && Date.now() < end) await wait(50);
+  }
+
+  // The player's own Full screen button (YouTube: "Full screen (f)"), the nearest one around the video, so the
+  // player keeps its controls in full screen. None: the video itself goes full screen.
+  function fullscreenButton(media) {
+    let around = media.parentElement;
+    for (let level = 0; around && level < 8; level += 1, around = around.parentElement) {
+      for (const button of around.querySelectorAll("button, [role='button']")) {
+        const words = ["aria-label", "title", "data-title-no-tooltip"].map((name) => button.getAttribute(name) || "").join(" ");
+        if (/full ?screen/i.test(words) && !/exit/i.test(words)) return button;
+      }
+    }
+    return null;
+  }
+
+  async function fullscreen(media) {
+    if (document.fullscreenElement) return;
+    if (!aPersonJustActed()) throw new NeedsPerson("Chrome lets only a person turn on full screen.");
+    const button = fullscreenButton(media);
+    if (button) button.click();
+    else await media.requestFullscreen();
+    await until(() => document.fullscreenElement, 1500);
+    if (!document.fullscreenElement) throw new Error("The page did not go full screen. The user can press F.");
+  }
+
+  async function pictureInPicture(media) {
+    if (document.pictureInPictureElement === media) return;
+    if (media.tagName !== "VIDEO") throw new Error("Picture-in-picture works only for a video, not a song.");
+    if (!aPersonJustActed()) throw new NeedsPerson("Chrome lets only a person start picture-in-picture.");
+    await media.requestPictureInPicture();
+  }
+
+  async function media(action, seconds, speed) {
     const found = mainMedia();
     if (!found) throw new Error("There is no video or song on this page. Open the video's page first.");
     const end = Number.isFinite(found.duration) ? found.duration : Infinity;
-    if (action === "play") await play(found);
-    else if (action === "pause") found.pause();
-    else if (action === "forward") found.currentTime = Math.min(end, found.currentTime + seconds);
-    else if (action === "back") found.currentTime = Math.max(0, found.currentTime - seconds);
-    else if (action === "restart") { found.currentTime = 0; await play(found); }
-    else if (action === "mute") found.muted = true;
-    else if (action === "unmute") found.muted = false;
-    else throw new Error("Unknown media action: " + action);
+    try {
+      if (action === "play") await play(found);
+      else if (action === "pause") found.pause();
+      else if (action === "forward") found.currentTime = Math.min(end, found.currentTime + seconds);
+      else if (action === "back") found.currentTime = Math.max(0, found.currentTime - seconds);
+      else if (action === "restart") { found.currentTime = 0; await play(found); }
+      else if (action === "mute") found.muted = true;
+      else if (action === "unmute") found.muted = false;
+      else if (action === "speed") found.playbackRate = speed;
+      else if (action === "fullscreen") await fullscreen(found);
+      else if (action === "exit_fullscreen") { if (document.fullscreenElement) await document.exitFullscreen(); }
+      else if (action === "picture_in_picture") await pictureInPicture(found);
+      else if (action === "exit_picture_in_picture") {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      } else throw new Error("Unknown media action: " + action);
+    } catch (error) {
+      if (error instanceof NeedsPerson) return { needs_person: true, why: error.message };
+      throw error;
+    }
     return stateOf(found);
+  }
+
+  // ---------- A real click needs a point on the screen (D-41) ----------
+
+  // Where a person would click the element: its middle, in CSS pixels of the visible page. Refused if
+  // something else covers that point (a pop-up, a cookie banner): a real click would land on THAT instead.
+  async function aim(ref, expected) {
+    const { el, unpoint } = await reach(ref, expected);
+    const box = el.getBoundingClientRect();
+    const x = Math.round(box.left + box.width / 2);
+    const y = Math.round(box.top + box.height / 2);
+    const top = document.elementFromPoint(x, y);
+    unpoint();
+    if (!top || (top !== el && !el.contains(top))) {
+      throw new Error("Something covers that element on the page (a pop-up or a banner), so a real click would " +
+                      "hit that instead. Read the page again and close it first.");
+    }
+    return { x, y };
+  }
+
+  // ---------- Scrolling, like a person with the mouse wheel ----------
+
+  async function scroll(direction) {
+    const page = document.scrollingElement || document.documentElement;
+    const step = window.innerHeight * 0.8;
+    const targets = { down: page.scrollTop + step, up: page.scrollTop - step, top: 0, bottom: page.scrollHeight };
+    if (!(direction in targets)) throw new Error("Unknown direction: " + direction);
+    window.scrollTo({ top: targets[direction], behavior: "smooth" });
+    await wait(SCROLL_MS + 250);
+    return { at_top: page.scrollTop <= 2, at_bottom: page.scrollTop + window.innerHeight >= page.scrollHeight - 2 };
   }
 
   function safely(job) {
@@ -316,6 +404,8 @@
     describe: (ref) => safely(() => ({ element: describe(find(ref), ref), url: location.href, title: document.title })),
     click: (ref, expected) => safelyLater(() => click(ref, expected)),
     type: (ref, text, enter, expected) => safelyLater(() => type(ref, text, enter, expected)),
-    media: (action, seconds) => safelyLater(() => media(action, seconds)),
+    media: (action, seconds, speed) => safelyLater(() => media(action, seconds, speed)),
+    aim: (ref, expected) => safelyLater(() => aim(ref, expected)),
+    scroll: (direction) => safelyLater(() => scroll(direction)),
   };
 })();

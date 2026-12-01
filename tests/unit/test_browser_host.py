@@ -11,6 +11,7 @@ import secrets
 import struct
 import threading
 from multiprocessing.connection import Client, Listener
+from pathlib import Path
 
 import pytest
 
@@ -55,7 +56,7 @@ class FakeExtension(io.RawIOBase):
 def bridge_with(extension: FakeExtension) -> Bridge:
     bridge = Bridge(extension)  # type: ignore[arg-type]
     extension.bridge = bridge
-    bridge.on_message({"type": "hello", "profile": "Personal"})
+    bridge.on_message({"type": "hello", "profile": "Personal", "version": browser_bridge.expected_version()})
     return bridge
 
 
@@ -63,7 +64,7 @@ def test_replies_are_matched_to_their_commands() -> None:
     """BR-17"""
     extension = FakeExtension()
     bridge = bridge_with(extension)
-    assert bridge.profile == "Personal"
+    assert bridge.profile == "Personal" and bridge.version == browser_bridge.expected_version()
     assert bridge.ask_chrome("read", {"tab": 1}) == {"type": "reply", "id": 1, "ok": True, "result": {"echo": "read"}}
     assert extension.commands[0] == {"type": "command", "id": 1, "cmd": "read", "args": {"tab": 1}}
 
@@ -94,7 +95,7 @@ def start_bridge(monkeypatch: pytest.MonkeyPatch, allowed=None):
     stopping = threading.Event()
     bridge = bridge_with(FakeExtension())
     threading.Thread(target=browser_host.serve, args=(bridge, listener, stopping, allowed), daemon=True).start()
-    announced = browser_host.register(pipe, "Personal")
+    announced = browser_host.register(pipe, "Personal", bridge.version)
 
     def stop() -> None:
         stopping.set()
@@ -186,3 +187,67 @@ def test_the_bridge_runs_only_for_kairos_extension() -> None:
     assert not browser_host.started_for_kairo(["browser_host.py", "chrome-extension://someoneelse/"], kairo)
     assert not browser_host.started_for_kairo(["browser_host.py"], kairo)
     assert not browser_host.started_for_kairo(["browser_host.py", kairo[0]], [])  # setup never ran
+
+
+# ---------- Chrome runs exactly Kairo's extension version (BR-39, D-42) ----------
+
+
+@pytest.fixture
+def pipe_calls(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """The real send() with a pretend pipe: records (pipe, command); "reload" makes the extension come back
+    under a new bridge with the newer version, like Chrome does."""
+    state: dict = {"asked": [], "registered": [browser_bridge.Profile("Personal", 1, "old-pipe", "0.5.0")],
+                   "comes_back": True}
+
+    def fake_ask(profile: browser_bridge.Profile, command: str, arguments: dict, timeout: float) -> dict:
+        state["asked"].append((profile.pipe, command))
+        if command == "reload" and state["comes_back"]:
+            state["registered"] = [browser_bridge.Profile("Personal", 2, "new-pipe", "0.6.0")]
+        return {"ok": True, "result": {"tabs": []}}
+
+    monkeypatch.setattr(browser_bridge, "send", real_send)
+    monkeypatch.setattr(browser_bridge, "profiles", lambda: list(state["registered"]))
+    monkeypatch.setattr(browser_bridge, "_ask", fake_ask)
+    monkeypatch.setattr(browser_bridge.time, "sleep", lambda seconds: None)
+    return state
+
+
+def test_the_same_version_just_runs(pipe_calls: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """BR-39"""
+    monkeypatch.setattr(browser_bridge, "expected_version", lambda: "0.5.0")
+    browser_bridge.send("", "tabs", {})
+    assert pipe_calls["asked"] == [("old-pipe", "tabs")]
+
+
+def test_an_older_extension_that_can_update_itself_is_updated_first(pipe_calls: dict,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """BR-39: Kairo asks it to reload, waits for the new bridge, and sends the command there."""
+    monkeypatch.setattr(browser_bridge, "expected_version", lambda: "0.6.0")
+    browser_bridge.send("", "tabs", {})
+    assert pipe_calls["asked"] == [("old-pipe", "reload"), ("new-pipe", "tabs")]
+
+
+def test_an_update_that_never_comes_back_says_what_to_do(pipe_calls: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """BR-39"""
+    monkeypatch.setattr(browser_bridge, "expected_version", lambda: "0.6.0")
+    monkeypatch.setattr(browser_bridge, "UPDATE_SECONDS", 0.05)
+    pipe_calls["comes_back"] = False
+    with pytest.raises(BrowserError, match="did not come back.*Load the newest Kairo"):
+        browser_bridge.send("", "tabs", {})
+    assert pipe_calls["asked"] == [("old-pipe", "reload")]
+
+
+@pytest.mark.parametrize("running", ["", "0.3.0", "0.4.0", "nonsense"])
+def test_an_extension_too_old_to_update_itself_needs_me_once(pipe_calls: dict, running: str) -> None:
+    """BR-39: today's bug. Nothing is sent to a mixed version; the AI is told exactly what I should click."""
+    pipe_calls["registered"] = [browser_bridge.Profile("Personal", 1, "old-pipe", running)]
+    with pytest.raises(BrowserError, match="older than Kairo.*Load the newest Kairo.*needed once"):
+        browser_bridge.send("", "tabs", {})
+    assert pipe_calls["asked"] == []
+
+
+def test_the_registration_keeps_the_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """BR-39: the bridge writes what the extension's hello said."""
+    monkeypatch.setattr(browser_host, "bridge_dir", lambda: tmp_path)
+    announced = browser_host.register("a-pipe", "Personal", "0.5.0")
+    assert json.loads(announced.read_text(encoding="utf-8"))["version"] == "0.5.0"

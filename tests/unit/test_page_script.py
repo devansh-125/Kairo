@@ -1,6 +1,6 @@
 """Unit tests for the REAL browser_extension/page.js, run in Node on a pretend page (tests/js/page_harness.js).
 
-Cases BR-29, BR-30 and BR-34 in docs/TEST_CASES.md. The Python FakeChrome cannot find these bugs: it compares dicts,
+Cases BR-29, BR-30, BR-34, BR-36 to BR-38 in docs/TEST_CASES.md. The Python FakeChrome cannot find these bugs: it compares dicts,
 where key order never matters. Chrome's Native Messaging sorts the keys of every message, and page.js
 compared JSON strings, so every real click failed with "The page changed" (DEVLOG 2026-11-30).
 """
@@ -48,17 +48,19 @@ def test_a_long_name_is_never_cut_inside_an_emoji() -> None:
 def test_media_play_pause_skip_mute() -> None:
     """BR-30: each action, and the state the AI hears back."""
     steps = run("media")
-    assert steps["play 10"] == {"playing": True, "muted": False, "time": 0, "duration": 245}
+    normal = {"fullscreen": False, "picture_in_picture": False, "speed": 1}
+    assert steps["play 10"] == {"playing": True, "muted": False, "time": 0, "duration": 245, **normal}
     assert steps["forward 30"]["time"] == 30 and steps["back 10"]["time"] == 20
     assert steps["pause 10"]["playing"] is False
     assert steps["mute 10"]["muted"] is True and steps["unmute 10"]["muted"] is False
     assert steps["forward 9999"]["time"] == 245  # never past the end
-    assert steps["restart 10"] == {"playing": True, "muted": False, "time": 0, "duration": 245}
+    assert steps["restart 10"] == {"playing": True, "muted": False, "time": 0, "duration": 245, **normal}
 
 
-def test_media_that_chrome_will_not_play_says_what_to_do() -> None:
-    """BR-30: Chrome's autoplay rule; the media key counts as the user, so the AI is told to use it."""
-    assert "media_control" in run("media-blocked-by-chrome")["error"]
+def test_media_that_chrome_will_not_play_asks_for_a_person() -> None:
+    """BR-30, BR-36: Chrome's autoplay rule. The page says so; background.js then acts as a person (D-41)."""
+    assert run("media-blocked-by-chrome") == {
+        "needs_person": True, "why": "Chrome lets only a person start the sound on a page nobody has clicked yet."}
 
 
 def test_media_on_a_page_without_a_video() -> None:
@@ -68,7 +70,7 @@ def test_media_on_a_page_without_a_video() -> None:
 
 def test_an_old_copy_of_the_page_tools_is_replaced() -> None:
     """After an extension update, a page that still holds the old tools gets the new ones."""
-    assert run("an-old-copy-is-replaced") == {"version": 3, "has_media": True}
+    assert run("an-old-copy-is-replaced") == {"version": 4, "has_media": True}
 
 
 # ---------- You watch each step (BR-34, D-39) ----------
@@ -92,3 +94,44 @@ def test_a_long_text_is_typed_in_pieces_within_seconds() -> None:
     """BR-34: 600 letters are not 600 pauses: at most about 43 steps, and all of the text arrives."""
     answer = run("type-a-long-text")
     assert answer["steps"] <= 43 and answer["last_is_all"] is True and answer["ms"] < 3500
+
+
+# ---------- What Chrome lets only a person do (BR-36 to BR-38, D-41) ----------
+
+
+def test_full_screen_without_a_person_says_so() -> None:
+    """BR-36: no failed attempt: the page says Chrome wants a person, and background.js gives one."""
+    assert run("fullscreen-without-a-person") == {"needs_person": True,
+                                                  "why": "Chrome lets only a person turn on full screen."}
+
+
+def test_full_screen_as_a_person_uses_the_players_own_button() -> None:
+    """BR-36: like pressing YouTube's "Full screen (f)": the whole player, with its controls."""
+    answer = run("fullscreen-as-a-person-uses-the-players-button")
+    assert answer["state"]["fullscreen"] is True and answer["button_clicked"] is True and answer["whole_player"] is True
+
+
+def test_full_screen_without_a_player_button_uses_the_video_and_can_leave() -> None:
+    """BR-36: any site's video; leaving full screen needs no person."""
+    answer = run("fullscreen-as-a-person-without-a-button")
+    assert answer["state"]["fullscreen"] is True and answer["left"]["fullscreen"] is False
+
+
+def test_picture_in_picture_needs_a_person_and_speed_does_not() -> None:
+    """BR-36"""
+    answer = run("picture-in-picture-and-speed")
+    assert answer["before"]["needs_person"] is True and answer["after"] is True and answer["speed"] == 1.5
+
+
+def test_a_real_click_aims_at_the_middle_unless_something_covers_it() -> None:
+    """BR-37: a real click lands on whatever is on top, so a pop-up over the button stops it."""
+    answer = run("aim-a-real-click")
+    assert answer["free"] == {"x": 170, "y": 110}
+    assert "Something covers that element" in answer["covered"]["error"] and answer["clicked"] is False
+
+
+def test_scroll_like_the_mouse_wheel() -> None:
+    """BR-38: one screen (80%) at a time, never past the ends, and says when it is at the top or bottom."""
+    steps = run("scroll-like-the-mouse-wheel")
+    assert [step["at"] for step in steps.values()] == [800, 1600, 2000, 1200, 0]
+    assert steps["2 bottom"]["at_bottom"] is True and steps["4 top"]["at_top"] is True
