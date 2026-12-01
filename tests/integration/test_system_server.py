@@ -52,13 +52,15 @@ async def test_bad_argument_reaches_the_model_as_a_clear_error() -> None:
     assert "between 1 and 25" in result.content[0].text
 
 
-async def test_server_runs_as_a_real_stdio_process(temporary_activity_log: Path) -> None:
-    """S-SV-04: start system_server.py as its own process, exactly like the brain does."""
+async def test_server_runs_as_a_real_stdio_process(temporary_activity_log: Path, temporary_data_dir: Path) -> None:
+    """S-SV-04: start system_server.py as its own process, exactly like the brain does.
+    With its own data folder: a real kill-switch press (2026-12-01, 16:10) once failed this test."""
     server = StdioServerParameters(
         command=sys.executable,
         args=[str(PROJECT_ROOT / "servers" / "system_server.py")],
         cwd=str(PROJECT_ROOT / "docs"),  # a different start folder must not matter
-        env={"KAIRO_LOG_FILE": str(temporary_activity_log)},  # never write to the real log
+        # never the real log, nor the real kill switch, journal or approvals
+        env={"KAIRO_LOG_FILE": str(temporary_activity_log), "KAIRO_DATA_DIR": str(temporary_data_dir)},
     )
     async with Client(server) as client:
         result = await client.call_tool("cpu_memory_usage", {})

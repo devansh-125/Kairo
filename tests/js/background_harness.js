@@ -31,7 +31,8 @@ const page = {
   },
   aim() { return this.covered ? { error: "Something covers that element on the page." } : { x: 170, y: 110 }; },
 };
-let personAllowed = true;  // the "Act as a person" permission from the options page
+const switches = { actAsPerson: true };  // my switches on the extension's page ("Act as a person", D-44)
+const accessLevels = [];  // what the extension did to who may read its storage
 const debuggerLog = [];
 
 const listener = { addListener() {}, removeListener() {} };
@@ -44,12 +45,20 @@ globalThis.chrome = {
   },
   action: { onClicked: listener },
   alarms: { create() {}, onAlarm: listener },
-  storage: { onChanged: listener, local: { get: async () => ({}) }, session: { set: async () => {} } },
+  storage: {
+    onChanged: listener,
+    local: {
+      get: async (keys) => Object.fromEntries([keys].flat().filter((key) => key in switches)
+        .map((key) => [key, switches[key]])),
+      setAccessLevel: async (level) => { accessLevels.push(level); },
+    },
+    session: { set: async () => {} },
+  },
   tabGroups: {
     TAB_GROUP_ID_NONE: -1,
     get: async (id) => ({ id, title: id === KAIRO_GROUP ? "Kairo" : "Other" }),
   },
-  permissions: { contains: async (asked) => (asked.permissions ? personAllowed : true) },
+  permissions: { contains: async () => true },  // websites are allowed; the debugger is a normal permission now
   scripting: {
     executeScript: async ({ files, args }) => (files ? [{}] : [{ result: page[args[0]](...args[1]) }]),
   },
@@ -139,7 +148,7 @@ Object.assign(SCENARIOS, {
   },
 
   async "fullscreen-before-i-allowed-it"() {
-    personAllowed = false;
+    switches.actAsPerson = false;
     return { ...(await attempt(() => COMMANDS.media({ tab: 13, action: "fullscreen" }))), debugger: debuggerLog };
   },
 
@@ -153,6 +162,19 @@ Object.assign(SCENARIOS, {
     const before = debuggerLog.length;
     await new Promise((resolve) => setTimeout(resolve, 300));
     return { answer, reloaded_before_answering: before > 0, reloaded_after: debuggerLog.length === 1 };
+  },
+
+  async "a-switch-that-is-not-exactly-on"() {
+    const answers = [];
+    for (const value of [undefined, "true", 1, "yes"]) {
+      if (value === undefined) delete switches.actAsPerson; else switches.actAsPerson = value;
+      answers.push(await attempt(() => COMMANDS.click({ tab: 13, ref: "e5", expect: {}, as_person: true })));
+    }
+    return { answers, debugger: debuggerLog };
+  },
+
+  async "storage-is-locked"() {
+    return { accessLevels };
   },
 
   async "a-covered-click-still-lets-go-of-the-debugger"() {

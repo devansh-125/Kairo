@@ -11,12 +11,15 @@ Layer 5 (interface). Everything stays on this laptop:
 - Mouth: Windows' built-in voice turns the answer into sound inside a PowerShell
   process (the text goes in through stdin, never the command line). Python plays
   the sound itself, so Kairo knows exactly how loud it is talking at every moment.
+- Echo cancel (D-43): the mic also hears whatever the laptop plays (a video, music, Kairo itself).
+  Kairo hears its own speakers from the inside (Windows "loopback") and WebRTC's echo canceller
+  takes that sound out of every mic piece first, so a video is never heard as you.
 - Calls (D-19, D-21): while Kairo speaks, the mic hears Kairo too (its "echo").
   The recorder compares the mic with what Kairo is playing: echo is ignored and
   never sent to Whisper; if you talk clearly over it, Kairo stops ("barge-in").
 Download the model once:  uv run python -m interfaces.voice --download
 Test the microphone:      uv run python -m interfaces.voice --test
-Tests: V-07 to V-14 and V-19 to V-30 in TEST_CASES.md.
+Tests: V-07 to V-14, V-19 to V-30 and V-33 to V-44 in TEST_CASES.md.
 """
 
 import contextlib
@@ -67,6 +70,12 @@ MIN_REFERENCE = 0.02            # only learn while Kairo is really making sound
 PRE_ROLL_CHUNKS = 5             # when you interrupt, keep the 0.5 s before, so your first word is not cut
 ECHO_WORDS_SHARED = 0.6         # a transcript sharing 60% of its word pairs with Kairo's answer is echo
 QUEUE_CHUNKS = 20               # the open mic keeps at most 2 s waiting; older pieces are dropped
+
+# Echo cancel against EVERYTHING the laptop plays (D-43, stage 2): a video, music, Kairo's own voice.
+ECHO_FRAME = 160                # WebRTC's echo canceller works on 10 ms frames
+SPEAKER_SLACK_FRAMES = 2        # the speakers' sound may run 20 ms behind the mic piece; older sound is dropped
+SPEAKER_BUFFER_FRAMES = 50      # at most 0.5 s of speaker sound waits to be used
+LOOPBACK_START_SECONDS = 3.0    # opening the speakers' loopback takes ~0.1 s; give up after this
 
 GPU_MODEL = "large-v3-turbo"    # on the NVIDIA GPU: multilingual, Hindi + English (D-43)
 CPU_MODEL = "small.en"          # without a GPU: the old, smaller English model
@@ -286,6 +295,122 @@ class SpeechGate:
         return self._model
 
 
+# ---------- Ears: what the speakers play, and the echo canceller (D-43, stage 2) ----------
+
+
+class SpeakerSound:
+    """What the laptop's speakers are playing right now: a video, music, Kairo's own voice.
+
+    Windows lets a program hear its own speakers from the inside ("WASAPI loopback"). A background
+    thread reads that in 10 ms frames; the mic takes the frames of the same moment (take()), so the
+    echo canceller knows what to subtract. Nothing playing, or no frame yet, means silence.
+    Only the last 0.5 s is kept in memory, never saved.
+    """
+
+    def __init__(self, open_loopback: Callable[[], Any] | None = None) -> None:
+        self._open_loopback = open_loopback or _default_loopback  # tests pass a fake
+        self._frames: deque[np.ndarray] = deque(maxlen=SPEAKER_BUFFER_FRAMES)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        """Start hearing the speakers. A problem (no loopback) raises HERE, so the mic knows at once."""
+        ready, problems = threading.Event(), []
+        threading.Thread(target=self._run, args=(ready, problems), daemon=True).start()
+        if not ready.wait(LOOPBACK_START_SECONDS):
+            self._stop.set()
+            raise VoiceError("Kairo could not hear the speakers (their loopback did not start).")
+        if problems:
+            raise problems[0]
+
+    def take(self, frames: int) -> np.ndarray:
+        """The speakers' sound for one mic piece: `frames` x 10 ms, silence where nothing was played.
+
+        Sound waiting longer than the piece plus 20 ms belongs to a moment that has passed: dropped.
+        Echo reaches the mic after the speakers play it (48 ms here), so the canceller must get the
+        speakers' sound BEFORE its echo, never after: old speaker sound would come too late.
+        """
+        with self._lock:
+            while len(self._frames) > frames + SPEAKER_SLACK_FRAMES:
+                self._frames.popleft()
+            ready = [self._frames.popleft() for _ in range(min(frames, len(self._frames)))]
+        missing = np.zeros((frames - len(ready)) * ECHO_FRAME, dtype=np.float32)
+        return np.concatenate([missing, *ready])
+
+    def close(self) -> None:
+        self._stop.set()
+
+    def _push(self, frame: np.ndarray) -> None:
+        """One 10 ms frame the speakers played (all channels mixed into one)."""
+        sound = np.asarray(frame, dtype=np.float32)
+        with self._lock:
+            self._frames.append(sound.mean(axis=1) if sound.ndim == 2 else sound)
+
+    def _run(self, ready: threading.Event, problems: list[Exception]) -> None:
+        """The background thread: open the loopback, then read it until close()."""
+        try:
+            with self._open_loopback() as loopback:
+                ready.set()
+                while not self._stop.is_set():
+                    self._push(loopback.record(numframes=ECHO_FRAME))
+        except Exception as error:  # noqa: BLE001 - echo cancel helps; it is never a reason for a call to fail
+            if ready.is_set():  # it worked, then stopped (speakers unplugged): silence from now on, logged once
+                log_event("voice", echo_cancel="speakers lost", reason=f"{type(error).__name__}: {error}")
+            else:
+                problems.append(error)
+                ready.set()
+
+
+def _default_loopback() -> Any:
+    """The default speakers, heard from the inside: 16 kHz, 10 ms at a time (the soundcard library)."""
+    import warnings
+
+    import soundcard
+
+    warnings.filterwarnings("ignore", category=soundcard.SoundcardRuntimeWarning)  # "data discontinuity": harmless
+    speakers = soundcard.get_microphone(soundcard.default_speaker().name, include_loopback=True)
+    return speakers.recorder(samplerate=SAMPLE_RATE, blocksize=ECHO_FRAME)
+
+
+class EchoCanceller:
+    """WebRTC's echo canceller (AEC3, the one inside Chrome and Google Meet), from LiveKit's package.
+
+    It learns how the speakers' sound reaches the mic and subtracts it, so what is left is the room:
+    you. Measured on 2026-12-01: the echo of a video came out 14.6 dB quieter, and a question asked
+    over a loud video was heard exactly. Its noise suppression stays OFF: its leftovers looked like
+    speech to Silero (a 9 s false turn). CPU only, about 2 ms per 0.1 s.
+    """
+
+    def __init__(self, processor: Any = None) -> None:
+        self._processor = processor or _webrtc_processor()  # tests may pass a fake
+
+    def clean(self, heard: np.ndarray, played: np.ndarray) -> np.ndarray:
+        """The mic's piece with the speakers' sound of that moment taken out (same length)."""
+        cleaned = np.asarray(heard, dtype=np.float32).copy()
+        for start in range(0, len(cleaned) - ECHO_FRAME + 1, ECHO_FRAME):
+            far = _frame(played[start:start + ECHO_FRAME])
+            near = _frame(cleaned[start:start + ECHO_FRAME])
+            self._processor.process_reverse_stream(far)  # first what was played...
+            self._processor.process_stream(near)         # ...then what the mic heard; changed in place
+            cleaned[start:start + ECHO_FRAME] = np.frombuffer(bytes(near.data), dtype=np.int16) / 32768
+        return cleaned
+
+
+def _webrtc_processor() -> Any:
+    from livekit import rtc
+
+    return rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=False, high_pass_filter=True,
+                                     auto_gain_control=False)
+
+
+def _frame(sound: np.ndarray) -> Any:
+    """10 ms of sound as WebRTC wants it: 16-bit numbers, 16 kHz, one channel."""
+    from livekit import rtc
+
+    samples = (np.clip(sound, -1.0, 1.0) * 32767).astype(np.int16)
+    return rtc.AudioFrame(samples.tobytes(), SAMPLE_RATE, 1, ECHO_FRAME)
+
+
 # ---------- Ears: the microphone ----------
 
 
@@ -295,16 +420,27 @@ class Microphone:
     Opening a Bluetooth headset's mic switches it into "call mode", which takes a moment
     and can cut the sound. So a call opens the mic once and closes it on Mute or End.
     The sound card pushes 0.1 s pieces into a small queue; old pieces are dropped, never saved.
+    Each piece is cleaned first: what the speakers played at that moment is taken out (echo
+    cancel, D-43), so a video, music or Kairo's own voice is never heard as you. If echo cancel
+    cannot run, the mic works without it, as before.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, echo_cancel: bool = True) -> None:
         self._stream: Any = None
         self._pieces: queue.Queue[np.ndarray] = queue.Queue(maxsize=QUEUE_CHUNKS)
         self._lock = threading.Lock()
+        self.echo_cancel = echo_cancel  # False: the raw mic (tests)
+        self._speakers: SpeakerSound | None = None
+        self._canceller: EchoCanceller | None = None
 
     @property
     def is_open(self) -> bool:
         return self._stream is not None
+
+    @property
+    def echo_cancelling(self) -> bool:
+        """True while each piece is being cleaned (for the log and --test)."""
+        return self._canceller is not None
 
     def chunks(self, stop_event: threading.Event) -> Iterator[np.ndarray]:
         """0.1 s pieces of what you say from now on, until `stop_event` is set."""
@@ -328,6 +464,7 @@ class Microphone:
             if self._stream is not None:
                 self._stream.close()
                 self._stream = None
+        self._stop_echo_cancel()
         self._drop_waiting()
 
     def _open(self) -> None:
@@ -335,17 +472,46 @@ class Microphone:
             return
         import sounddevice  # imported here, so tests and the terminal never need a sound card
 
+        if self.echo_cancel:
+            self._start_echo_cancel()  # before the first piece arrives
         try:
             stream = sounddevice.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
                                              blocksize=CHUNK_SAMPLES, callback=self._on_sound)
             stream.start()
         except (sounddevice.PortAudioError, OSError) as error:
+            self._stop_echo_cancel()
             raise VoiceError(f"I could not use the microphone. Is one connected and allowed? ({error})") from error
         self._stream = stream
 
+    def _start_echo_cancel(self) -> None:
+        """Hear the speakers and start the canceller. Any problem: the raw mic, as before (logged once)."""
+        try:
+            speakers = SpeakerSound()
+            canceller = EchoCanceller()
+            speakers.start()
+        except Exception as error:  # noqa: BLE001 - echo cancel helps; it is never a reason for a call to fail
+            self._echo_cancel_off(error)
+            return
+        self._speakers, self._canceller = speakers, canceller
+
+    def _stop_echo_cancel(self) -> None:
+        speakers, self._speakers, self._canceller = self._speakers, None, None
+        if speakers:
+            speakers.close()
+
+    def _echo_cancel_off(self, error: Exception) -> None:
+        self._stop_echo_cancel()
+        log_event("voice", echo_cancel="off", reason=f"{type(error).__name__}: {error}")
+
     def _on_sound(self, data: np.ndarray, _frames: int, _time: Any, _status: Any) -> None:
-        """Runs in the sound card's own thread: only put the piece in the queue."""
+        """Runs in the sound card's own thread: clean the piece, then put it in the queue."""
         piece = data[:, 0].copy()
+        speakers, canceller = self._speakers, self._canceller  # close() may clear them meanwhile
+        if speakers and canceller:
+            try:
+                piece = canceller.clean(piece, speakers.take(len(piece) // ECHO_FRAME))
+            except Exception as error:  # noqa: BLE001 - an error here would end the mic's stream: go on raw
+                self._echo_cancel_off(error)
         try:
             self._pieces.put_nowait(piece)
         except queue.Full:  # nobody is reading (Kairo is thinking): drop the oldest piece
@@ -567,15 +733,22 @@ class Transcriber:
         self.load()
         started = time.perf_counter()
         options = {"beam_size": 5, "initial_prompt": hint, "condition_on_previous_text": False}
-        if self.multilingual:  # Hindi, English or both (D-43); a wild guess (Welsh for a cough) is read as English
-            segments, info = self._model.transcribe(audio, language=None, **options)
-            if info.language not in SPOKEN_LANGUAGES:
-                segments, info = self._model.transcribe(audio, language="en", **options)
-        else:
-            segments, info = self._model.transcribe(audio, language="en", **options)
-        text = " ".join(segment.text for segment in segments if is_trustworthy(segment)).strip()
-        self.language, self.last_ms = info.language, round((time.perf_counter() - started) * 1000)
+        text, language = self._write(audio, self.multilingual, options)
+        if language not in SPOKEN_LANGUAGES:  # a wild guess (Welsh for a cough) is read again as English
+            text, language = self._write(audio, False, options)
+        self.language, self.last_ms = language, round((time.perf_counter() - started) * 1000)
         return text
+
+    def _write(self, audio: np.ndarray, detect: bool, options: dict[str, Any]) -> tuple[str, str]:
+        """One pass of Whisper: the trustworthy text, and its language. With `detect`, the language
+        (Hindi, English or another) is found in the same encoder pass that writes the words (D-43)."""
+        engine = getattr(self._model, "model", None)
+        if detect and engine is not None:
+            engine.language = ""  # never the language of the sentence before
+        segments, info = self._model.transcribe(audio, language="en", multilingual=detect, **options)
+        text = " ".join(segment.text for segment in segments if is_trustworthy(segment)).strip()  # runs Whisper
+        heard = getattr(engine, "language", "") if detect else ""
+        return text, heard or info.language
 
 
 def _cached_model(name: str) -> str:
@@ -613,7 +786,7 @@ def _open_on_gpu(path: str) -> Any:
         from faster_whisper import WhisperModel
 
         try:
-            model = WhisperModel(path, device="cuda", compute_type="float16")
+            model = _hear_languages(WhisperModel(path, device="cuda", compute_type="float16"))
             list(model.transcribe(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), language="en")[0])  # test run
             opened["model"] = model
         except Exception:  # noqa: BLE001 - any GPU problem means: use the CPU
@@ -628,7 +801,35 @@ def _open_on_gpu(path: str) -> Any:
 def _open_on_cpu(path: str) -> Any:
     from faster_whisper import WhisperModel
 
-    return WhisperModel(path, device="cpu", compute_type="int8")
+    return _hear_languages(WhisperModel(path, device="cpu", compute_type="int8"))
+
+
+class _LanguageHeard:
+    """Whisper's engine, noting the language it detects for each sentence.
+
+    With the language open (Hindi + English, D-43), faster-whisper 1.2 ran Whisper's heavy encoder TWICE per
+    sentence: once to guess the language, once to write (an extra ~1.1 s on a power-capped GPU, DEVLOG
+    2026-12-01). Its own option `multilingual=True` detects the language from the SAME pass that writes, but
+    does not say which language it found; this wrapper notes it. Everything else goes to the engine as is.
+    """
+
+    def __init__(self, engine: Any) -> None:
+        self._engine = engine
+        self.language = ""
+
+    def detect_language(self, *arguments: Any, **options: Any) -> Any:
+        results = self._engine.detect_language(*arguments, **options)
+        self.language = results[0][0][0][2:-2]  # "<|hi|>" -> "hi"
+        return results
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._engine, name)
+
+
+def _hear_languages(model: Any) -> Any:
+    """The model, with its engine noting each detected language (_LanguageHeard)."""
+    model.model = _LanguageHeard(model.model)
+    return model
 
 
 # ---------- Mouth: Windows' voice makes the sound, Python plays it ----------
@@ -834,7 +1035,10 @@ class VoiceSession:
             turn = getattr(self.recorder, "last_turn", None)
             if isinstance(turn, dict):  # for the log: how long you spoke, how long Whisper took, which language
                 turn.update(heard_ms=getattr(self.transcriber, "last_ms", 0), seconds=round(len(audio) / SAMPLE_RATE, 1),
-                            language=getattr(self.transcriber, "language", ""))
+                            language=getattr(self.transcriber, "language", ""),
+                            model=getattr(self.transcriber, "model_name", ""),
+                            device=getattr(self.transcriber, "device", ""),
+                            echo_cancel=getattr(self.microphone, "echo_cancelling", False))
             if text and is_echo(text, self.last_spoken):
                 self._report("echo")  # the mic heard Kairo's own words: never send them as a question
             elif text:
@@ -872,10 +1076,11 @@ def main() -> None:
         microphone = Microphone()
         try:
             audio = Recorder(microphone.chunks, gate=SpeechGate()).record_until_silence(threading.Event())
+            echo_cancel = "on" if microphone.echo_cancelling else "off (see the activity log for why)"
         finally:
             microphone.close()
         text = "(nothing)" if audio is None else clean_transcript(transcriber.transcribe(audio))
-        print(f"Heard ({transcriber.language}, {transcriber.last_ms} ms):", text)
+        print(f"Heard ({transcriber.language}, {transcriber.last_ms} ms, echo cancel {echo_cancel}):", text)
 
 
 if __name__ == "__main__":

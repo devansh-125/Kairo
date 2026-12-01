@@ -4,7 +4,7 @@
 // WHAT may be clicked or typed lives in Kairo's own code (agent/web_rules.py), never here.
 (() => {
   // A page opened before the extension was updated may still hold the old tools: replace them.
-  const VERSION = 4;
+  const VERSION = 5;
   if (globalThis.__kairo && globalThis.__kairo.version === VERSION) return;
 
   // A random attribute name for each page, so a page cannot plant fake element numbers in advance.
@@ -15,6 +15,8 @@
     "[role='option']", "[role='searchbox']", "[role='textbox']",
   ].join(",");
   const MAX_ELEMENTS = 250;
+  // How long a player may take to go full screen. YouTube once took longer than 1.5 s (DEVLOG 2026-12-01).
+  const FULLSCREEN_WAIT_MS = 4000;
   let next = 1;
 
   function visible(el) {
@@ -315,7 +317,7 @@
     const button = fullscreenButton(media);
     if (button) button.click();
     else await media.requestFullscreen();
-    await until(() => document.fullscreenElement, 1500);
+    await until(() => document.fullscreenElement, FULLSCREEN_WAIT_MS);
     if (!document.fullscreenElement) throw new Error("The page did not go full screen. The user can press F.");
   }
 

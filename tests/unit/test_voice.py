@@ -1,11 +1,15 @@
-"""Unit tests for interfaces/voice.py. Cases V-07 to V-14, V-19 to V-30 and V-33 to V-38 in docs/TEST_CASES.md.
+"""Unit tests for interfaces/voice.py. Cases V-07 to V-14, V-19 to V-30, V-33 to V-43 and WB-13 in
+docs/TEST_CASES.md.
 
-No microphone, no speaker and no Whisper model are used: only fakes and numbers.
+No microphone, no speaker and no Whisper model are used: only fakes and numbers (and the real
+WebRTC echo canceller, which needs no sound card).
 """
 
 import io
 import json
+import sys
 import threading
+import types
 import wave
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -549,16 +553,39 @@ def test_whisper_signs_of_invented_text() -> None:
     assert not voice.is_trustworthy(Segment("la la la la la la la", compression=3.1))
 
 
+class FakeEngine:
+    """Whisper's engine (ctranslate2): its language guess is decided by the test."""
+
+    is_multilingual = True
+
+    def __init__(self, guess: str) -> None:
+        self.guess = guess
+
+    def detect_language(self, encoder_output: object) -> list:
+        return [[(f"<|{self.guess}|>", 0.9), ("<|en|>", 0.05)]]
+
+
 class FakeWhisper:
-    """faster-whisper's model: returns (segments, info). Records the language it was asked for."""
+    """faster-whisper's model: returns (segments, info). Like the real one, `multilingual=True` detects the
+    language from the SAME encoder pass, while the segments are read, and info still says the language it was
+    given. Its engine wears Kairo's real wrapper (_LanguageHeard). Records what it was asked."""
 
     def __init__(self, guess: str, segments: list[Segment]) -> None:
-        self.guess, self.segments, self.asked = guess, segments, []
+        self.segments, self.asked, self.encoder_passes, self.speechless = segments, [], 0, False
+        self.model = voice._LanguageHeard(FakeEngine(guess))
 
-    def transcribe(self, audio: np.ndarray, language: str | None = None, **options: object) -> tuple:
-        self.asked.append(language)
-        info = type("Info", (), {"language": language or self.guess})()
-        return iter(self.segments), info
+    def transcribe(self, audio: np.ndarray, language: str | None = None, multilingual: bool = False,
+                   **options: object) -> tuple:
+        self.asked.append((language, multilingual))
+        return self._segments(multilingual), type("Info", (), {"language": language})()
+
+    def _segments(self, multilingual: bool) -> Iterator[Segment]:
+        if self.speechless:  # nothing to write: no pass, no detection
+            return
+        self.encoder_passes += 1
+        if multilingual:
+            self.model.detect_language("the encoder output of this pass")
+        yield from self.segments
 
 
 def loaded(model: FakeWhisper, name: str) -> Transcriber:
@@ -570,26 +597,58 @@ def loaded(model: FakeWhisper, name: str) -> Transcriber:
 HINDI = "मेरा बैटरी कितना है"  # "my battery, how much is it"
 
 
-def test_hindi_and_english_are_both_heard() -> None:
-    """V-36: the multilingual model keeps Whisper's own guess when it is Hindi or English."""
+def test_hindi_and_english_are_both_heard_in_one_pass() -> None:
+    """V-36: the multilingual model keeps Whisper's own guess when it is Hindi or English, found in the same
+    encoder pass that writes the words (V-46: it ran twice before, 723 ms -> 459 ms in a call)."""
     model = FakeWhisper("hi", [Segment(HINDI)])
     transcriber = loaded(model, "large-v3-turbo")
     assert transcriber.transcribe(np.zeros(16000, np.float32)) == HINDI
-    assert model.asked == [None] and transcriber.language == "hi"
+    assert transcriber.language == "hi"
+    assert model.asked == [("en", True)] and model.encoder_passes == 1
 
 
 def test_a_wild_language_guess_is_read_again_as_english() -> None:
     """V-36: a cough guessed as Welsh is not Kairo's business: read again as English."""
     model = FakeWhisper("cy", [Segment("Open YouTube.")])
-    assert loaded(model, "large-v3-turbo").transcribe(np.zeros(16000, np.float32)) == "Open YouTube."
-    assert model.asked == [None, "en"]
+    transcriber = loaded(model, "large-v3-turbo")
+    assert transcriber.transcribe(np.zeros(16000, np.float32)) == "Open YouTube."
+    assert model.asked == [("en", True), ("en", False)] and transcriber.language == "en"
+
+
+def test_a_language_is_never_left_over_from_the_sentence_before() -> None:
+    """V-46: Hindi, then a sentence with nothing to write: that one is not reported as Hindi."""
+    model = FakeWhisper("hi", [Segment(HINDI)])
+    transcriber = loaded(model, "large-v3-turbo")
+    transcriber.transcribe(np.zeros(16000, np.float32))
+    model.speechless = True
+    assert transcriber.transcribe(np.zeros(16000, np.float32)) == ""
+    assert transcriber.language == "en"
+
+
+def test_the_engine_wrapper_changes_nothing_else() -> None:
+    """V-46: every other part of Whisper's engine is reached as before."""
+    engine = voice._LanguageHeard(FakeEngine("hi"))
+    assert engine.is_multilingual is True and engine.language == ""
+    assert engine.detect_language(None)[0][0] == ("<|hi|>", 0.9) and engine.language == "hi"
+
+
+def test_faster_whisper_still_detects_in_the_writing_pass() -> None:
+    """V-46: the one-pass trick relies on faster-whisper's own `multilingual` option, which detects the language
+    from the encoder output it writes with. If a new version changes that, this test says so."""
+    import inspect
+
+    from faster_whisper import WhisperModel
+
+    assert "multilingual" in inspect.signature(WhisperModel.transcribe).parameters
+    writing = inspect.getsource(WhisperModel.generate_segments)
+    assert "if options.multilingual:" in writing and "self.model.detect_language(encoder_output)" in writing
 
 
 def test_invented_pieces_are_left_out_of_the_text() -> None:
     """V-35"""
     model = FakeWhisper("en", [Segment("Make it full screen."), Segment("Thank you.", no_speech=0.95, confidence=-1.5)])
     assert loaded(model, "small.en").transcribe(np.zeros(16000, np.float32)) == "Make it full screen."
-    assert model.asked == ["en"]  # an English-only model is never asked to guess
+    assert model.asked == [("en", False)]  # an English-only model is never asked to guess
 
 
 @pytest.fixture
@@ -748,3 +807,276 @@ def test_words_said_while_thinking_count_as_kairos_own_echo() -> None:
     events: list[tuple[str, str]] = []
     soon(lambda: events.extend(drain(session)) or ("nothing", "") in events or any(kind == "heard" for kind, _ in events))
     assert ("nothing", "") in events and not any(kind == "heard" for kind, _ in events)
+
+
+# ---------- Echo cancel against everything the laptop plays (V-39 to V-43, D-43 stage 2) ----------
+
+FRAME = voice.ECHO_FRAME
+
+
+def frame(value: float) -> np.ndarray:
+    return np.full(FRAME, value, dtype=np.float32)
+
+
+def firsts(sound: np.ndarray) -> list[float]:
+    """The first sample of each 10 ms frame (the tests give each frame one value)."""
+    return [round(float(sound[i * FRAME]), 3) for i in range(len(sound) // FRAME)]
+
+
+class FakeLoopback:
+    """The speakers heard from the inside: 10 ms of 0.5 at a time, in stereo. `fail_after` reads, it breaks."""
+
+    def __init__(self, fail_after: int = 0) -> None:
+        self.reads, self.fail_after = 0, fail_after
+
+    def __enter__(self) -> "FakeLoopback":
+        return self
+
+    def __exit__(self, *problem: object) -> None:
+        pass
+
+    def record(self, numframes: int) -> np.ndarray:
+        self.reads += 1
+        if self.fail_after and self.reads > self.fail_after:
+            raise OSError("the speakers were unplugged")
+        threading.Event().wait(0.01)
+        return np.full((numframes, 2), 0.5, dtype=np.float32)
+
+
+def test_nothing_played_is_silence() -> None:
+    """V-39: no speaker sound yet = silence, exactly as long as the mic piece."""
+    assert np.array_equal(voice.SpeakerSound().take(10), np.zeros(10 * FRAME, dtype=np.float32))
+
+
+def test_the_speakers_sound_of_the_same_moment_is_used() -> None:
+    """V-39: sound waiting longer than the piece + 20 ms is dropped (too late to help); too little: silence first."""
+    speakers = voice.SpeakerSound()
+    for number in range(1, 16):  # 150 ms waiting for a 100 ms piece
+        speakers._push(frame(number))
+    assert firsts(speakers.take(10)) == list(range(4, 14))  # 1 to 3 were too old; 14 and 15 wait
+    speakers._push(frame(16))
+    assert firsts(speakers.take(10)) == [0] * 7 + [14, 15, 16]
+    speakers._push(np.stack([frame(0.2), frame(0.4)], axis=1))  # stereo: both channels mixed
+    assert firsts(speakers.take(1)) == [0.3]
+
+
+def test_the_speakers_are_heard_in_the_background() -> None:
+    """V-39: once started, a thread keeps reading the loopback; close() ends it."""
+    loopback = FakeLoopback()
+    speakers = voice.SpeakerSound(open_loopback=lambda: loopback)
+    speakers.start()
+    soon(lambda: firsts(speakers.take(1)) == [0.5])
+    speakers.close()
+    reads = loopback.reads
+    threading.Event().wait(0.1)
+    assert loopback.reads <= reads + 1
+
+
+def test_speakers_that_cannot_be_heard_say_so_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """V-43: no loopback (or it hangs): start() raises, so the mic goes on without echo cancel."""
+    def no_loopback() -> FakeLoopback:
+        raise OSError("no loopback on this sound card")
+
+    with pytest.raises(OSError, match="no loopback"):
+        voice.SpeakerSound(open_loopback=no_loopback).start()
+    monkeypatch.setattr(voice, "LOOPBACK_START_SECONDS", 0.2)
+    hanging = threading.Event()
+    with pytest.raises(VoiceError, match="could not hear the speakers"):
+        voice.SpeakerSound(open_loopback=lambda: hanging.wait(5) or FakeLoopback()).start()
+    hanging.set()
+
+
+def test_speakers_lost_in_a_call_become_silence(temporary_activity_log: Path) -> None:
+    """V-43: earbuds unplugged mid-call: silence from then on, logged once, nothing crashes."""
+    speakers = voice.SpeakerSound(open_loopback=lambda: FakeLoopback(fail_after=3))
+    speakers.start()
+    soon(lambda: '"speakers lost"' in (temporary_activity_log.read_text(encoding="utf-8")
+                                        if temporary_activity_log.exists() else ""))
+    speakers.take(50)  # what was heard before is old by now
+    assert firsts(speakers.take(2)) == [0, 0]
+
+
+def speechlike(seconds: float, seed: int, syllables: float, loudness: float) -> np.ndarray:
+    """Noise shaped like talking: louder and softer a few times a second."""
+    noise = np.convolve(np.random.default_rng(seed).standard_normal(int(voice.SAMPLE_RATE * seconds)),
+                        np.hanning(9), "same")
+    sound = noise * np.abs(np.sin(np.pi * syllables * np.arange(len(noise)) / voice.SAMPLE_RATE)) ** 2
+    return (sound * loudness / np.sqrt(np.mean(sound ** 2))).astype(np.float32)
+
+
+def a_room(you: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """6 s of a video on the speakers; the mic hears it 48 ms late (as measured on 2026-12-01) at 0.02,
+    plus room noise, plus (if `you`) a voice at 0.03 from 4 s to 6 s."""
+    played = speechlike(6, 1, 3.0, 0.25)
+    echo = np.convolve(np.concatenate([np.zeros(768, np.float32), played]), np.exp(-np.arange(400) / 60.0))
+    echo = echo[:len(played)] * 0.02 / np.sqrt(np.mean(echo[voice.SAMPLE_RATE:len(played)] ** 2))
+    mine = np.zeros_like(played)
+    if you:
+        mine[voice.SAMPLE_RATE * 4:] = speechlike(2, 3, 4.3, 0.03)
+    room = np.random.default_rng(2).standard_normal(len(played)).astype(np.float32) * 0.002
+    return played, (echo + room + mine).astype(np.float32), mine
+
+
+def through_the_canceller(played: np.ndarray, heard: np.ndarray) -> np.ndarray:
+    canceller = voice.EchoCanceller()  # the real WebRTC one
+    return np.concatenate([canceller.clean(heard[start:start + CHUNK_SAMPLES], played[start:start + CHUNK_SAMPLES])
+                           for start in range(0, len(heard), CHUNK_SAMPLES)])
+
+
+def loudness(sound: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(sound ** 2)))
+
+
+def test_echo_cancel_removes_what_the_laptop_plays() -> None:
+    """V-40: after 2 s of learning, the video's echo is at least 15 dB quieter (22 dB when measured)."""
+    played, heard, _ = a_room(you=False)
+    cleaned = through_the_canceller(played, heard)
+    later = slice(voice.SAMPLE_RATE * 2, None)
+    assert 20 * np.log10(loudness(heard[later]) / loudness(cleaned[later])) >= 15
+
+
+def test_your_voice_survives_echo_cancel() -> None:
+    """V-41: talking while the video plays: most of your voice is kept (about 80% when measured),
+    many times louder than what is left of the video."""
+    played, heard, mine = a_room(you=True)
+    yours = slice(voice.SAMPLE_RATE * 4, None)
+    with_you = through_the_canceller(played, heard)[yours]
+    without_you = through_the_canceller(*a_room(you=False)[:2])[yours]
+    assert loudness(with_you) >= 0.6 * loudness(mine[yours])
+    assert loudness(with_you) >= 5 * loudness(without_you)
+
+
+class FakeCanceller:
+    """Takes the speakers' sound away exactly, and remembers what it was given."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.given: list[np.ndarray] = []
+        self.error = error
+
+    def clean(self, heard: np.ndarray, played: np.ndarray) -> np.ndarray:
+        if self.error:
+            raise self.error
+        self.given.append(played)
+        return heard - played
+
+
+def test_the_mic_cleans_every_piece() -> None:
+    """V-42: the queue gets the cleaned piece, using the speakers' sound of that moment."""
+    microphone = Microphone()
+    speakers, canceller = voice.SpeakerSound(), FakeCanceller()
+    microphone._speakers, microphone._canceller = speakers, canceller
+    for _ in range(10):
+        speakers._push(frame(0.1))
+    microphone._on_sound(np.full((CHUNK_SAMPLES, 1), 0.3, dtype=np.float32), CHUNK_SAMPLES, None, None)
+    piece = microphone._pieces.get_nowait()
+    assert len(piece) == CHUNK_SAMPLES and np.allclose(piece, 0.2)
+    assert len(canceller.given) == 1 and np.allclose(canceller.given[0], 0.1)
+    assert microphone.echo_cancelling
+
+
+def test_the_real_canceller_fits_the_mic() -> None:
+    """V-42: the real WebRTC canceller takes a 0.1 s mic piece and gives back 0.1 s."""
+    microphone = Microphone()
+    microphone._speakers, microphone._canceller = voice.SpeakerSound(), voice.EchoCanceller()
+    microphone._on_sound(np.zeros((CHUNK_SAMPLES, 1), dtype=np.float32), CHUNK_SAMPLES, None, None)
+    assert microphone._pieces.get_nowait().shape == (CHUNK_SAMPLES,)
+
+
+def test_a_canceller_that_fails_mid_call_never_stops_the_mic(temporary_activity_log: Path) -> None:
+    """V-43: an error in the sound card's thread would end the mic: the raw piece goes on, logged once."""
+    microphone = Microphone()
+    microphone._speakers, microphone._canceller = voice.SpeakerSound(), FakeCanceller(RuntimeError("boom"))
+    for _ in range(2):
+        microphone._on_sound(np.full((CHUNK_SAMPLES, 1), 0.3, dtype=np.float32), CHUNK_SAMPLES, None, None)
+    assert [float(piece[0]) for piece in (microphone._pieces.get_nowait(), microphone._pieces.get_nowait())] == \
+        pytest.approx([0.3, 0.3])
+    assert not microphone.echo_cancelling
+    lines = [json.loads(line) for line in temporary_activity_log.read_text(encoding="utf-8").splitlines()]
+    assert [(line["echo_cancel"], line["reason"]) for line in lines] == [("off", "RuntimeError: boom")]
+
+
+class FakeInputStream:
+    """sounddevice's InputStream, without a sound card."""
+
+    def __init__(self, **options: object) -> None:
+        self.options = options
+
+    def start(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.fixture
+def fake_sound_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "sounddevice", types.SimpleNamespace(InputStream=FakeInputStream,
+                                                                          PortAudioError=OSError))
+
+
+def test_the_mic_opens_with_echo_cancel(fake_sound_card: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """V-42: opening the mic also starts hearing the speakers; closing it stops both."""
+    loopback = FakeLoopback()
+    monkeypatch.setattr(voice, "_default_loopback", lambda: loopback)
+    microphone = Microphone()
+    microphone._open()
+    assert microphone.is_open and microphone.echo_cancelling
+    microphone.close()
+    assert not microphone.is_open and not microphone.echo_cancelling
+
+
+def mic_without_echo_cancel(log: Path) -> dict:
+    """Open the mic; it must work raw. Returns the log line that says why echo cancel is off."""
+    microphone = Microphone()
+    microphone._open()
+    assert microphone.is_open and not microphone.echo_cancelling
+    microphone.close()
+    return json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+
+
+def test_without_a_loopback_the_mic_works_raw(fake_sound_card: None, monkeypatch: pytest.MonkeyPatch,
+                                              temporary_activity_log: Path) -> None:
+    """V-43: a sound card without loopback never stops a call: the raw mic, as before D-43, logged."""
+    def no_loopback() -> FakeLoopback:
+        raise OSError("no loopback on this sound card")
+
+    monkeypatch.setattr(voice, "_default_loopback", no_loopback)
+    line = mic_without_echo_cancel(temporary_activity_log)
+    assert (line["echo_cancel"], line["reason"]) == ("off", "OSError: no loopback on this sound card")
+
+
+def test_without_the_canceller_package_the_mic_works_raw(fake_sound_card: None, monkeypatch: pytest.MonkeyPatch,
+                                                         temporary_activity_log: Path) -> None:
+    """V-43: the same when LiveKit's package is missing (and the speakers are never even opened)."""
+    def missing() -> object:
+        raise ImportError("No module named 'livekit'")
+
+    monkeypatch.setattr(voice, "_default_loopback", lambda: pytest.fail("the speakers were opened"))
+    monkeypatch.setattr(voice, "_webrtc_processor", missing)
+    line = mic_without_echo_cancel(temporary_activity_log)
+    assert line["echo_cancel"] == "off" and "livekit" in line["reason"]
+
+
+def test_tests_can_turn_echo_cancel_off(fake_sound_card: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(voice, "_default_loopback", lambda: pytest.fail("the speakers were opened"))
+    microphone = Microphone(echo_cancel=False)
+    microphone._open()
+    assert microphone.is_open and not microphone.echo_cancelling
+
+
+def test_each_turn_logs_how_it_was_heard(temporary_activity_log: Path) -> None:
+    """V-45: Whisper's time, the model and device, and whether echo cancel was on. On 2026-12-01 Whisper took
+    ~2.4 s per turn (the GPU was power-capped) and the log could not say which model or device it was."""
+    recorder = FakeRecorder(np.ones(16000))
+    recorder.last_turn = {"kairo_talked": False}  # type: ignore[attr-defined]
+    transcriber = FakeTranscriber("what is my battery")
+    transcriber.last_ms, transcriber.language = 2455, "en"  # type: ignore[attr-defined]
+    transcriber.model_name, transcriber.device = "large-v3-turbo", "GPU"  # type: ignore[attr-defined]
+    microphone = FakeMicrophone()
+    microphone.echo_cancelling = True  # type: ignore[attr-defined]
+    VoiceSession(recorder, transcriber, speaker=object(), microphone=microphone)._listen_worker(keep_mic_open=True)
+    line = json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert {name: line[name] for name in ("result", "heard_ms", "seconds", "language", "model", "device",
+                                          "echo_cancel")} == {
+        "result": "heard", "heard_ms": 2455, "seconds": 1.0, "language": "en", "model": "large-v3-turbo",
+        "device": "GPU", "echo_cancel": True}

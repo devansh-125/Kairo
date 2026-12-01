@@ -72,10 +72,23 @@ def test_what_kairo_can_do_itself_never_uses_the_debugger() -> None:
 
 
 def test_before_i_allow_it_the_ai_is_told_where() -> None:
-    """BR-36: the debugger is never touched without my permission; the message names the options page."""
+    """BR-36, BR-41: my switch is off: the debugger is never touched, and the message says where to turn it on."""
     answer = run("fullscreen-before-i-allowed-it")
-    assert "Let Kairo act as a person" in answer["error"] and "full screen" in answer["error"]
+    assert "“Act as a person”" in answer["error"] and "Kairo icon" in answer["error"] and "full screen" in answer["error"]
     assert answer["debugger"] == []
+
+
+def test_only_a_switch_that_is_exactly_on_counts() -> None:
+    """BR-41 (D-44): missing, or anything but true (like the text "true"), is off: no debugger at all."""
+    answer = run("a-switch-that-is-not-exactly-on")
+    assert len(answer["answers"]) == 4 and all("“Act as a person”" in each["error"] for each in answer["answers"])
+    assert answer["debugger"] == []
+
+
+def test_web_pages_can_never_reach_my_switches() -> None:
+    """BR-41 (D-44): the extension locks its storage to its own pages and service worker at once, so page.js
+    (which runs inside web pages) can never read or flip "act as a person"."""
+    assert run("storage-is-locked")["accessLevels"] == [{"accessLevel": "TRUSTED_CONTEXTS"}]
 
 
 def test_a_click_as_a_person_is_a_real_mouse_click_at_the_middle() -> None:

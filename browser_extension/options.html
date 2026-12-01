@@ -2,53 +2,96 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kairo</title>
-  <style>
-    body { font: 14px "Segoe UI", system-ui, sans-serif; margin: 24px; max-width: 560px; color: #1e2029; }
-    h1 { font-size: 18px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
-    h1 img { width: 28px; height: 28px; }
-    p, li { color: #555a6e; line-height: 1.5; }
-    label { display: block; font-weight: 600; margin: 18px 0 6px; }
-    input { font: inherit; padding: 6px 8px; width: 260px; }
-    button { font: inherit; padding: 6px 14px; margin-left: 6px; background: #6366f1; color: #fff; border: 0;
-             border-radius: 4px; cursor: pointer; }
-    button:disabled { background: #a5a7c4; cursor: default; }
-    .box { margin-top: 14px; padding: 8px 10px; background: #f1f2f6; border-radius: 4px; }
-  </style>
+  <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <h1><img src="icons/kairo-48.png" alt="">Kairo in this Chrome profile</h1>
-  <p>Kairo is your personal AI agent on this PC. With this extension it can open, read and click web pages for
-     you in this profile:</p>
-  <ul>
-    <li>it reads, clicks and types only in tabs of its purple <b>Kairo</b> group; it may switch to your other
-        tabs when you ask, to show them, but never reads them;</li>
-    <li>never typing passwords, codes or card numbers: when a site needs a login, Kairo stops and you do it;</li>
-    <li>sending, posting, deleting and submitting forms wait for your OK in the Kairo app.</li>
-  </ul>
+  <div class="aurora" aria-hidden="true"></div>
+  <main class="page">
 
-  <label for="name">1. Name this profile, so you can tell Kairo which one to use</label>
-  <input id="name" placeholder="like Personal or College"><button id="save">Save</button>
+    <header class="hero rise" style="--i:0">
+      <div class="logo">
+        <span class="ring" aria-hidden="true"></span>
+        <img src="icons/kairo-48.png" alt="">
+      </div>
+      <div class="hero-text">
+        <h1>Kairo in this Chrome profile</h1>
+        <p>Your personal AI agent on this PC opens, reads and clicks web pages for you here.</p>
+      </div>
+      <div class="pill" id="status" data-state="checking" role="status">
+        <span class="dot" aria-hidden="true"></span><span id="statusText">Checking…</span>
+      </div>
+    </header>
 
-  <label>2. Let Kairo work on websites in this profile</label>
-  <button id="allow" style="margin-left:0">Allow on websites</button>
-  <span id="allowed"></span>
+    <ul class="promises rise" style="--i:1">
+      <li>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span>Reads, clicks and types only in tabs of its purple <b>Kairo</b> group. It may switch to your other
+          tabs to show them, but never reads them.</span>
+      </li>
+      <li>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>
+        <span>Never types passwords, codes or card numbers: when a site needs a login, Kairo stops and you do it.</span>
+      </li>
+      <li>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/></svg>
+        <span>Sending, posting, deleting and submitting forms wait for your OK in the Kairo app.</span>
+      </li>
+    </ul>
 
-  <label>3. Let Kairo act as a person (full screen, picture-in-picture, sound)</label>
-  <button id="person" style="margin-left:0">Allow</button>
-  <span id="personAllowed"></span>
-  <p>Chrome lets only a real person turn on full screen, start picture-in-picture, or start the sound on a page
-     nobody has clicked. With this, Kairo does those like a person, through Chrome's debugger. While it does,
-     Chrome shows the bar “Kairo started debugging this browser” for a moment. Kairo still never types passwords
-     and still waits for your OK before sending or deleting anything.</p>
+    <section class="card rise" style="--i:2">
+      <div class="card-head">
+        <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c0-4 3.6-6 8-6s8 2 8 6"/><circle cx="12" cy="8" r="4"/></svg></span>
+        <div>
+          <label class="title" for="name">Profile name</label>
+          <p class="desc">So you can tell Kairo which profile to use, like “use my College Chrome”.</p>
+        </div>
+      </div>
+      <div class="row">
+        <input id="name" placeholder="like Personal or College" autocomplete="off" spellcheck="false">
+        <button id="save" class="button">Save</button>
+        <span id="saved" class="chip" aria-live="polite">Saved</span>
+      </div>
+    </section>
 
-  <label>4. Kairo's version</label>
-  <span id="version"></span>
-  <button id="reload">Load the newest Kairo</button>
-  <p>After Kairo is updated on this PC, press the button once. Chrome closes this page while Kairo restarts;
-     click the Kairo icon again to see the new version.</p>
+    <label class="card toggle rise" for="websites" style="--i:3">
+      <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"/></svg></span>
+      <span class="text">
+        <span class="title">Work on websites</span>
+        <span class="desc">Let Kairo open and use web pages in this profile, in its own tab group.</span>
+      </span>
+      <input type="checkbox" role="switch" id="websites" class="switch">
+    </label>
 
-  <div class="box" id="status">Checking...</div>
+    <label class="card toggle rise" for="person" style="--i:4">
+      <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9l11 4-5 2-2 5z"/><path d="M5 3v3M3 5h3M9 4l-1 2M4 9l2-1"/></svg></span>
+      <span class="text">
+        <span class="title">Act as a person</span>
+        <span class="desc">Full screen, picture-in-picture and sound, which Chrome lets only a person start. Kairo uses
+          Chrome's debugger for that one action, then lets go; Chrome shows “Kairo started debugging this
+          browser” for a moment. Off until you turn it on here. Only you can.</span>
+      </span>
+      <input type="checkbox" role="switch" id="person" class="switch">
+    </label>
+
+    <section class="card rise" style="--i:5">
+      <div class="card-head">
+        <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-5l-2 2M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2M20 20v-4h-4"/></svg></span>
+        <div>
+          <span class="title">Kairo's version</span>
+          <p class="desc" id="version"></p>
+        </div>
+      </div>
+      <div class="row">
+        <button id="reload" class="button ghost">Load the newest Kairo</button>
+      </div>
+      <p class="hint">After Kairo is updated on this PC, press it once. Chrome closes this page while Kairo restarts;
+        click the Kairo icon again to see the new version.</p>
+    </section>
+
+    <p class="note" id="note" role="alert" hidden></p>
+  </main>
   <script src="options.js"></script>
 </body>
 </html>
