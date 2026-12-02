@@ -4,7 +4,7 @@
 // WHAT may be clicked or typed lives in Kairo's own code (agent/web_rules.py), never here.
 (() => {
   // A page opened before the extension was updated may still hold the old tools: replace them.
-  const VERSION = 5;
+  const VERSION = 11;
   if (globalThis.__kairo && globalThis.__kairo.version === VERSION) return;
 
   // A random attribute name for each page, so a page cannot plant fake element numbers in advance.
@@ -14,6 +14,11 @@
     "[role='button']", "[role='link']", "[role='tab']", "[role='menuitem']", "[role='checkbox']",
     "[role='option']", "[role='searchbox']", "[role='textbox']",
   ].join(",");
+  // An entry in an app's list that a person clicks to open it: a chat in WhatsApp, an email in Gmail (D-48).
+  // WhatsApp's chats are rows of a grid, not buttons or links, so before these Kairo could not open a chat.
+  const ENTRIES = ["[role='row']", "[role='gridcell']", "[role='listitem']", "[role='treeitem']"].join(",");
+  const LISTS = ["[role='grid']", "[role='treegrid']", "[role='list']", "[role='listbox']", "[role='tree']",
+                 "[role='rowgroup']"].join(",");
   const MAX_ELEMENTS = 250;
   // How long a player may take to go full screen. YouTube once took longer than 1.5 s (DEVLOG 2026-12-01).
   const FULLSCREEN_WAIT_MS = 4000;
@@ -53,7 +58,23 @@
     return clean(ids.split(/\s+/).map((id) => (document.getElementById(id) || {}).innerText || "").join(" "));
   }
 
+  function isEntry(el) {
+    return !!(el.matches && el.matches(ENTRIES)) && !(el.matches && el.matches(SELECTOR));
+  }
+
+  // The words of an entry, line by line: its first line is its name (a chat's name), the rest is a preview.
+  function linesOf(el) {
+    return String(el.innerText || "").split("\n").map((line) => clean(line)).filter(Boolean);
+  }
+
+  // Only the innermost entry with words, inside a real list: a row around a cell is the same chat twice.
+  function wantedEntry(el) {
+    if (!el.closest(LISTS) || !linesOf(el).length) return false;
+    return ![...el.querySelectorAll(ENTRIES)].some((inner) => visible(inner) && linesOf(inner).length);
+  }
+
   function kindOf(el) {
+    if (isEntry(el)) return "entry";
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute("type") || "").toLowerCase();
     if (tag === "a" && /^https?:/i.test(el.href) && !(el.getAttribute("href") || "").startsWith("#")) return "link";
@@ -93,9 +114,13 @@
     const kind = kindOf(el);
     const image = el.querySelector && el.querySelector("img[alt]");
     const shown = kind === "field" ? "" : (el.innerText || (el.tagName === "INPUT" ? el.value : "") || (image ? image.alt : ""));
+    // An entry's name is its first line ("IIIT Lucknow 28"); its preview ("Pratibha: DP") is kept apart, so
+    // Kairo's rules judge the chat's name, never the words of its last message ("pay the fees").
+    const lines = kind === "entry" ? linesOf(el) : [];
     const element = {
       ref, kind, tag: el.tagName.toLowerCase(),
-      name: clean(el.getAttribute("aria-label") || shown),
+      name: clean(el.getAttribute("aria-label") || (kind === "entry" ? lines[0] : shown)),
+      more: clean(lines.slice(1).join(" · "), 120),
       label: labelOf(el),
       placeholder: clean(el.getAttribute("placeholder")),
       title: clean(el.getAttribute("title")),
@@ -128,9 +153,9 @@
 
   function snapshot(maxText) {
     const elements = [];
-    for (const el of document.querySelectorAll(SELECTOR)) {
+    for (const el of document.querySelectorAll(SELECTOR + "," + ENTRIES)) {
       if (elements.length >= MAX_ELEMENTS) break;
-      if (!visible(el)) continue;
+      if (!visible(el) || (isEntry(el) && !wantedEntry(el))) continue;
       let ref = el.getAttribute(REF);
       if (!ref) {
         ref = "e" + next++;
@@ -157,6 +182,7 @@
   // ---------- You watch each step, like a person doing it (D-39) ----------
 
   const SCROLL_MS = 350;        // you see the page scroll to the element
+  const SETTLE_MAX_MS = 1500;   // a long smooth scroll may still be moving: wait up to this long for it to stop
   const POINT_MS = 450;         // you see the purple box around what Kairo is about to click or type into
   const KEY_MS = 35;            // between typed letters, like a fast typist
   const TYPING_MAX_MS = 1500;   // a long text is typed in bigger pieces, so it never takes longer than this
@@ -198,9 +224,29 @@
 
   async function click(ref, expected) {
     const { el, unpoint } = await reach(ref, expected);
-    el.click();
+    press(el);
     unpoint();
     return { done: true };
+  }
+
+  // Press, release, click: what a mouse does, on whatever part of the element is under its middle (the chat's
+  // name inside a WhatsApp row, the icon inside a button). WhatsApp opens a chat on the PRESS, and an app's
+  // handler often sits on an inner part, which a click on the outer element never reaches (D-48).
+  function press(el) {
+    const box = el.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const under = document.elementFromPoint(x, y);
+    // Never a DIFFERENT control inside it (a "Delete" icon in the middle of a row): Kairo checked el, not that.
+    const control = under && under.closest ? under.closest(SELECTOR) : null;
+    const target = under && el.contains(under) && (!control || control === el || !el.contains(control)) ? under : el;
+    const mouse = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0 };
+    const pointer = { ...mouse, pointerType: "mouse", isPrimary: true };
+    target.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1 }));
+    target.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 1 }));
+    target.dispatchEvent(new PointerEvent("pointerup", { ...pointer, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent("mouseup", { ...mouse, buttons: 0 }));
+    target.click();
   }
 
   async function type(ref, text, enter, expected) {
@@ -374,14 +420,63 @@
 
   // ---------- Scrolling, like a person with the mouse wheel ----------
 
-  async function scroll(direction) {
+  // What scrolls: the page itself, or, in apps like WhatsApp and Gmail where the page never moves, a panel
+  // inside it (the chat list, the messages). With an element (ref): the panel that holds it (D-48).
+  function scrolls(el) {
+    if (!el || el.scrollHeight <= el.clientHeight + 10) return false;
+    return /(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY || "") && visible(el);
+  }
+
+  function scrollArea(ref) {
     const page = document.scrollingElement || document.documentElement;
-    const step = window.innerHeight * 0.8;
-    const targets = { down: page.scrollTop + step, up: page.scrollTop - step, top: 0, bottom: page.scrollHeight };
+    if (ref) {
+      for (let el = find(ref); el; el = el.parentElement) {
+        if (el === page) break;
+        if (scrolls(el)) return el;
+      }
+      return page;
+    }
+    if (page.scrollHeight > window.innerHeight + 10) return page;
+    let biggest = null;
+    let biggestSize = 0;
+    for (const el of document.querySelectorAll("*")) {
+      if (el.scrollHeight <= el.clientHeight + 10 || !scrolls(el)) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width * box.height > biggestSize) [biggest, biggestSize] = [el, box.width * box.height];
+    }
+    return biggest || page;
+  }
+
+  async function scroll(direction, ref) {
+    const page = document.scrollingElement || document.documentElement;
+    const area = scrollArea(ref);
+    const height = area === page ? window.innerHeight : area.clientHeight;
+    const step = height * 0.8;
+    const targets = { down: area.scrollTop + step, up: area.scrollTop - step, top: 0, bottom: area.scrollHeight };
     if (!(direction in targets)) throw new Error("Unknown direction: " + direction);
-    window.scrollTo({ top: targets[direction], behavior: "smooth" });
+    const before = area.scrollTop;
+    (area === page ? window : area).scrollTo({ top: targets[direction], behavior: "smooth" });
     await wait(SCROLL_MS + 250);
-    return { at_top: page.scrollTop <= 2, at_bottom: page.scrollTop + window.innerHeight >= page.scrollHeight - 2 };
+    // A long smooth scroll ("bottom" of a long chat list) takes longer: wait until it has stood still for 0.3 s.
+    for (let waited = 0, still = 0, last = area.scrollTop; still < 3 && waited < SETTLE_MAX_MS; waited += 100) {
+      await wait(100);
+      still = area.scrollTop === last ? still + 1 : 0;
+      last = area.scrollTop;
+    }
+    // Chrome pauses smooth scrolling in a window that other windows cover (2026-12-02: nothing, or only half, moved
+    // while VS Code was in front). If it stopped short, jump the rest at once ("bottom": the end as it is now).
+    const end = direction === "bottom" ? area.scrollHeight : targets[direction];
+    const target = Math.max(0, Math.min(end, area.scrollHeight - height));
+    if (Math.abs(area.scrollTop - target) > 2) {
+      (area === page ? window : area).scrollTo({ top: target, behavior: "instant" });
+      await wait(100);
+    }
+    // "At the end" within an eighth of a screen: WhatsApp stopped 107 px short of its very bottom (2026-12-02),
+    // with the newest messages already in view.
+    const near = Math.max(2, height / 8);
+    const label = area === page ? "the page" : clean(area.getAttribute("aria-label") || "", 60) || "a panel of the page";
+    return { at_top: area.scrollTop <= near, at_bottom: area.scrollTop + height >= area.scrollHeight - near,
+             area: label, moved: Math.round(area.scrollTop - before) };  // moved 0: nothing moved (at the end already)
   }
 
   function safely(job) {
@@ -408,6 +503,6 @@
     type: (ref, text, enter, expected) => safelyLater(() => type(ref, text, enter, expected)),
     media: (action, seconds, speed) => safelyLater(() => media(action, seconds, speed)),
     aim: (ref, expected) => safelyLater(() => aim(ref, expected)),
-    scroll: (direction) => safelyLater(() => scroll(direction)),
+    scroll: (direction, ref) => safelyLater(() => scroll(direction, ref)),
   };
 })();

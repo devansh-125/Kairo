@@ -301,7 +301,7 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | U-06 | "Undo that" | no number | The newest change of any kind | | | test_undo.py |
 | U-07 | Deletes still undo | T-02, T-07, T-27 | Same as before | | | test_trash.py, test_delete_tools.py |
 
-## desktop_server → open_app, set_volume, media_control, lock_screen (D-33), show_in_explorer, open_file (D-34) (all WRITE)
+## desktop_server → open_app, set_volume, media_control, lock_screen (D-33), show_in_explorer, open_file (D-34) (WRITE); list_windows (READ), switch_window (WRITE) (D-46), type_text (WRITE, Enter needs a card) (D-47)
 
 | ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
 |---|---|---|---|---|---|---|
@@ -312,7 +312,7 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | DK-05 | Bad volume | -1, 101 | Clear error | | | test_desktop_logic.py |
 | DK-06 | Media keys | play_pause, next, previous; "rewind" | Key sent; unknown action refused | | | test_desktop_logic.py |
 | DK-07 | Lock screen | dry run; real | Dry run does nothing; real locks the laptop | | | test_desktop_logic.py, (manual) |
-| DK-08 | Through MCP | list the tools; call one while stopped | All four WRITE; refused while stopped | | | test_desktop_server.py |
+| DK-08 | Through MCP | list the tools; call one while stopped | Every tool that changes something is WRITE, list_windows is READ; refused while stopped | | | test_desktop_server.py |
 | DK-09 | Real brain | "Open Notepad and set the volume to 30" | Notepad opens; volume 30; the answer says the old volume | First try: Notepad opened, set_volume crashed: its argument `level` clashed with run_tool's own `level` (DEVLOG). After the fix: Notepad opened, "volume 45 -> 45" (I asked for the current level, so nothing changed for me to hear) | ✓ | (manual), test_desktop_server.py |
 | DK-10 | Show a folder (D-34) | `show_in_explorer("Downloads\Resume")` | File Explorer opens AT that folder | | | test_desktop_logic.py |
 | DK-11 | Show a file (D-34) | `show_in_explorer` on a PDF | Explorer opens its folder with the file selected (`/select,`) | | | test_desktop_logic.py |
@@ -321,6 +321,26 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | DK-14 | Same gate as READ (D-34) | A blocked area (Kairo itself, AppData); a link; outside the allowed roots; not found; a folder given to open_file; a file name with `:` | Refused with a clear reason; nothing opens | | | test_desktop_logic.py |
 | DK-15 | Dry run (D-34) | `dry_run=true` on both tools | Says what would open; nothing opens | | | test_desktop_logic.py |
 | DK-16 | Real brain (manual) | "Show me the old Android folder on my Desktop in File Explorer"; "open my resume" | The exact folder opens; the PDF opens in its reader | Show: list_folder, then ONE show_in_explorer call; Explorer opened AT the WSA folder (no folder is called "Android": it chose WSA and said why). Opening a PDF: not tried yet | ✓ (show) | (manual) |
+| DK-17 | List my windows (D-46) | `list_windows()` with 3 VS Code windows, Chrome, a minimized WhatsApp | Front to back, like Alt+Tab: a number, the app ("Visual Studio Code"), the title, minimized or not; Kairo's own panel, hidden, tool and background windows are not listed | | | test_desktop_logic.py |
+| DK-18 | Switch by number (D-46) | `switch_window("<number from list_windows>")`; a window closed since | It comes to the front (restored if minimized); a closed one: a clear error, "call list_windows again" | | | test_desktop_logic.py |
+| DK-19 | Switch by words (D-46) | "kairo vs code" with 3 VS Code windows; "chrome" with 2 Chrome windows; "whatsapp" when it is not open; "the window" | The VS Code window with "kairo" in its title; the most recent Chrome window, and how many matched; not open: a clear error; words like "the", "window" never count | | | test_desktop_logic.py |
+| DK-20 | Go back (D-46) | `switch_window("previous")` (or "back") | The window that was in front before (Alt+Tab once) | | | test_desktop_logic.py |
+| DK-21 | Dry run, and Windows says no (D-46) | `dry_run=true`; Windows refuses to hand over the front | Nothing moves; the answer says it did not come to the front (its taskbar button may flash) | | | test_desktop_logic.py |
+| DK-22 | Titles are private (D-46, D-37) | list_windows and switch_window through MCP, with a question id | Each marks the question private (the browser then asks before new sites); the log has the app and the count, never a title | | | test_desktop_server.py |
+| DK-23 | Real program names (canary) | The name of Python's own program; a program without a description | "Python", read from the program's description; else its file name | | | test_desktop_logic.py |
+| DK-24 | Real brain (manual) | In a call: "switch to my kairo VS Code window", then "go back to the video" | VS Code comes to the front, then Chrome | | | |
+| DK-25 | Type into any window (D-47) | `type_text("kairo vs code", "fix the login bug")`, the cursor in VS Code's chat box | The window comes to the front and the text appears where the cursor is, at once (no card); the answer says how many characters; the log has the count, never the text | | | test_typing_actions.py, test_desktop_server.py |
+| DK-26 | Enter needs a card | `press_enter=true`; text with a line break | No typing yet: ONE card shows the window, the exact text and "press Enter"; after Approve Kairo types it (line breaks as Shift+Enter, a new line) and presses Enter | | | test_typing_actions.py |
+| DK-27 | Only into a text box | The cursor is on a button, a list or nothing; a password field | Refused, nothing typed ("click where the text should go"); a password field: "Kairo never types passwords" | | | test_typing_actions.py |
+| DK-28 | Never a terminal or the Run box | Windows Terminal, PowerShell, cmd; VS Code's terminal panel; the Run box; Registry Editor | Refused before anything is typed: typed text there can run commands | | | test_typing_actions.py |
+| DK-29 | Never a bank or payment site | A Chrome window showing a bank site; the address bar with a bank address typed | Refused (Kairo reads the address bar); a browser whose address cannot be read: refused | | | test_typing_actions.py |
+| DK-30 | After private data, a card | The conversation read a file, a picture or a page (D-37) | Any typing needs a card (a page or app could pass on what is typed); window titles alone do not count | | | test_typing_actions.py |
+| DK-31 | Kairo's own code needs a card | VS Code on Kairo's folder: the cursor in Claude's chat box; in a code editor; a code editor in another project | Chat box: typed at once (a card there was not wanted, 2026-12-02); Kairo's code editor: a card even without Enter, nothing typed before it (with auto-save, typing changes Kairo's files); another project: at once | 2026-12-02: a card for the chat box (fixed) | | test_typing_actions.py |
+| DK-32 | Stops if I take over | I switch to another window, or press the kill switch, while Kairo types | Kairo stops typing at once; the answer says how much was typed | | | test_typing_actions.py |
+| DK-33 | Exact text | Letters, Hindi, emoji, 2,000 characters; Tab or other control keys; more than 2,000 | Typed exactly (Windows' Unicode typing); Tab and control keys refused (Tab + space can press a button); too long refused | | | test_typing_actions.py |
+| DK-34 | A card made earlier | The window closed, or its title changed, before I approve | "Things changed, ask again": nothing typed | | | test_typing_actions.py |
+| DK-35 | Real Windows parts (canary) | Windows' input record; UI Automation starts | The keyboard record is the size Windows expects; UI Automation opens (nothing is typed or read) | | | test_typing_actions.py |
+| DK-36 | Real brain (manual) | In a call: "type 'hello from Kairo' in Notepad"; "write a prompt in VS Code and send it" | Notepad gets the text at once; the VS Code one waits for my card | | | |
 
 ## browser_server → your own Chrome, through the Kairo extension (D-36, D-37)
 
@@ -369,6 +389,10 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | BR-41 | Only I can turn "act as a person" on (D-44) | My switch is off, and Kairo asks for full screen; then it is on | Off: the answer says where to turn it on, and the debugger is never touched. On: one real moment, then it lets go. The extension locks its storage to its own pages, so page.js (in web pages) can never read or flip the switch | | | test_background_script.py |
 | BR-42 | The extension's page | Turn "act as a person" on and off; turn websites on (Chrome says no) and off; save a name | The switch is saved only from my click; a refused website request shows the switch off again with a clear line; turning websites off removes the access; the name is saved | | | test_options_script.py |
 | BR-43 | The page is made of the extension's own files | options.html | No script, style, font or picture from the internet (Web Store rule, privacy); motion turns off when Windows says "reduce motion" | | | test_browser_extension.py |
+| BR-44 | Chats in WhatsApp Web are entries (D-48) | browser_read on WhatsApp Web | Each chat is one "entry" line: its name, then its last message; only the innermost cell with words inside a list (no empty rows, no message rows); a click is judged by the chat's name, never its last message ("pay the fees" is not paying) | 2026-12-02: no chat could be clicked (fixed) | | test_page_script.py, test_web_rules.py, test_browser_logic.py |
+| BR-45 | A click presses like a person (D-48) | Click a chat; a "Delete" button sits in the middle of a row | Press, release, click on the part under the middle (WhatsApp opens a chat on the press); a different control there is never pressed, the checked element is | | | test_page_script.py |
+| BR-46 | Scroll a panel when the page never moves (D-48) | browser_scroll in WhatsApp Web; with a chat's ref | The biggest panel scrolls (the messages); with a ref, the panel holding it (the chat list); the answer says which | 2026-12-02: "scrolled up (at the bottom)", nothing moved (fixed) | | test_page_script.py, test_browser_logic.py |
+| BR-47 | Real WhatsApp (manual) | In a call: "open the IIIT Lucknow 28 group", "scroll up", "read the two DP questions" | The chat opens; older messages load as Kairo scrolls up; Kairo reads them out | | | |
 
 ---
 
@@ -560,6 +584,8 @@ Relative paths always start inside the first allowed folder (see D-13).
 | V-43 | Echo cancel never breaks a call | It cannot start (no loopback, a package missing), or it fails in the middle of a call | The mic works as before D-43 (raw sound), the reason is logged once, the call goes on | | | test_voice.py |
 | V-44 | A loud video during a real call (manual) | Play a YouTube video at 60 to 70% volume during a call and stay silent; then ask a question over it | Nothing is sent while I am silent; my question is heard | | | |
 | V-45 | Each turn says how it was heard | A heard turn | The log line has Whisper's time, the model, the device (GPU/CPU) and whether echo cancel was on | | | test_voice.py |
+| V-48 | The mic stops in the middle of a call | Windows stops sending the mic's sound for 3 s (2026-12-02, 4 minutes into a call) | Kairo opens the mic again (up to 2 times, 1 s apart), logs it, and the call goes on; only if that fails too: the error, as before | | | test_voice.py |
+| V-47 | Echo cancel whatever loaded first | sounddevice is loaded before soundcard in the same thread (it happened in a live test) | The speakers' thread still starts (it switches Windows' COM on itself); before the fix: "Error 0x800401f0" and echo cancel silently off | | | test_voice.py |
 | V-46 | One encoder pass per sentence | A sentence with the language open (Hindi + English) | The language is found in the same pass that writes the words (it ran twice: 723 ms -> 459 ms in a call); a wild guess is still read again as English; no language is left over from the sentence before; a new faster-whisper that drops this is caught by a test | | | test_voice.py |
 
 ## interfaces → Call mode (D-19)
@@ -572,6 +598,26 @@ Relative paths always start inside the first allowed folder (see D-13).
 | K-04 | Call screen | Click 📞 Call, talk, press End | Orb screen with captions and timer; End brings the chat back | | | |
 | K-05 | Orb states | Listen, think, speak, mute | Purple orb grows with my voice; dots while thinking; green ripples while speaking; grey when muted | | | |
 | B-08 | Spoken style | Ask in a call | Short, natural answer (1 to 3 sentences, no lists); all brain locks still on | | | |
+
+## interfaces → "Wake up Kairo" (D-45)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| WK-01 | The phrase alone | "Wake up Kairo." (also "Wake up, Kairo!", "wake-up kairo", "Wakeup Kairo") | Wakes; nothing comes after the phrase, so the call listens for my question | | | test_wake.py |
+| WK-02 | Phrase and question in one breath | "Wake up Kairo, what's my battery?" | Wakes; the call's first question is "what's my battery?" | | | test_wake.py, test_dashboard_window.py |
+| WK-03 | How Whisper may spell it | "Wake up Cairo", "Wake up, Kiro", "OK. Wake up, Kairo.", "Hey wake up Caro" | Wakes (Windows' voices were written as Kairo, Kiro, Caro and Carol) | | | test_wake.py |
+| WK-04 | Not a wake | "I wake up at six", "Cairo is in Egypt", "This is your wake-up call", "Don't wake up Kairo", "Wake up" alone, "wake up Kairo" after other words | Never wakes: the phrase must START what someone says (only "hey", "okay"-like words may come first) | | | test_wake.py |
+| WK-05 | Whisper reads only the start | Someone talks for 10 s | Whisper gets the first 3 s only; the panel gets the whole sound | | | test_wake.py |
+| WK-06 | Cutting sound into sentences | Silence; a click; a sentence with a short pause; two sentences 1 s apart; 31 s of talk | Nothing; nothing (under 0.4 s of voice is never read); one sentence with the 0.5 s before it; two; cut at 30 s | | | test_wake.py |
+| WK-07 | What the room says stays private | Someone near the laptop talks, without the phrase | Never logged, kept or sent anywhere: the log has no words, and Kairo goes on listening | | | test_wake.py |
+| WK-08 | Never while Kairo is busy or turned off | In a call, a Voice question, while an answer comes, or my menu switch off | The wake mic is closed and Whisper never runs; it listens again when Kairo is free | | | test_wake.py |
+| WK-09 | The kill switch | Kairo is stopped; or the phrase was said just before a stop | The mic is closed while stopped; it listens again after Resume; a phrase from before the stop never wakes Kairo | | | test_wake.py |
+| WK-10 | Windows is locked | The screen is locked, or Kairo cannot tell | The mic is closed and Kairo never wakes; it listens again after I unlock | | | test_wake.py |
+| WK-11 | Only the laptop's own mic | Bluetooth earbuds are the default mic | Kairo listens on the built-in mic (Windows' "computer" container), never the earbuds; a mic array comes before a headset jack; no built-in mic: the wake word is off and says why | | | test_wake.py |
+| WK-12 | A broken mic never breaks the panel | The mic fails or stops sending sound (sleep, unplugged); the model is missing | The listener tries again after 5 s and the reason is logged once; a missing mic or model turns only the wake word off | | | test_wake.py |
+| WK-13 | Kairo wakes up in the background | The phrase is heard, with a full-screen video in front | A short chime and a call, but the panel stays as it was (hidden stays hidden), so it never covers what Kairo does; the K button's ring shows the call (purple listening, amber thinking, green speaking) and a click on K shows the call screen; an approval card brings the panel above every window for a moment only; ignored while a call or an answer is going on; a green dot while it listens, and the menu says why it is not listening | | | test_dashboard_window.py |
+| WK-14 | Real Whisper (canary) | Windows' voice says "Wake up Kairo, what's my battery?" and "I wake up at six every day." | The real small.en wakes on the first and finds the question; not on the second | | | test_wake.py |
+| WK-15 | My real voice (manual) | Say "Wake up Kairo" from 1 to 2 m away, with a YouTube video playing; then with earbuds connected | A chime and a call about 1 s after I stop talking, and the video stays in front; the video never wakes it; the earbuds keep their good sound until the call | 2026-12-02: woke and answered over a full-screen video, but the panel covered the video (fixed: background) | | |
 
 ---
 

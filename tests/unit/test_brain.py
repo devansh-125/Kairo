@@ -409,7 +409,10 @@ def test_hanging_up_mid_answer_lets_the_answer_finish(live: Callable[..., LiveBr
     answers: list[str] = []
     asking = threading.Thread(target=lambda: answers.append(call.ask("slow one").text))
     asking.start()
-    time.sleep(0.5)
+    # Hang up only once the question is really being answered. A fixed 0.5 s wait failed on a busy laptop
+    # (2026-12-02): the hang-up came first, and an ended call rightly refuses a new question.
+    assert eventually(lambda: call._turn.locked())
+    time.sleep(0.2)
     call.close()
     asking.join(timeout=10)
     assert answers == ["done"]

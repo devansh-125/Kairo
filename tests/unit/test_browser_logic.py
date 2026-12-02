@@ -588,8 +588,22 @@ def test_scroll_like_the_mouse_wheel(chrome: FakeChrome) -> None:
     ask(browser_logic.browser_open, RESULTS)
     ask(browser_logic.browser_open, CONTACT)
     answer = browser_logic.browser_scroll(1, "bottom")
-    assert answer == {"scrolled": "bottom", "tab": 1, "at_top": False, "at_bottom": True, "profile": "Personal"}
+    assert answer == {"scrolled": "bottom", "tab": 1, "area": "the page", "moved_pixels": 2200, "at_top": False,
+                      "at_bottom": True, "profile": "Personal"}
     assert chrome.scrolled == [(1, "bottom")] and chrome.shown == 1
+
+
+def test_scroll_the_panel_that_holds_an_element(chrome: FakeChrome) -> None:
+    """BR-46 (D-48): in WhatsApp the page never moves; with a chat's ref, its panel (the chat list) scrolls."""
+    ask(browser_logic.browser_open, RESULTS)
+    answer = browser_logic.browser_scroll(1, "down", ref="e7")
+    assert chrome.scrolled == [(1, "down", "e7")] and answer["area"] == "Chat list"
+
+
+def test_an_entry_shows_its_name_and_its_preview() -> None:
+    """BR-44 (D-48): a WhatsApp chat is one line: its name, then its last message."""
+    entry = {"ref": "e7", "kind": "entry", "name": "IIIT Lucknow 28", "more": "Pratibha: DP · 14:35"}
+    assert browser_logic._line(entry, "") == 'e7 entry "IIIT Lucknow 28" · Pratibha: DP · 14:35'
 
 
 def test_scroll_refuses_odd_directions_and_dry_run_moves_nothing(chrome: FakeChrome) -> None:

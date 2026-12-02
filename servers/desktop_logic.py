@@ -1,5 +1,5 @@
 """Desktop tools logic: open an app from a fixed list, the volume, media keys, lock the screen (D-33),
-and show a folder or open a safe file (D-34).
+show a folder or open a safe file (D-34), and list my open windows and switch between them (D-46).
 
 Layer 1 (plain functions). No MCP here. Each tool changes something small on my desktop, so each
 is WRITE with a dry_run. None of them can run a command: open_app only knows the app names in
@@ -9,18 +9,26 @@ open_file only opens documents, pictures, music and video (SAFE_TO_OPEN), never 
 The parts that really touch Windows (start_app, write_volume, press_key, lock_workstation,
 launch_explorer, start_file) are tiny functions that tests replace (tests/conftest.py), so tests
 never open apps or files, change my volume, press keys or lock my laptop.
-Tests: DK-01 to DK-15 in TEST_CASES.md.
+list_windows is READ; switch_window only brings a window to the front, through app_windows.py, which tests
+replace too. type_text (D-47) types where a window's cursor is: text at once, but Enter, a line break, private
+data in the chat, or the cursor in a code editor on Kairo's own folder make ONE card instead (agent/typing_actions.py
+has the checks).
+Tests: DK-01 to DK-36 in TEST_CASES.md.
 """
 
 import ctypes
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from config import ALLOWED_ROOTS, APPS
+from agent import approvals, killswitch, taint, typing_actions
+from config import ALLOWED_ROOTS, APPS, APPROVAL_MINUTES
+from servers import app_windows, chrome_window
 from servers.path_safety import check_path
 
 # Windows' virtual key codes for the media keys on a keyboard.
@@ -28,6 +36,16 @@ MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2}
 MEDIA_WORDS = {"play_pause": "play/pause", "next": "next track", "previous": "previous track", "stop": "stop"}
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
 NO_CONSOLE_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# switch_window (D-46): words that mean "the window before", words that never help find a window, and
+# short names people say for an app
+BACK_WORDS = {"previous", "back", "go back"}
+FRONT_WORDS = {"front", "this", "this one", "current", "here"}
+# The private-data marks of the window tools: they do not make typing ask (D-47), a file, picture or page does
+SAW_TITLES, SAW_A_TITLE = "saw the titles of my windows", "saw the title of one of my windows"
+WINDOW_TITLE_MARKS = (SAW_TITLES, SAW_A_TITLE)
+WINDOW_NOISE = {"the", "my", "an", "to", "of", "in", "on", "with", "where", "and", "window", "windows", "app",
+                "one", "other", "switch", "go", "open", "show"}
+WINDOW_ALIASES = {"vs": "visual studio", "vscode": "visual studio code", "files": "explorer"}
 
 # The only files open_file opens in their usual app (D-34): ones that cannot run code. An allow list,
 # so anything new or odd is refused. Never: programs, scripts, installers, shortcuts (.lnk, .url),
@@ -121,6 +139,55 @@ def open_file(path: str, dry_run: bool = False, allowed_roots: list[Path] | None
     return {"dry_run": False, "opened": str(full_path)}
 
 
+def list_windows() -> dict[str, Any]:
+    """The windows open on my screen, front to back, like Alt+Tab (D-46). Their titles go to the AI:
+    my choice (the server marks the question private, D-37)."""
+    windows = app_windows.open_windows()
+    return {"windows": [_window(window) for window in windows], "count": len(windows)}
+
+
+def switch_window(to: str, dry_run: bool = False) -> dict[str, Any]:
+    """Bring one of my windows to the front, like clicking it in Alt+Tab (D-46). It only shows it:
+    Kairo cannot click or type in other apps."""
+    windows = app_windows.open_windows()
+    window, matched = _find_window(str(to), windows)
+    found = {**_window(window), **({"matching_windows": matched} if matched > 1 else {})}
+    if dry_run:
+        return {"dry_run": True, "would_show": found}
+    if chrome_window.raise_window(window.handle):
+        return {"dry_run": False, "shown": found}
+    return {"dry_run": False, "shown": found, "in_front": False,
+            "note": "Windows did not let Kairo bring it to the front; its taskbar button may be flashing."}
+
+
+def type_text(to: str, text: str, press_enter: bool = False, dry_run: bool = False, request: str = "",
+              session: str | None = None) -> dict[str, Any]:
+    """Type where a window's cursor is, like on my keyboard (D-47). Plain text: at once. Enter, a line break,
+    private data in this chat, or the cursor in a code editor on Kairo's own folder: ONE card first."""
+    text = typing_actions.check_text(text)
+    window, matched = _find_window(str(to), app_windows.open_windows())
+    typing_actions.check_window(window)
+    why = _why_a_card(text, press_enter, request, session)
+    more = {"matching_windows": matched} if matched > 1 else {}
+    if dry_run:
+        maybe = ({"note": "If the cursor is in a code editor of this window (Kairo's own folder), it needs a card."}
+                 if typing_actions.on_kairos_folder(window) and not why else {})
+        return {"dry_run": True, "would_type_into": {**_window(window), **more}, "characters": len(text),
+                "press_enter": press_enter, "needs_approval": bool(why), **maybe}
+    if not why:
+        started = datetime.now()
+        try:
+            result = typing_actions.type_into(window, text, guard_kairo=True,
+                                              keep_going=lambda: not killswitch.stopped_since(started))
+            return {"dry_run": False, **result, **more}
+        except typing_actions.NeedsMyOk as reason:  # the cursor is in Kairo's own code: nothing was typed
+            why = str(reason)
+    ticket = approvals.create("type_text", {"window": window.handle, "text": text, "enter": press_enter,
+                                            "why": why, "request": request}, request=request)
+    return {"needs_approval": True, "ticket": ticket.id, "waiting_for": approvals.describe(ticket).title,
+            "why": why, "expires_in_minutes": APPROVAL_MINUTES, "note": approvals.CARD_NOTE}
+
+
 def app_names(apps: dict[str, str] | None = None) -> list[str]:
     """The names open_app accepts, for the tool's description and its error message."""
     return list(APPS if apps is None else apps)
@@ -198,6 +265,49 @@ def _find_app(name: str, apps: dict[str, str]) -> tuple[str, str]:
             return app_name, app_id
     raise DesktopToolError(f"{name!r} is not on Kairo's list of apps. It can open: {', '.join(apps)}. "
                            "The list is in config.py, which only the user can change.")
+
+
+def _window(window: app_windows.AppWindow) -> dict[str, Any]:
+    return {"window": window.handle, "app": window.app, "title": window.title, "minimized": window.minimized}
+
+
+def _find_window(to: str, windows: list[app_windows.AppWindow]) -> tuple[app_windows.AppWindow, int]:
+    """The window `to` means, and how many windows matched as well as it did (D-46): a number from
+    list_windows; "previous" (the one in front before, like Alt+Tab); or words from its app or title,
+    where the window matching the most words wins, and among equals the one used most recently."""
+    wanted = to.strip().lower()
+    if not windows:
+        raise DesktopToolError("No app windows are open.")
+    if wanted.isdigit():
+        for window in windows:
+            if window.handle == int(wanted):
+                return window, 1
+        raise DesktopToolError(f"Window {to} is not open any more. Call list_windows again.")
+    if wanted in FRONT_WORDS:
+        return windows[0], 1
+    if wanted in BACK_WORDS:
+        if len(windows) < 2:
+            raise DesktopToolError("There is no other window to go back to.")
+        return windows[1], 1
+    words = [WINDOW_ALIASES.get(word, word) for word in re.findall(r"\w+", wanted)
+             if word not in WINDOW_NOISE and len(word) > 1]
+    scores = [sum(word in f"{window.app} {window.title}".lower() for word in words) for window in windows]
+    best = max(scores, default=0)
+    if best == 0:
+        raise DesktopToolError(f"No open window matches {to!r}. Call list_windows to see the open windows.")
+    return windows[scores.index(best)], scores.count(best)
+
+
+def _why_a_card(text: str, enter: bool, request: str, session: str | None) -> str:
+    """Why typing this needs my OK before the window is even touched ("" = it does not). The last reason,
+    a code editor on Kairo's own folder, can only be seen at the cursor (typing_actions.NeedsMyOk)."""
+    if enter:
+        return "pressing Enter can send or run what is typed"
+    if "\n" in text:
+        return "the text has line breaks, and in some places a new line sends or runs it"
+    if taint.is_private(request, session, ignoring=WINDOW_TITLE_MARKS):
+        return "this conversation touched private data (a file, a picture or a web page), and typed text can pass it on"
+    return ""
 
 
 def _with_speakers(job: Callable[[Any], Result]) -> Result:

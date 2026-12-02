@@ -13,6 +13,7 @@ Three modes (D-18, D-19):
          The call screen (call_view.py) shows it; this class runs the conversation.
          A call keeps ONE warm brain for the whole call (LiveBrain, D-43): about 3 s faster per
          question, and Kairo says what it is about to do ("Let me check...") while a tool runs.
+         "Wake up Kairo" (D-45) starts a call too; words after the phrase are the first question.
 When an answer asks for a DANGEROUS action, an approval card shows the plan from the
 ticket (approval_card.py, D-25): in the chat, or on the call screen during a call.
 Tests: C-01 to C-07, V-15 to V-22, AP-20 to AP-27 and WB-11 to WB-12 in TEST_CASES.md.
@@ -33,6 +34,7 @@ from agent.brain import BrainError, Reply, ask
 from interfaces.approval_card import ApprovalCard
 from interfaces.dashboard import COLORS, FONT, ui_scale
 from interfaces.voice import VoiceSession, is_stop_phrase
+from interfaces.wake import words_after_wake
 
 CHECK_REPLY_MS = 150
 CHECK_VOICE_MS = 100
@@ -284,8 +286,9 @@ class ChatView(tk.Frame):
 
     # ---------- Modes: chat, voice (one spoken question), call (a hands-free conversation) ----------
 
-    def set_mode(self, mode: str) -> None:
-        """'chat', 'voice' or 'call'. Voice and Call load the speech model in the background."""
+    def set_mode(self, mode: str, wake_audio: Any = None) -> None:
+        """'chat', 'voice' or 'call'. Voice and Call load the speech model in the background.
+        `wake_audio`: the call was started by "Wake up Kairo" (D-45), with this sentence."""
         if self.mode == "call" and mode != "call":
             self.end_call(notify=False)
         self.mode = mode
@@ -295,21 +298,26 @@ class ChatView(tk.Frame):
             return
         self._ensure_voice()
         if mode == "call":
-            self.start_call()
+            self.start_call(wake_audio)
         else:
             self._write("Voice mode: click 🎤 and speak. Your words become the question.\n", "muted")
 
-    def start_call(self) -> None:
-        """Start a hands-free call: listen, answer out loud, listen again, until you hang up."""
+    def start_call(self, wake_audio: Any = None) -> None:
+        """Start a hands-free call: listen, answer out loud, listen again, until you hang up.
+        Started by "Wake up Kairo, what's my battery?" (D-45): the words after the phrase are the first question."""
         self.mode = "call"
         self.muted = False
         self.call_started = time.monotonic()
         voice = self._ensure_voice()
-        self._write("📞  Call started. Just talk. Say \"bye\" to hang up.\n", "muted")
+        woke = "You said “Wake up Kairo”. " if wake_audio is not None else ""
+        self._write(f"📞  {woke}Call started. Just talk. Say \"bye\" to hang up.\n", "muted")
         self._start_live_brain()  # Claude Code starts while you say your first sentence
         self._emit("state", "connecting")
         self.listening = True
-        voice.listen(keep_mic_open=True)  # the mic stays on for the whole call, like a phone (D-21)
+        if wake_audio is None:
+            voice.listen(keep_mic_open=True)  # the mic stays on for the whole call, like a phone (D-21)
+        else:  # only the phrase: "nothing" comes back, and the call listens as usual
+            voice.hear(wake_audio, keep=words_after_wake)
 
     def end_call(self, notify: bool = True) -> None:
         """Hang up: stop listening and speaking, go back to typing."""

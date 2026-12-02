@@ -24,9 +24,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agent import browser_actions, journal, killswitch, moves, trash
+from agent import browser_actions, journal, killswitch, moves, trash, typing_actions
 from agent.activity_log import log_event
 from config import APPROVAL_MINUTES, TRASH_KEEP_HOURS
+
+# What a tool tells the AI when it made a card instead of acting.
+CARD_NOTE = ("Nothing has been done yet. The user sees exactly this on a card in Kairo's window and approves or "
+             "refuses it there. You cannot approve it. Tell the user in one short sentence what waits for their OK.")
 
 # Where my approval can come from (later also Telegram and my voice PIN). Never the model,
 # and never text inside a file, an email or a web page.
@@ -465,6 +469,10 @@ ACTIONS: dict[str, Action] = {
     "browser_handoff": Action(prepare=browser_actions.prepare_handoff, run=browser_actions.run_handoff,
                               describe=lambda plan: Description(*browser_actions.describe_handoff(plan)),
                               outcome=browser_actions.outcome_handoff),
+    # Typing into any window at its cursor (D-47): Enter, a line break, or private data in the chat.
+    "type_text": Action(prepare=typing_actions.prepare, run=typing_actions.run,
+                        describe=lambda plan: Description(*typing_actions.describe(plan)),
+                        outcome=typing_actions.outcome),
 }
 
 

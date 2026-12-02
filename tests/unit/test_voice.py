@@ -7,6 +7,7 @@ WebRTC echo canceller, which needs no sound card).
 
 import io
 import json
+import subprocess
 import sys
 import threading
 import types
@@ -434,6 +435,67 @@ def test_session_ignores_its_own_echo(temporary_activity_log: Path) -> None:
     line = json.loads(log_text.splitlines()[-1])
     assert (line["event"], line["result"]) == ("voice", "echo")
     assert "Datasend" not in log_text
+
+
+class FlakyRecorder:
+    """A mic that stops sending sound `failures` times, then hears a question."""
+
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.calls = 0
+
+    def record_until_silence(self, stop_event: threading.Event, playback: object = None,
+                             on_barge_in: object = None) -> object:
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise VoiceError("The microphone stopped sending sound. Is it still connected?")
+        return np.ones(16000, dtype=np.float32)
+
+
+@pytest.mark.parametrize(("failures", "in_a_call", "last_event", "reopened"), [
+    (2, True, ("heard", "skip the song"), 2),   # a call opens the mic again and goes on
+    (3, True, ("error", "The microphone stopped sending sound. Is it still connected?"), 2),  # then it says so
+    (1, False, ("error", "The microphone stopped sending sound. Is it still connected?"), 0),  # Voice mode: at once
+])
+def test_a_call_opens_a_stopped_mic_again(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path,
+                                          failures: int, in_a_call: bool, last_event: tuple, reopened: int) -> None:
+    """V-48: on 2026-12-02 Windows stopped the mic's sound 4 minutes into a call, and the call just ended."""
+    monkeypatch.setattr(voice, "MIC_RETRY_SECONDS", 0.01)
+    microphone = FakeMicrophone()
+    session = VoiceSession(FlakyRecorder(failures), FakeTranscriber("skip the song"), speaker=object(),
+                           microphone=microphone)
+    session._listen_worker(keep_mic_open=in_a_call)
+    assert drain(session)[-1] == last_event
+    lines = [json.loads(line) for line in temporary_activity_log.read_text(encoding="utf-8").splitlines()
+             if '"mic"' in line] if temporary_activity_log.exists() else []
+    assert [line["mic"] for line in lines] == ["opened again"] * reopened
+
+
+def hear(text: str, stop: bool = False) -> list[tuple[str, str]]:
+    """A call started by "Wake up Kairo" (D-45): the session writes the sentence it was given."""
+    from interfaces.wake import words_after_wake
+
+    session = VoiceSession(FakeRecorder(None), FakeTranscriber(text), speaker=object(), microphone=FakeMicrophone())
+    if stop:
+        session.stop_event.set()
+    session._hear_worker(np.ones(16000, dtype=np.float32), words_after_wake)
+    return drain(session)
+
+
+def test_a_wake_sentence_becomes_the_first_question() -> None:
+    """WK-02: only the words after the phrase are the question; the phrase alone is "nothing" (the call listens)."""
+    assert hear("Wake up Kairo, what's my battery?") == [("status", "transcribing"), ("heard", "what's my battery?")]
+    assert hear("Wake up Kairo.")[-1] == ("nothing", "")
+    assert hear("Wake up Kairo, open YouTube", stop=True) == [("status", "transcribing")]  # hung up meanwhile
+
+
+def test_the_wake_word_can_choose_its_mic(fake_sound_card: None) -> None:
+    """WK-11: the built-in mic is opened by its number; a call still opens Windows' default mic."""
+    built_in = Microphone(echo_cancel=False, device=3)
+    built_in._open()
+    default = Microphone(echo_cancel=False)
+    default._open()
+    assert built_in._stream.options["device"] == 3 and default._stream.options["device"] is None
 
 
 def test_voice_mode_turns_the_mic_off_after_one_question() -> None:
@@ -980,6 +1042,32 @@ def test_the_real_canceller_fits_the_mic() -> None:
     microphone._speakers, microphone._canceller = voice.SpeakerSound(), voice.EchoCanceller()
     microphone._on_sound(np.zeros((CHUNK_SAMPLES, 1), dtype=np.float32), CHUNK_SAMPLES, None, None)
     assert microphone._pieces.get_nowait().shape == (CHUNK_SAMPLES,)
+
+
+SPEAKERS_AFTER_SOUNDDEVICE = """
+import sounddevice, soundcard  # sounddevice first: this thread's COM is then the kind soundcard cannot share
+from interfaces.voice import SpeakerSound
+try:
+    soundcard.default_speaker()
+except Exception:
+    print("no speakers")
+    raise SystemExit
+speakers = SpeakerSound()
+speakers.start()
+speakers.close()
+print("heard the speakers")
+"""
+
+
+def test_the_speakers_can_be_heard_whatever_loaded_first() -> None:
+    """V-47: echo cancel failed with "Error 0x800401f0" when sounddevice was loaded before soundcard (COM was on
+    only in the main thread, DEVLOG 2026-12-02). Each speakers' thread now switches COM on itself.
+    Real speakers, in a fresh Python (the order of loading matters); nothing is kept."""
+    done = subprocess.run([sys.executable, "-c", SPEAKERS_AFTER_SOUNDDEVICE], capture_output=True, text=True,
+                          cwd=Path(voice.__file__).resolve().parent.parent, timeout=60)
+    if done.stdout.strip() == "no speakers":
+        pytest.skip("this PC has no speakers")
+    assert done.stdout.strip() == "heard the speakers", done.stderr[-500:]
 
 
 def test_a_canceller_that_fails_mid_call_never_stops_the_mic(temporary_activity_log: Path) -> None:

@@ -9,12 +9,16 @@ Approve on a card built from the ticket (D-25). Starts with Windows (Startup fol
 Because it is always running, it also empties Kairo's own trash of items older than
 24 hours, at start and every hour (D-24), and listens for the kill-switch key (Ctrl+Alt+K).
 The Stop button (and the key) stops everything; it then becomes Resume (D-31).
+It also listens for "Wake up Kairo" on the laptop's built-in mic (D-45, wake.py): a call then starts in the
+BACKGROUND, so I can watch what Kairo does on my screen; the K button's ring shows the call, and a click on K
+shows the call screen. A green dot on the K button means it is listening; right-click to turn it off.
 It runs without a console (pythonw), so an error inside it goes to the activity log and the
 footer, never into nothing; and it says when Kairo's code changed since it started (see DEVLOG).
 Run:  .\\dashboard     (or: uv run python -m interfaces.desktop_app)
 """
 
 import ctypes
+import queue
 import threading
 import tkinter as tk
 import traceback
@@ -30,15 +34,23 @@ from agent import killswitch
 from agent.activity_log import log_event, log_file
 from agent.brain import LiveBrain
 from agent.trash import purge_old_trash, trash_dir
-from config import KILL_SWITCH_KEY, PROJECT_ROOT
+from config import KILL_SWITCH_KEY, PROJECT_ROOT, WAKE_WORD
 from interfaces.call_view import CallView
 from interfaces.chat_view import ChatView
 from interfaces.dashboard import (
     COLORS, FONT, ActivityView, LogReader, access_box, apply_style, status_line, ui_scale,
 )
 from interfaces.hotkey import HotkeyListener
+from interfaces.wake import WakeListener, chime
 
 REFRESH_MS = 1000
+CHECK_WAKE_MS = 100              # how often the main thread looks for a "Wake up Kairo" from the listener
+WAKE_NOT_STARTED = "“Wake up Kairo” is off (WAKE_WORD in config.py)."
+WAKE_STATUS_ENTRY = 2            # the menu line that says what the wake word is doing
+FRONT_MS = 1500                  # an approval card in a call puts the panel above every window this long
+# During a call the K button's ring shows what the call is doing (a call started by voice runs in the background)
+CALL_RING = {"connecting": "error", "listening": "accent_light", "transcribing": "error", "thinking": "error",
+             "speaking": "busy", "muted": "muted", "error": "refused"}
 PURGE_EVERY_MS = 60 * 60 * 1000  # empty Kairo's old trash every hour
 UPDATE_CHECK_MS = 30 * 1000      # look for changed code every 30 seconds
 MAX_EVENTS_KEPT = 5000
@@ -65,9 +77,11 @@ def work_area(root: tk.Misc) -> tuple[int, int, int, int]:
 
 
 class Launcher:
-    """The round 'K' button. Always on top, always on the right edge. Its ring turns green while Kairo works."""
+    """The round 'K' button. Always on top, always on the right edge. Its ring turns green while Kairo works,
+    and during a call it shows the call: purple listening, amber thinking, green speaking."""
 
-    def __init__(self, root: tk.Tk, on_click: Callable[[], None], on_quit: Callable[[], None]) -> None:
+    def __init__(self, root: tk.Tk, on_click: Callable[[], None], on_quit: Callable[[], None],
+                 on_wake_switch: Callable[[bool], None] = lambda on: None) -> None:
         self.on_click = on_click
         self.window = tk.Toplevel(root)
         self.window.overrideredirect(True)  # no title bar, no taskbar icon
@@ -84,13 +98,21 @@ class Launcher:
         self.canvas = tk.Canvas(self.window, width=size, height=size, bg=TRANSPARENT,
                                 highlightthickness=0, cursor="hand2")
         self.canvas.pack()
-        ring_width = max(2, round(2.5 * scale))
+        ring_width = self.ring_width = max(2, round(2.5 * scale))
         self.ring = self.canvas.create_oval(ring_width, ring_width, size - ring_width, size - ring_width,
                                             fill=COLORS["accent"], outline=COLORS["border"], width=ring_width)
         self.canvas.create_text(size // 2, size // 2, text="K", fill="#ffffff", font=(FONT, 15, "bold"))
+        dot = round(11 * scale)  # green while Kairo listens for "Wake up Kairo" (D-45)
+        self.wake_dot = self.canvas.create_oval(size - dot - 1, size - dot - 1, size - 1, size - 1, state="hidden",
+                                                fill=COLORS["busy"], outline=COLORS["background"], width=2)
 
         self.menu = tk.Menu(self.window, tearoff=False)
         self.menu.add_command(label="Open / hide Kairo", command=on_click)
+        self.menu.add_separator()
+        self.menu.add_command(label=WAKE_NOT_STARTED, state="disabled")  # WAKE_STATUS_ENTRY: what it is doing
+        self.wake_on = tk.BooleanVar(master=self.window, value=True)
+        self.menu.add_checkbutton(label="Listen for “Wake up Kairo”", variable=self.wake_on,
+                                  command=lambda: on_wake_switch(self.wake_on.get()))
         self.menu.add_separator()
         self.menu.add_command(label="Quit Kairo desktop", command=on_quit)
 
@@ -102,8 +124,16 @@ class Launcher:
         self._window_y = 0
         self._dragged = False
 
-    def set_busy(self, busy: bool) -> None:
-        self.canvas.itemconfigure(self.ring, outline=COLORS["busy"] if busy else COLORS["border"])
+    def set_busy(self, busy: bool, call_state: str = "") -> None:
+        """The ring: green while Kairo works; during a call, the call's state, twice as thick."""
+        color = CALL_RING.get(call_state) or ("busy" if busy else "border")
+        width = self.ring_width * (2 if call_state else 1)
+        self.canvas.itemconfigure(self.ring, outline=COLORS[color], width=width)
+
+    def show_wake(self, listening: bool, status: str) -> None:
+        """The green dot while Kairo listens for its name; the menu says what it is doing, or why not."""
+        self.canvas.itemconfigure(self.wake_dot, state="normal" if listening else "hidden")
+        self.menu.entryconfigure(WAKE_STATUS_ENTRY, label=status)
 
     def _press(self, event: tk.Event) -> None:
         self._press_y, self._window_y, self._dragged = event.y_root, self.window.winfo_y(), False
@@ -129,9 +159,13 @@ class KairoApp:
         self.events: list[dict[str, Any]] = []
         self.was_stopped = killswitch.is_stopped()
         self.hotkey: HotkeyListener | None = None
+        self.wake: Any = None  # the "Wake up Kairo" listener (D-45): main() starts it, tests give a fake
+        self.wakes: queue.Queue[Any] = queue.Queue()  # sentences the listener heard, for the main thread
+        self.play_chime: Callable[[], None] = chime
         apply_style(root)
         self._build_panel(ask_function, voice_factory)
-        self.launcher = Launcher(root, on_click=self.toggle_panel, on_quit=root.destroy)
+        self.launcher = Launcher(root, on_click=self.toggle_panel, on_quit=root.destroy,
+                                 on_wake_switch=self.switch_wake)
         root.protocol("WM_DELETE_WINDOW", self.hide_panel)  # closing the panel only hides it
         self.hide_panel()
         self.refresh()
@@ -281,6 +315,59 @@ class KairoApp:
         if self.hotkey.error:
             self.footer.configure(text=f"Kill switch: {self.hotkey.error}", fg=COLORS["error"])
 
+    # ---------- "Wake up Kairo" (D-45) ----------
+
+    def listen_for_wake_word(self) -> None:
+        """Listen for "Wake up Kairo" on the built-in mic (main() only, so tests never open my real mic)."""
+        if not WAKE_WORD:
+            self.launcher.wake_on.set(False)
+            return
+        self.wake = WakeListener(on_wake=self.wakes.put, may_listen=self.kairo_is_free)
+        self.wake.start()
+        self.check_wake()
+
+    def kairo_is_free(self) -> bool:
+        """No call, no Voice question, no answer coming. Asked from the listener's thread, so it only reads values."""
+        return self.chat.mode != "call" and not self.chat.voice_busy and not self.chat.busy
+
+    def switch_wake(self, on: bool) -> None:
+        """My menu switch: listen for "Wake up Kairo" or not, until the panel restarts."""
+        if self.wake is not None:
+            self.wake.enabled = on
+        log_event("wake", action="switched", on=on)
+
+    def check_wake(self) -> None:
+        """Every 0.1 s on the main thread: did the listener hear "Wake up Kairo"?"""
+        try:
+            sentence = self.wakes.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.wake_up(sentence)
+        self.root.after(CHECK_WAKE_MS, self.check_wake)
+
+    def wake_up(self, sentence: Any) -> None:
+        """Kairo heard its name: a chime and a call whose first question is whatever followed the phrase.
+        The call runs in the BACKGROUND: the panel stays hidden (or open) as it was, so it never covers what Kairo
+        does on my screen; the K button's ring shows the call. Never while busy or stopped."""
+        if not self.kairo_is_free() or killswitch.is_stopped():
+            return
+        self.play_chime()
+        self.choose_mode("Call", wake_audio=sentence)
+
+    def bring_to_front(self) -> None:
+        """An approval card during a call (D-25): the panel comes above every window, even a full-screen video,
+        so I see it. Only for a moment: pinned on top, it covered Chrome when Kairo brought Chrome forward."""
+        self.show_panel()
+        self.root.attributes("-topmost", True)
+        self.root.after(FRONT_MS, self._unpin)
+
+    def _unpin(self) -> None:
+        try:
+            self.root.attributes("-topmost", False)  # it stays in front until I click another window
+        except tk.TclError:
+            pass  # the panel was closed meanwhile
+
     def _check_kill_switch(self) -> bool:
         """Show the switch as it is now (it may have been pressed in the terminal or by the key).
         When it has just been pressed, the chat hangs up and says so. Returns True while stopped."""
@@ -299,12 +386,12 @@ class KairoApp:
             self.stop_button.configure(text="■  Stop", bg=COLORS["refused"], fg="#ffffff",
                                        activebackground=COLORS["refused"], activeforeground="#ffffff")
 
-    def choose_mode(self, mode: str) -> None:
+    def choose_mode(self, mode: str, wake_audio: Any = None) -> None:
         """Switch between typing (Chat), one spoken question (Voice) and a hands-free call (Call)."""
         self._highlight_mode(self.mode_buttons, mode)
         if mode == "Call":
             self._show_call_screen()
-            self.chat.set_mode("call")
+            self.chat.set_mode("call", wake_audio)
         else:
             self._show_tabs()
             self.tabs.select(self.chat)
@@ -316,9 +403,12 @@ class KairoApp:
 
     def _on_call_event(self, kind: str, text: Any) -> None:
         self.call_view.handle(kind, text)
+        if kind == "approval":
+            self.bring_to_front()
         if kind == "ended":
             self._show_tabs()
             self._highlight_mode(self.mode_buttons, "Chat")
+        self.launcher.set_busy(False, self.call_view.state if self.chat.mode == "call" else "")
 
     def _show_call_screen(self) -> None:
         """During a call: hide the access box and tabs, show the big orb."""
@@ -375,7 +465,9 @@ class KairoApp:
             self.badge.configure(text="●  Working" if busy else "○  Idle",
                                  fg=COLORS["background"] if busy else COLORS["muted"],
                                  bg=COLORS["busy"] if busy else COLORS["raised"])
-        self.launcher.set_busy(busy)
+        self.launcher.set_busy(busy, self.call_view.state if self.chat.mode == "call" else "")
+        if self.wake is not None:
+            self.launcher.show_wake(self.wake.listening, self.wake.status)
         self.root.after(REFRESH_MS, self.refresh)
 
 
@@ -447,6 +539,7 @@ def main() -> None:
     app = KairoApp(root)
     app.catch_errors()
     app.listen_for_kill_key()
+    app.listen_for_wake_word()
     root.mainloop()
 
 
