@@ -38,9 +38,10 @@ def remember_site(request: str, site: str) -> None:
     _add(request, "site", site)
 
 
-def is_private(request: str, session: str | None) -> bool:
-    """True if this question, or any earlier one in the same conversation, touched private data."""
-    return bool(_details(request, session, "private"))
+def is_private(request: str, session: str | None, ignoring: tuple[str, ...] = ()) -> bool:
+    """True if this question, or any earlier one in the same conversation, touched private data.
+    `ignoring`: marks that do not count here (typing ignores window titles, D-47)."""
+    return any(detail not in ignoring for detail in _details(request, session, "private"))
 
 
 def sites(request: str, session: str | None) -> set[str]:

@@ -132,7 +132,20 @@ def describe_event(event: dict[str, Any]) -> tuple[str, str, str, str]:
         return (when, "kill switch", STATUS_LABELS.get(action, action), f"by {event.get('by', '?')}")
     if kind == "panel_error":  # a bug inside the panel itself, never lost (see DEVLOG 2026-11-28)
         return (when, "⚠ panel", label, f"{event.get('error', '')}  ({event.get('where', '')})")
+    if kind == "wake":  # "Wake up Kairo" (D-45): never the words anyone said
+        return (when, "👂 wake word", label, wake_details(event))
     return (when, kind, "", "")
+
+
+def wake_details(event: dict[str, Any]) -> str:
+    action = event.get("action", "")
+    if action == "woke":
+        return f"heard “Wake up Kairo”, checked in {event.get('check_ms', '?')} ms"
+    if action == "ready":
+        return f"listening on {event.get('mic', '?')} ({event.get('model', '?')} on the {event.get('device', '?')})"
+    if action == "switched":
+        return "turned on by you" if event.get("on") else "turned off by you"
+    return event.get("reason", action)
 
 
 VOICE_RESULTS = {"heard": "heard you", "echo": "ignored Kairo's own voice", "nothing": "heard nothing"}

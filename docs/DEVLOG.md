@@ -617,3 +617,97 @@ What I did. What broke. What I learned. What is next.
   without YouTube's button, worked, and afterwards the page WAS full screen: YouTube had simply taken longer
   than Kairo's 1.5 s wait. Now Kairo waits up to 4 s (it stops as soon as the page is full screen); page script
   version 5. Live: leave, enter, leave full screen all worked.
+
+## 2026-12-02 ("I said Wake up Kairo and nothing happened": D-45)
+- **Built "Wake up Kairo"** with the parts Kairo already had (my choice): Silero cuts the built-in mic's sound into
+  sentences, Whisper small.en reads the first 3 s, and the sentence must START with the phrase. Then a chime, the
+  panel on top of every window, and a call whose first question is what followed the phrase.
+- **Whisper on the CPU was far too slow: 4 s per check.** small.en (int8, beam 5) took ~4 s on a 2 s phrase.
+  Whisper's encoder always works on a full 30 s window, so a short phrase costs as much as 30 s of speech.
+  Greedy decoding with 8 threads: 1.7 s; tiny.en: 0.7 s (and weaker with accents). On the GPU: 0.18 s, every
+  test phrase right. Lesson: measure before choosing; "small model on the CPU" sounded cheap and was not.
+- **Which mic is the laptop's own?** Windows groups every part of one physical device into a "container"; all
+  parts built into the PC share the container 00000000-0000-0000-ffff-ffffffffffff. PowerShell (Get-PnpDevice)
+  took 5.2 s to tell; reading the mic's own property store took 34 ms. Bluetooth earbuds have their own
+  container, so they are never used (their mic would drop them to phone-call quality all day).
+- **Bug found live: echo cancel was silently off.** The first live test played "Wake up Kairo, what's my
+  battery?" from the speakers with echo cancel "on", and Kairo woke up. The log said why: `echo_cancel: off,
+  Error 0x800401f0` (COM not initialized). Windows' sound objects (COM) must be switched on in every thread.
+  The soundcard library does it only in the thread that imports it first, and if sounddevice was loaded there
+  before, that thread was already the kind of COM thread soundcard cannot share, so the speakers' own thread had
+  no COM at all. The panel happened to load them in the safe order; my test script did not. Fix: each thread that
+  hears the speakers switches COM on itself (`com_in_this_thread`). Test V-47 loads them in the bad order in a
+  fresh Python: red without the fix, green with it. Lesson: "it works in the app" can be luck of import order.
+- **After the fix:** with echo cancel really on, the speakers' "Wake up Kairo" was heard 0 times (loudest piece
+  0.004): a video can never wake Kairo. The wake check itself ran in 201 ms on the GPU. A soft voice (my
+  speakers at 17%) let Silero end the sentence early, after "Wake up Kairo": Kairo still woke, but "what's my
+  battery" was cut. Watch for it with my real voice (WK-15).
+- **First real "Wake up Kairo" with my voice: it worked, and it was in the way.** Over a full-screen YouTube video,
+  Kairo woke up and answered, but I had pinned the panel on top for the whole call: it covered the video, and when
+  Kairo brought Chrome to the front, its own window stayed above it (Kairo even asked me to minimize it). A call
+  started by voice now runs in the background: the panel stays hidden, the K button's ring shows the call, and
+  only an approval card brings the panel up, for a moment (1.5 s on top, then it stays until I click elsewhere).
+  Lesson: "make sure the user sees it" was my idea of helpful; for a voice assistant, hearing is enough.
+
+## 2026-12-02 (afternoon: "switch to my other VS Code window"; D-46, and a mic that stopped mid-call)
+- **Kairo could only switch Chrome tabs.** In a call I asked it to go to the VS Code window where Claude was
+  working; it said it cannot switch app windows. Now `list_windows` (READ) and `switch_window` (WRITE) do it,
+  like Alt+Tab. My choice: Claude may see window titles, so both tools mark the conversation private (D-37),
+  and the log keeps only the app's name. Windows lists the open windows in 6 ms; the app's name comes from
+  the program's own description ("Visual Studio Code"; Snipping Tool calls itself "SnippingTool.exe").
+- **A trap avoided:** the desktop server's helper got a "level" argument for READ, but set_volume's own
+  argument is also called "level" (the same clash the real brain found on 2026-11-28). The permission is now
+  positional-only (`/`), so a tool's own "level" can never be taken for it.
+- **The mic stopped 4 minutes into a call** ("The microphone stopped sending sound"), and the call ended. The log
+  showed it was not only the call: the wake listener lost the mic at the same moment, and the speakers' loopback
+  2 minutes later, while a fresh Python heard the mic fine. Windows' record of which apps used the mic had
+  nothing for today, so the cause is unknown (something reset Windows' sound). Now a call opens the mic again,
+  up to 2 times, 1 s apart, and only then says so (V-48); the wake listener already tried again every 5 s.
+
+## 2026-12-02 (evening: "type in VS Code, in Chrome, anywhere"; D-47)
+- **Kairo could only type in its own Chrome tabs.** In a call it said "I can't type in VS Code". Now `type_text`
+  types at the cursor of any window, like my keyboard. My choice: text goes in at once, Enter waits for my card.
+- **UI Automation sees inside Electron apps.** Windows' accessibility system (the one screen readers use) told
+  Kairo in ~0.1 s that my cursor was in VS Code's chat box (a text box, not a password field), and read Chrome's
+  address bar ("youtube.com") in ~30 ms. So Kairo can refuse a password field, a button (a typed space would
+  press "Send"), VS Code's terminal panel (xterm.js), and bank or payment sites, before a single key.
+- **Bug while building: escape sequences in a shell heredoc.** Two lines written through a here-document came
+  out with a real backspace character instead of `\b` (the Kairo folder pattern never matched) and a real line
+  break inside a string (a syntax error). The old lesson from 2026-11-22 again: write code with the editor,
+  and run `compileall` after any scripted edit. Every touched file is now checked for control characters.
+- **Live:** into a real native text box, with the real keyboard and UI Automation: "Hello from Kairo 👋 नमस्ते"
+  arrived exactly, in 154 ms (bringing the window forward and checking the cursor included). The first try asked
+  for a card instead: my test window was titled "Kairo typing test", and a title with "kairo" means "maybe
+  Kairo's own files" (D-47). Careful on purpose: a false card costs one click, a missed one could change Kairo.
+- **"I don't want a card to write anything."** The first real use: Kairo typed into Claude's chat box in my
+  kairo VS Code window, but only after a card, because ANY window titled with "kairo" made one. The card was
+  meant for the code editor (with auto-save, typed text changes Kairo's files). UI Automation tells them apart:
+  VS Code's code editors are `inputarea monaco-mouse-cursor-text`, Claude's chat box is `messageInput...`. Now
+  only the code editor of a Kairo window asks; the chat box types at once. Lesson: guard the exact place that
+  is risky, not everything near it.
+
+## 2026-12-02 (evening: "Kairo can't open the WhatsApp group or scroll it"; D-48)
+- **Kairo read WhatsApp Web but could not open a group.** The log: browser_read found 23 to 25 elements, none of
+  them a chat. WhatsApp's chats are cells of a grid's rows (ARIA roles), not buttons or links, and page.js only
+  offered buttons, links and fields. Now an "entry" (a row of an app's list) is offered too, named by its first
+  line. Kairo's click rules read only that name: the first version would have refused to open a chat whose last
+  message said "pay the fees", or asked for a card for one that said "send me the PDF".
+- **A click on the row did nothing (expected from WhatsApp's own design):** it opens a chat on the mouse PRESS,
+  and its handler sits on an inner part. A real mouse presses whatever is under the pointer, so page.js now
+  does the same (press, release, click on the part under the middle), but never on a different control that
+  happens to be there.
+- **"scrolled up in tab 123513673 (at the bottom)" and nothing moved.** browser_scroll scrolled the window; in
+  WhatsApp the window never moves, two panels inside it do. Now the biggest panel scrolls (the messages), or
+  the one holding a given element (the chat list). The log line had also said "at the bottom" after scrolling
+  UP: it now says top or bottom correctly, and never the panel's name (it can be private).
+- **A test that failed only on a busy laptop.** WB-09 ("hang up mid-answer, the answer still finishes") slept a
+  fixed 0.5 s before hanging up. During a slow full run the question had not started yet, so the hang-up came
+  first and the ended call rightly refused it. Kairo was right, the test's guess was wrong: it now waits until
+  the question really is being answered. Lesson: a test must wait for the moment it means, not for a time.
+- **Live on my real WhatsApp (only counts were printed, never a chat's name or message):** 22 chats came back as
+  entries (before: none). Scrolling then taught two more things. "Bottom" stopped 107 px short of the very end
+  (WhatsApp adjusts its message list while it scrolls), so "at the bottom" now means within an eighth of a
+  screen. And with VS Code in front, nothing moved at all: Chrome pauses smooth scrolling in a covered window.
+  Now, if a smooth scroll stops short, Kairo jumps the rest at once, and the answer says how many pixels moved.
+  Each of these needed a new page.js version (6 to 11) so Chrome would load it: D-42's version check reloaded
+  the extension by itself every time.

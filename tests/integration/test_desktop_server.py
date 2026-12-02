@@ -11,9 +11,9 @@ import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
-from agent import killswitch
+from agent import killswitch, taint
 from config import PROJECT_ROOT
-from servers import desktop_logic
+from servers import app_windows, chrome_window, desktop_logic, desktop_server, keyboard
 from servers.desktop_server import mcp
 
 pytestmark = pytest.mark.anyio
@@ -24,14 +24,16 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def test_every_tool_is_write() -> None:
-    """DK-08: six WRITE tools; open_app's description lists the apps from config.py."""
+async def test_every_tool_that_changes_something_is_write() -> None:
+    """DK-08: eight WRITE tools and one READ tool (list_windows, D-46); open_app's description lists the apps
+    from config.py."""
     async with Client(mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert sorted(tools) == ["lock_screen", "media_control", "open_app", "open_file", "set_volume",
-                             "show_in_explorer"]
-    assert {tool.meta["kairo_level"] for tool in tools.values()} == {"WRITE"}
-    assert all(tool.annotations.read_only_hint is False for tool in tools.values())
+    assert sorted(tools) == ["list_windows", "lock_screen", "media_control", "open_app", "open_file", "set_volume",
+                             "show_in_explorer", "switch_window", "type_text"]
+    levels = {name: tool.meta["kairo_level"] for name, tool in tools.items()}
+    assert levels == {**dict.fromkeys(tools, "WRITE"), "list_windows": "READ"}
+    assert all(tool.annotations.read_only_hint is (name == "list_windows") for name, tool in tools.items())
     assert "VS Code" in tools["open_app"].description and "WhatsApp" in tools["open_app"].description
 
 
@@ -98,3 +100,42 @@ async def test_show_in_explorer_through_mcp_is_logged(monkeypatch: pytest.Monkey
     assert result.is_error is False and shown == [f'"{downloads}"']
     line = json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])
     assert (line["tool"], line["level"], line["summary"]) == ("show_in_explorer", "WRITE", f"showed {downloads}")
+
+
+async def test_window_titles_mark_the_question_private_and_never_reach_the_log(
+        monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
+    """DK-22 (D-46, D-37): titles hold private names, so the browser must then ask before new sites."""
+    window = app_windows.AppWindow(7, "Visual Studio Code", "secret-plan.md - kairo - Visual Studio Code", False)
+    raised: list[int] = []
+    monkeypatch.setattr(app_windows, "open_windows", lambda: [window])
+    monkeypatch.setattr(chrome_window, "raise_window", lambda handle: raised.append(handle) or True)
+    for question, (tool, arguments) in {"q-list": ("list_windows", {}),
+                                        "q-switch": ("switch_window", {"to": "kairo"})}.items():
+        monkeypatch.setattr(desktop_server, "QUESTION", lambda question=question: question)
+        assert not taint.is_private(question, None)
+        async with Client(mcp) as client:
+            result = await client.call_tool(tool, arguments)
+        assert result.is_error is False and taint.is_private(question, None)
+    assert raised == [7]
+    log = temporary_activity_log.read_text(encoding="utf-8")
+    assert "secret-plan" not in log
+    summaries = [json.loads(line)["summary"] for line in log.splitlines()]
+    assert summaries == ["1 windows", "showed Visual Studio Code"]
+
+
+async def test_typed_text_never_reaches_the_log(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:
+    """DK-25 through MCP: the log has the length and the app, never the text or the window's title."""
+    window = app_windows.AppWindow(9, "Notepad", "diary.txt - Notepad", False, "notepad.exe", "Notepad")
+    typed: list[str] = []
+    monkeypatch.setattr(app_windows, "open_windows", lambda: [window])
+    monkeypatch.setattr(chrome_window, "raise_window", lambda handle: True)
+    monkeypatch.setattr(keyboard, "foreground_window", lambda: 9)
+    monkeypatch.setattr(keyboard, "focused_spot", lambda: keyboard.Spot(keyboard.EDIT, "", "Text editor", False))
+    monkeypatch.setattr(keyboard, "send_text", typed.append)
+    async with Client(mcp) as client:
+        result = await client.call_tool("type_text", {"to": "notepad", "text": "my secret crush is Riya"})
+    assert result.is_error is False and "".join(typed) == "my secret crush is Riya"
+    line = json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert line["args"]["text"] == "<23 characters>" and line["summary"] == "typed 23 characters into Notepad"
+    assert "Riya" not in temporary_activity_log.read_text(encoding="utf-8")
+    assert "diary" not in temporary_activity_log.read_text(encoding="utf-8")

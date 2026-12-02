@@ -13,6 +13,17 @@ def event(kind: str, time: str = "2026-11-24T14:59:50", **fields) -> dict:
     return {"time": time, "event": kind, **fields}
 
 
+def test_wake_word_rows_never_show_words() -> None:
+    """WK-07: the Activity tab says when and how Kairo woke up, never what anyone said."""
+    woke = describe_event(event("wake", action="woke", seconds=1.4, check_ms=183))
+    assert woke == ("14:59:50", "👂 wake word", "", "heard “Wake up Kairo”, checked in 183 ms")
+    ready = describe_event(event("wake", action="ready", mic="Microphone Array", model="small.en", device="GPU"))
+    assert ready[3] == "listening on Microphone Array (small.en on the GPU)"
+    off = describe_event(event("wake", status="error", action="off", reason="no built-in microphone"))
+    assert off[2:] == ("! error", "no built-in microphone")
+    assert describe_event(event("wake", action="switched", on=False))[3] == "turned off by you"
+
+
 def write_lines(path: Path, *events: dict, end: str = "\n") -> None:
     with path.open("a", encoding="utf-8") as file:
         file.write("".join(json.dumps(item) + end for item in events))

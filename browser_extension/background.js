@@ -331,10 +331,10 @@ const COMMANDS = {
     return { ...state, title: (await chrome.tabs.get(tab)).title || "" };  // to find its window on the screen
   },
 
-  async scroll({ tab, direction }) {
+  async scroll({ tab, direction, ref }) {
     await requireKairoTab(tab);
     await show(tab);
-    const where = await onPage(tab, "scroll", direction);
+    const where = await onPage(tab, "scroll", direction, ref || "");
     return { ...where, title: (await chrome.tabs.get(tab)).title || "" };
   },
 

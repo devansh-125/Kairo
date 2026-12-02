@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Kairo",
-  "version": "0.6.0",
+  "version": "0.7.5",
   "description": "Lets Kairo, your personal AI agent, work in this Chrome profile: only in its own tab group, never typing passwords or codes.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA05qLqfTRtwsj/UnPA7N3UL/Fh/b2G/QcXKKsFfe9/jj5QfWOFMeII0njsO3ewLfvbSr8l+5SOI2PX1AYETzTRk1SQLCvEpibRMrRrQH4plZDgOrrnhyUJyIqA5BJM6medwjpLf+Ki/avs8MUQNG7lbe+LEoW6dPtKU+UV30Hkyw5ibhBE4K/qlfwy+Cab3lGKK5tz8JPp4LFZbq71EksaH1SL+F+XQxpz4UWH62Rh14ZBlMZB95e+LdCsUEP0GIVJd14DIyIsI6p0eBO0PzqLTHdcX10phxUiU8gmmA5JVHZeIjEqzJfIjIoUniUG7hU+lQ0u9qq1m/C2LCS0AvL3QIDAQAB",
   "minimum_chrome_version": "116",

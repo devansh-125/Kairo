@@ -87,6 +87,14 @@ def test_normal_clicks(element: dict) -> None:
     assert classify_click(element) == "normal"
 
 
+def test_a_chats_last_message_never_counts_but_its_name_does() -> None:
+    """BR-44 (D-48): opening a chat whose last message says "pay the fees" is not paying; a "Pay now" entry is."""
+    chat = {"kind": "entry", "name": "Class Announcements", "more": "pay the fees by Friday · delete the old PDFs"}
+    assert classify_click(chat) == "normal"
+    assert classify_click({"kind": "entry", "name": "Pay now", "more": "₹499"}) == "buy"
+    assert classify_click({"kind": "entry", "name": "Delete chat"}) == "sensitive"
+
+
 @pytest.mark.parametrize("element", [
     field("e1", type="password"), field("e2", autocomplete="one-time-code"), field("e3", placeholder="Enter OTP"),
     field("e4", label="Card number"), field("e5", placeholder="CVV"), field("e6", field_name="pin"),

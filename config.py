@@ -55,6 +55,11 @@ BULK_LIMIT: int = 20
 # app runs. Kairo stays stopped until I press Resume.
 KILL_SWITCH_KEY: str = "Ctrl+Alt+K"
 
+# "Wake up Kairo" (D-45): while the desktop app runs, Kairo listens for its name on the laptop's BUILT-IN mic
+# (never Bluetooth earbuds), on the laptop only, and starts a call. False: it never listens.
+# Right-click the K button to pause it until the panel restarts.
+WAKE_WORD: bool = True
+
 # Trusted websites (D-38). On these EXACT hosts Kairo opens pages, searches, clicks links and types into a
 # search box without a card, even after the chat touched private data, and reading them does not make the
 # chat "private". Only sites where what Kairo sends stays in my own account (a search, a video).

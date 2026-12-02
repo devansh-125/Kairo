@@ -70,7 +70,7 @@ def test_media_on_a_page_without_a_video() -> None:
 
 def test_an_old_copy_of_the_page_tools_is_replaced() -> None:
     """After an extension update, a page that still holds the old tools gets the new ones."""
-    assert run("an-old-copy-is-replaced") == {"version": 5, "has_media": True}
+    assert run("an-old-copy-is-replaced") == {"version": 11, "has_media": True}
 
 
 # ---------- You watch each step (BR-34, D-39) ----------
@@ -140,3 +140,38 @@ def test_scroll_like_the_mouse_wheel() -> None:
     steps = run("scroll-like-the-mouse-wheel")
     assert [step["at"] for step in steps.values()] == [800, 1600, 2000, 1200, 0]
     assert steps["2 bottom"]["at_bottom"] is True and steps["4 top"]["at_top"] is True
+
+
+def test_whatsapp_chats_are_entries_named_by_their_first_line() -> None:
+    """BR-44 (D-48): on 2026-12-02 Kairo found no chat to click in WhatsApp Web: its chats are cells of a grid's
+    rows, not buttons or links. Only the innermost cell with words, inside a list; the empty row, a list item
+    outside any list and the message rows are not entries."""
+    assert run("whatsapp-chats-are-entries") == [
+        {"kind": "field", "name": "Search or start a new chat", "role": "textbox"},
+        {"kind": "entry", "name": "IIIT Lucknow 28", "more": "Pratibha: DP · 14:35", "role": "gridcell"},
+        {"kind": "entry", "name": "Class Announcements", "more": "pay the fees by Friday", "role": "gridcell"},
+        {"kind": "button", "name": "Delete chat"},
+    ]
+
+
+def test_a_click_presses_like_a_person_but_never_a_control_inside() -> None:
+    """BR-45 (D-48): press, release, click on the part under the middle (WhatsApp opens a chat on the press);
+    a different control there ("Delete chat") is never pressed: the element Kairo checked is."""
+    answer = run("a-click-presses-like-a-person")
+    assert answer["first"] == {"done": True} and answer["second"] == {"done": True}
+    events = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]
+    assert answer["on_the_name"] == events and answer["on_the_row"] == events and answer["on_delete"] == []
+
+
+def test_scroll_a_panel_when_the_page_never_moves() -> None:
+    """BR-46 (D-48): the biggest panel (the messages, scrolled up from the newest); with a chat, the chat list."""
+    answer = run("scroll-a-panel-inside-an-app")
+    assert answer["messages"]["area"] == "Messages" and answer["messages_at"] == 6560
+    assert answer["list"]["area"] == "Chat list" and answer["list_at"] == 640
+
+
+def test_a_covered_chrome_window_still_scrolls_all_the_way() -> None:
+    """BR-46: Chrome pauses smooth scrolling in a covered window; Kairo jumps the rest and says how far it moved."""
+    answer = run("a-covered-window-still-scrolls")
+    assert answer["up_at"] == 6560 and answer["up"]["moved"] == -640
+    assert answer["bottom_at"] == 7200 and answer["bottom"]["at_bottom"] is True and answer["bottom"]["moved"] == 640

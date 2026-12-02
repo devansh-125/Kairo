@@ -104,13 +104,26 @@ So: **teach me, do not just do it for me.**
   "Kairo stop" and `/stop` on Telegram) stops everything at once and LATCHES until I press Resume
   (D-31). Nothing that began before the latest stop may go on. No MCP tool can stop or resume.
 - `open_app` only opens apps from the fixed `APPS` list in `config.py`, by app ID (D-33).
+- `switch_window` (D-46) only brings one of my open windows to the front; Kairo never clicks or types in other
+  apps. Window titles may go to the AI (my choice), so `list_windows` and `switch_window` mark the conversation
+  private (D-37), and a title is never logged.
+- `type_text` (D-47) types where a window's cursor is, like my keyboard (any app, any Chrome tab). Plain text
+  goes in at once; Enter, a line break, typing after the conversation touched private data (a file, a picture,
+  a page; window titles do not count), or the cursor in a code editor on Kairo's own folder (its chat box is
+  fine): ONE card first. Never into a terminal
+  or command window, the Run box, Windows' system tools, a password field, anything that is not a text box,
+  or a bank or payment site (read from the browser's address bar; unreadable = refused). It stops if I switch
+  away or press Stop. Typed text is never logged.
 - `show_in_explorer` and `open_file` take paths through the READ gate (`check_path`), never a link (D-34).
   `open_file` only opens the allow list `SAFE_TO_OPEN` (documents, pictures, music, video): never a
   program, script, installer, shortcut, web page or a file that can hold macros.
 - MCP servers use stdio only. Never open a network port.
+- "Wake up Kairo" (D-45) listens only on the laptop's BUILT-IN mic, only on the laptop, and only while Kairo is
+  free, not stopped and Windows is unlocked. A sentence without the phrase is dropped at once: never logged, kept
+  or sent. Nothing goes to Claude before the phrase. I can turn it off (K button menu, or `WAKE_WORD` in config.py).
 - The browser (D-36 to D-40): Kairo works in MY Chrome profiles only through the Kairo extension. It reads,
   clicks and types only in tabs of its purple "Kairo" group; it may SWITCH to any of my tabs (only shows
-  it, the AI never sees my tab names). Every step happens on my screen, in front, so I can watch it.
+  it, the AI never sees my tab names). Only `type_text` (D-47) may type at the cursor of any tab, like my keyboard. Every step happens on my screen, in front, so I can watch it.
   "Act as a person" (Chrome's debugger, D-41, D-44) is MY switch on the extension's page, off until I turn it on
   (web pages can never reach it): one tab, one action (a real
   click, or the moment Chrome needs for full screen, picture-in-picture or sound), then it lets go. Extension <-> bridge through Chrome's Native Messaging (no port);

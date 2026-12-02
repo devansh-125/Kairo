@@ -50,10 +50,9 @@ MORE_ELEMENTS = ("The page has more elements than one answer holds. To find one,
                  "find= and a few of its words.")
 HAND_OVER = ("Kairo never types passwords, codes or card numbers. Call browser_hand_over so the user does it in "
              "Chrome, then wait for them.")
-CARD_NOTE = ("Nothing has been done yet. The user sees exactly this on a card in Kairo's window and approves or "
-             "refuses it there. You cannot approve it. Tell the user in one short sentence what waits for their OK.")
-OWN_TAB = ("This is one of the user's own tabs, not in Kairo's purple group: Kairo shows it, but cannot read, click "
-           "or type in it.")
+CARD_NOTE = approvals.CARD_NOTE
+OWN_TAB = ("This is one of the user's own tabs, not in Kairo's purple group: Kairo shows it, but cannot read or "
+           "click in it. To type where its cursor is, use type_text with the Chrome window (D-47).")
 HANDOFF_NOTE = ("Kairo has stopped. The user does this in Chrome and clicks Approve on the card when done; then Kairo "
                 "is told to go on. Tell the user in one short sentence what to do.")
 
@@ -164,16 +163,19 @@ def browser_click(tab: int, ref: str, as_person: bool = False, profile: str = ""
             "profile": page["profile"]}
 
 
-def browser_scroll(tab: int, direction: str = "down", profile: str = "", dry_run: bool = False) -> dict[str, Any]:
+def browser_scroll(tab: int, direction: str = "down", ref: str = "", profile: str = "",
+                   dry_run: bool = False) -> dict[str, Any]:
     """Scroll one of Kairo's tabs on screen, like the mouse wheel: "down" or "up" one screen, or to the "top" or
-    "bottom". Then browser_read shows what came into view."""
+    "bottom". The page, or where the page itself never moves (WhatsApp, Gmail), its biggest panel; with ref, the
+    panel that holds that element (D-48). Then browser_read shows what came into view."""
     if direction not in SCROLL_DIRECTIONS:
         raise BrowserError(f"Unknown direction {direction!r}. Use one of: {', '.join(SCROLL_DIRECTIONS)}.")
     if dry_run:
         page = browser_bridge.send(profile, "page", {"tab": tab})
         return {"dry_run": True, "would": f"scroll {direction} in tab {tab}", "tab": tab, "profile": page["profile"]}
-    where = browser_bridge.send(profile, "scroll", {"tab": tab, "direction": direction})
-    return {"scrolled": direction, "tab": tab, "at_top": bool(where.get("at_top")),
+    where = browser_bridge.send(profile, "scroll", {"tab": tab, "direction": direction, "ref": str(ref or "")})
+    return {"scrolled": direction, "tab": tab, "area": str(where.get("area") or "the page"),
+            "moved_pixels": int(where.get("moved") or 0), "at_top": bool(where.get("at_top")),
             "at_bottom": bool(where.get("at_bottom")), "profile": where["profile"]}
 
 
@@ -360,6 +362,8 @@ def _line(element: dict[str, Any], address: str) -> str:
     if kind == "field":
         kind = f"field ({web_rules.classify_field(element)})"
     line = f'{element.get("ref")} {kind} "{_name(element)}"'
+    if element.get("more"):  # an entry's preview, like a chat's last message (D-48)
+        line += f" · {element['more']}"
     return f"{line} -> {address}" if address else line
 
 

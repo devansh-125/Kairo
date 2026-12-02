@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from agent import installed_apps, trash
-from servers import browser_bridge, chrome_window, desktop_logic
+from servers import app_windows, browser_bridge, chrome_window, desktop_logic, keyboard
 from tests.fakes import install_fake_windows
 
 
@@ -64,12 +64,15 @@ def no_real_chrome(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_real_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tests never list or move the real windows on my screen (D-39). test_chrome_window.py gives fakes."""
+    """Tests never list or move the real windows on my screen (D-39, D-46). Tests that need windows give fakes."""
     def refuse(*arguments: object, **options: object) -> None:
         raise AssertionError(f"A test tried to use the real windows with {arguments}")
 
     monkeypatch.setattr(chrome_window, "list_windows", refuse)
     monkeypatch.setattr(chrome_window, "raise_window", refuse)
+    monkeypatch.setattr(app_windows, "open_windows", refuse)
+    for name in ("focused_spot", "browser_address", "foreground_window", "send_text", "press_enter"):
+        monkeypatch.setattr(keyboard, name, refuse)  # never type on my keyboard or read my screen (D-47)
 
 
 @pytest.fixture

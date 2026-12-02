@@ -1,6 +1,6 @@
 """Smoke tests: build the real desktop app windows (hidden) with a FAKE brain, and check what they show.
 
-Cases D-05, C-01 to C-04, A-01 to A-03, AP-20 to AP-25 and WB-11 to WB-12 in TEST_CASES.md. No real Claude
+Cases D-05, C-01 to C-04, A-01 to A-03, AP-20 to AP-25, WB-11 to WB-12 and WK-13 in TEST_CASES.md. No real Claude
 is ever called, and approval tests delete only in a temporary sandbox with a fake Recycle Bin.
 """
 
@@ -14,16 +14,19 @@ import tkinter as tk
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from agent import approvals, killswitch
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply
-from interfaces import approval_card
+from interfaces import approval_card, desktop_app
 from interfaces.chat_view import HANDOFF_DONE, ChatView, plain_text
 from interfaces.dashboard import COLORS
-from interfaces.desktop_app import KairoApp, newest_code_time
+from interfaces.desktop_app import WAKE_STATUS_ENTRY, KairoApp, newest_code_time
+from interfaces.voice import SAMPLE_RATE
 
 
 @pytest.fixture(scope="module")
@@ -198,6 +201,7 @@ class FakeVoice:
         self.interrupts = 0
         self.mic_offs = 0
         self.mic_kept_open: list[bool] = []  # for each listen: did the mic stay open afterwards?
+        self.hears = 0                # sentences handed over by "Wake up Kairo" (D-45)
         self.level = 0.12
 
     def prepare(self) -> None:
@@ -211,6 +215,13 @@ class FakeVoice:
             self.events.put(("error", self.error))
         elif self.heard:
             self.events.put(("heard", self.heard.pop(0)))
+
+    def hear(self, audio: object, keep: Callable[[str], str] = lambda text: text) -> None:
+        """The sentence "Wake up Kairo" heard: the 'user' said the next item of `heard`."""
+        self.hears += 1
+        self.events.put(("status", "transcribing"))
+        text = keep(self.heard.pop(0)) if self.heard else ""
+        self.events.put(("heard", text) if text else ("nothing", ""))
 
     def speak_then_listen(self, text: str) -> None:
         self.spoken.append(text)
@@ -713,3 +724,122 @@ def test_a_stop_from_elsewhere_shows_in_the_panel(root: tk.Toplevel) -> None:
     app.refresh()
     assert app.stop_button.cget("text") == "▶  Resume"
     assert "Kairo stopped (the Ctrl+Alt+K key)" in app.chat.transcript.get("1.0", "end")
+
+
+# ---------- "Wake up Kairo" (D-45) ----------
+
+
+def wake_app(root: tk.Misc, heard: list[str], asked: list[str]) -> tuple[KairoApp, FakeVoice, list[int]]:
+    """A panel whose 'user' says `heard`; its chime is counted, never played."""
+    fake = FakeVoice(heard=heard)
+
+    def brain(question: str, session_id: str | None, spoken: bool = False) -> Reply:
+        asked.append(question)
+        return Reply("Your battery is at 80%.", "s")
+
+    app = KairoApp(root, ask_function=brain, voice_factory=lambda: fake)
+    app.launcher.window.withdraw()
+    chimes: list[int] = []
+    app.play_chime = lambda: chimes.append(1)
+    return app, fake, chimes
+
+
+def on_top(window: tk.Misc) -> bool:
+    return bool(int(window.attributes("-topmost")))
+
+
+def ring(app: KairoApp) -> tuple[str, str]:
+    """The K button's ring: (color, thickness)."""
+    launcher = app.launcher
+    return launcher.canvas.itemcget(launcher.ring, "outline"), launcher.canvas.itemcget(launcher.ring, "width")
+
+
+def test_wake_up_kairo_calls_in_the_background_and_asks_what_followed(root: tk.Toplevel) -> None:
+    """WK-02, WK-13: a chime and a call, but the panel stays hidden, so it never covers what Kairo does on my screen
+    (pinned on top, it covered a full-screen video and Chrome, 2026-12-02). The K button's ring shows the call."""
+    asked: list[str] = []
+    app, fake, chimes = wake_app(root, ["Wake up Kairo, what's my battery?"], asked)
+    normal_ring = ring(app)
+    app.wakes.put(np.zeros(SAMPLE_RATE, dtype=np.float32))  # as the listener's thread does
+    app.check_wake()
+    wait_until(root, lambda: fake.spoken and ring(app)[0] == COLORS["accent_light"])  # listening again
+    assert asked == ["what's my battery?"] and fake.spoken == ["Your battery is at 80%."]
+    assert chimes == [1] and app.chat.mode == "call"
+    assert root.state() == "withdrawn" and not on_top(root)
+    assert float(ring(app)[1]) > float(normal_ring[1])  # thicker during a call
+    assert "You said “Wake up Kairo”" in transcript(app.chat)
+    app.toggle_panel()  # a click on K shows the call screen
+    assert root.state() != "withdrawn" and app.call_view.winfo_manager() == "pack"
+    app.hang_up()
+    assert app.chat.mode == "chat" and ring(app) == normal_ring
+
+
+def test_if_the_panel_is_open_the_call_shows_there_but_never_pinned_on_top(root: tk.Toplevel) -> None:
+    """WK-13"""
+    app, fake, _ = wake_app(root, [], [])
+    app.show_panel()
+    app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    assert root.state() != "withdrawn" and app.call_view.winfo_manager() == "pack" and not on_top(root)
+
+
+def test_an_approval_in_a_background_call_comes_to_the_front_for_a_moment(
+        root: tk.Toplevel, write_sandbox: Path, fake_windows: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """WK-13, D-25: a card needs my click, so the panel comes above every window, then lets go (it stays in
+    front until I click elsewhere, and Kairo can bring Chrome forward again)."""
+    monkeypatch.setattr(desktop_app, "FRONT_MS", 50)
+    app, fake, _ = wake_app(root, [], [])
+    app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    assert root.state() == "withdrawn"
+    app.chat.show_approval(approvals.create("delete", {"paths": ["Docs/notes.txt"]}))
+    assert root.state() != "withdrawn" and on_top(root)
+    assert len(app.call_view.approval_area.winfo_children()) == 1
+    wait_until(root, lambda: not on_top(root))
+    assert root.state() != "withdrawn"
+
+
+def test_the_phrase_alone_starts_a_call_that_listens(root: tk.Toplevel) -> None:
+    """WK-01: nothing after the phrase: the call listens for my question."""
+    asked: list[str] = []
+    app, fake, _ = wake_app(root, ["Wake up Kairo."], asked)
+    app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    wait_until(root, lambda: fake.listens == 1)
+    assert asked == [] and fake.hears == 1 and app.chat.mode == "call"
+
+
+def test_wake_up_is_ignored_while_kairo_is_busy_or_stopped(root: tk.Toplevel) -> None:
+    """WK-08, WK-13: the listener is told Kairo is not free; a wake that slips through changes nothing."""
+    app, fake, chimes = wake_app(root, [], [])
+    assert app.kairo_is_free()
+    app.choose_mode("Call")
+    assert not app.kairo_is_free()
+    app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    assert chimes == [] and fake.hears == 0
+    app.hang_up()
+    assert app.kairo_is_free()
+    app.chat.busy = True  # an answer is coming
+    assert not app.kairo_is_free()
+    app.chat.busy = False
+    killswitch.stop("panel")
+    app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    assert chimes == [] and app.chat.mode == "chat"
+
+
+def test_the_k_button_shows_the_wake_word_and_my_switch(root: tk.Toplevel, temporary_activity_log: Path) -> None:
+    """WK-13: a green dot while it listens; the menu says what it is doing; my switch turns it off."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    launcher = app.launcher
+    launcher.window.withdraw()
+    assert launcher.canvas.itemcget(launcher.wake_dot, "state") == "hidden"
+    assert "config.py" in launcher.menu.entrycget(WAKE_STATUS_ENTRY, "label")  # tests never start the real one
+    listener = SimpleNamespace(listening=True, status="Listening for \u201cWake up Kairo\u201d (Microphone Array).",
+                               enabled=True)
+    app.wake = listener
+    app.refresh()
+    assert launcher.canvas.itemcget(launcher.wake_dot, "state") == "normal"
+    assert launcher.menu.entrycget(WAKE_STATUS_ENTRY, "label") == listener.status
+    launcher.menu.invoke(WAKE_STATUS_ENTRY + 1)  # my click on "Listen for “Wake up Kairo”"
+    assert listener.enabled is False and launcher.wake_on.get() is False
+    listener.listening, listener.status = False, "Not listening: you turned it off."
+    app.refresh()
+    assert launcher.canvas.itemcget(launcher.wake_dot, "state") == "hidden"
+    assert json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])["on"] is False

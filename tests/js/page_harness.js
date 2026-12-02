@@ -36,6 +36,106 @@ function fakeElement({ tagName, innerText = "", href, attributes = {} }) {
 
 const markers = [];  // the purple boxes Kairo put on the page
 
+// Chrome's mouse events, as plain records (Node has none): a fake element keeps the types it received.
+globalThis.MouseEvent = class MouseEvent {
+  constructor(type, init = {}) { Object.assign(this, init); this.type = type; }
+};
+globalThis.PointerEvent = class PointerEvent extends globalThis.MouseEvent {};
+
+// ---------- A tiny app page with a real tree (D-48): WhatsApp Web's chat list and messages ----------
+
+// One simple CSS selector: "*", "button", "a[href]", "[role='row']", "[aria-hidden='true']", "[data-kairo-x=\"e1\"]".
+function matchesOne(el, part) {
+  part = part.trim();
+  if (part === "*") return true;
+  const found = /^([a-z]*)((?:\[[^\]]+\])*)$/i.exec(part);
+  if (!found) return false;
+  if (found[1] && el.tagName.toLowerCase() !== found[1].toLowerCase()) return false;
+  for (const [, name, , value] of found[2].matchAll(/\[([\w-]+)(=['"]?([^'"\]]*)['"]?)?\]/g)) {
+    const actual = el.getAttribute(name);
+    if (actual === null || (value !== undefined && actual !== value)) return false;
+  }
+  return true;
+}
+
+function below(el) {
+  return el.children.flatMap((child) => [child, ...below(child)]);
+}
+
+function node(tagName, { role, label, text = "", children = [], box, scroll, attributes = {} } = {}) {
+  const attrs = { ...attributes, ...(role ? { role } : {}), ...(label ? { "aria-label": label } : {}) };
+  const el = {
+    tagName, children, parentElement: null, events: [], clicked: false, labels: null, form: null,
+    isContentEditable: false, value: "",
+    get innerText() { return text || children.map((child) => child.innerText).filter(Boolean).join("\n"); },
+    getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    setAttribute: (name, value) => { attrs[name] = String(value); },
+    getBoundingClientRect: () => box || { left: 0, top: 0, width: 300, height: 60 },
+    matches: (selectors) => selectors.split(",").some((part) => matchesOne(el, part)),
+    closest(selectors) {
+      for (let at = el; at; at = at.parentElement) if (at.matches(selectors)) return at;
+      return null;
+    },
+    querySelectorAll: (selectors) => below(el).filter((inner) => inner.matches(selectors)),
+    querySelector: (selectors) => el.querySelectorAll(selectors)[0] || null,
+    contains(other) {
+      for (let at = other; at; at = at.parentElement) if (at === el) return true;
+      return false;
+    },
+    dispatchEvent(event) { el.events.push(event.type); return true; },
+    click() { el.clicked = true; el.events.push("click"); },
+    scrollIntoView() {},
+    focus() {},
+    scrollHeight: scroll ? scroll.height : 0, clientHeight: scroll ? scroll.client : 0, scrollTop: scroll ? scroll.top : 0,
+    overflowY: scroll ? "auto" : "visible",
+    scrollTo({ top, behavior }) {
+      const end = Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight));
+      // A window other windows cover: Chrome pauses smooth scrolling, so it gets only part of the way.
+      el.scrollTop = behavior === "smooth" && smoothStopsShort ? el.scrollTop + (end - el.scrollTop) / 3 : end;
+    },
+  };
+  for (const child of children) child.parentElement = el;
+  return el;
+}
+
+// WhatsApp Web, as Kairo met it on 2026-12-02: chats are cells of a grid's rows, the page never scrolls,
+// and the chat list and the messages are panels that scroll inside it.
+function whatsApp() {
+  const titleA = node("SPAN", { text: "IIIT Lucknow 28", attributes: { title: "IIIT Lucknow 28" } });
+  const chatA = node("DIV", { role: "gridcell", children: [titleA, node("SPAN", { text: "Pratibha: DP" }),
+                                                             node("SPAN", { text: "14:35" })] });
+  const remove = node("BUTTON", { label: "Delete chat" });  // a control inside a chat (seen on hover)
+  const chatB = node("DIV", { role: "gridcell", children: [node("SPAN", { text: "Class Announcements" }),
+                                                             node("SPAN", { text: "pay the fees by Friday" }), remove] });
+  const chatList = node("DIV", { role: "grid", label: "Chat list", box: { left: 0, top: 100, width: 400, height: 800 },
+                                 scroll: { height: 5000, client: 800, top: 0 },
+                                 children: [node("DIV", { role: "row", children: [chatA] }),
+                                            node("DIV", { role: "row", children: [chatB] }),
+                                            node("DIV", { role: "row" })] });  // an empty row: no words
+  const messages = node("DIV", { label: "Messages", box: { left: 400, top: 100, width: 900, height: 800 },
+                                 scroll: { height: 8000, client: 800, top: 7200 },
+                                 children: [node("DIV", { role: "row", text: "Pratibha: DP questions 1 and 2" })] });
+  const search = node("DIV", { role: "textbox", label: "Search or start a new chat" });
+  const stray = node("DIV", { role: "listitem", text: "A list item outside any list" });
+  const page = node("DIV", { children: [search, chatList, stray, messages] });
+  return { page, titleA, chatA, chatB, remove, chatList, messages };
+}
+
+let pointHits = null;  // what is under the middle of an element, for elementFromPoint in an app page
+let smoothStopsShort = false;  // Chrome's window is covered by another window (VS Code)
+
+function setUpApp(page) {
+  setUpPage([]);
+  const all = [page, ...below(page)];
+  Object.assign(globalThis.document, {
+    body: { get innerText() { return page.innerText; }, appendChild: (marker) => markers.push(marker) },
+    scrollingElement: { scrollTop: 0, scrollHeight: 1000 },  // the page itself never scrolls
+    elementFromPoint: () => pointHits,
+    querySelectorAll: (selectors) => all.filter((el) => el.matches(selectors)),
+  });
+  globalThis.getComputedStyle = (el) => ({ visibility: "visible", display: "block", overflowY: el.overflowY || "visible" });
+}
+
 function fakeMedia({ duration = 245, blocked = false, player = null } = {}) {
   return {
     tagName: "VIDEO", paused: true, ended: false, muted: false, currentTime: 0, duration, playbackRate: 1,
@@ -249,6 +349,47 @@ const SCENARIOS = {
                                                              at: scrolling.scrollTop };
     }
     return steps;
+  },
+
+  // D-48: the chats are found (only the innermost cell with words, inside the list), named by their first line.
+  "whatsapp-chats-are-entries"() {
+    const app = whatsApp();
+    setUpApp(app.page);
+    return globalThis.__kairo.snapshot(5000).elements.map(({ kind, name, more, role }) => ({ kind, name, more, role }));
+  },
+
+  // D-48: a press, a release and a click on the chat's name (WhatsApp opens a chat on the press), but never on a
+  // different control in the middle of an element (a "Delete chat" button inside a row).
+  async "a-click-presses-like-a-person"() {
+    const app = whatsApp();
+    setUpApp(app.page);
+    const [chatA, chatB] = globalThis.__kairo.snapshot(5000).elements.filter((element) => element.kind === "entry");
+    pointHits = app.titleA;
+    const first = await globalThis.__kairo.click(chatA.ref, sortedKeys(globalThis.__kairo.describe(chatA.ref).element));
+    pointHits = app.remove;
+    const second = await globalThis.__kairo.click(chatB.ref, sortedKeys(globalThis.__kairo.describe(chatB.ref).element));
+    return { first, second, on_the_name: app.titleA.events, on_the_row: app.chatB.events, on_delete: app.remove.events };
+  },
+
+  // D-48: the page never moves, so the biggest panel scrolls (the messages); with a chat, the chat list.
+  async "scroll-a-panel-inside-an-app"() {
+    const app = whatsApp();
+    setUpApp(app.page);
+    const chat = globalThis.__kairo.snapshot(5000).elements.find((element) => element.kind === "entry");
+    const messages = await globalThis.__kairo.scroll("up");
+    const list = await globalThis.__kairo.scroll("down", chat.ref);
+    return { messages, messages_at: app.messages.scrollTop, list, list_at: app.chatList.scrollTop };
+  },
+
+  // 2026-12-02: with VS Code in front, a smooth scroll moved nothing, or a third of the way. Kairo jumps the rest.
+  async "a-covered-window-still-scrolls"() {
+    const app = whatsApp();
+    setUpApp(app.page);
+    smoothStopsShort = true;
+    const up = await globalThis.__kairo.scroll("up");
+    const up_at = app.messages.scrollTop;
+    const bottom = await globalThis.__kairo.scroll("bottom");
+    return { up, up_at, bottom, bottom_at: app.messages.scrollTop };
   },
 
   "an-old-copy-is-replaced"() {

@@ -181,6 +181,100 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-48: Kairo opens and scrolls chats in apps like WhatsApp Web (2026-12-02)
+- **Decision:** Three changes in the extension's page script (page.js 11, extension 0.7.5). (1) An "entry" is a row
+  of an app's list (ARIA role row, gridcell, listitem or treeitem, inside a grid, list, listbox or tree): a chat in
+  WhatsApp, an email in Gmail. Only the innermost one with words is listed, named by its first line (the chat's
+  name), with the rest as a preview. Kairo's click rules (web_rules.py) judge only the name, never the preview,
+  so a last message saying "pay the fees" never blocks opening a chat, while an entry named "Pay now" is still
+  refused. (2) A click is what a mouse does: press, release, click, on the part under the element's middle
+  (WhatsApp opens a chat on the press, and apps often listen on an inner part). If a DIFFERENT control sits there
+  (a "Delete chat" button in the middle of a row), Kairo presses the element it checked, never that control.
+  (3) `browser_scroll` scrolls the page, or, where the page never moves, the biggest panel (the open chat's
+  messages); with an element's ref, the panel holding it (the chat list). The answer says what scrolled.
+- **Other options:** "act as a person" (a real mouse through Chrome's debugger) for every click in such apps
+  (works, but needs my switch and shows Chrome's debugging bar each time); site-specific code for WhatsApp
+  (breaks when WhatsApp changes its page); clicking at screen coordinates (blind).
+- **Why:** In a call Kairo read WhatsApp but could not open a group: its chats were not buttons or links, so
+  browser_read never offered them, and scrolling moved the page, which in WhatsApp never moves.
+- **Trade-off:** apps that put real actions in list rows are judged by the row's first line only. More lines in
+  browser_read on such apps (the `find` words keep it short).
+
+### D-47: Kairo types anywhere, like my keyboard; Enter waits for my card (2026-12-02)
+- **Decision:** `type_text` (desktop server, WRITE) types where a window's cursor is, in any app or any Chrome
+  tab, with Windows' own Unicode typing (SendInput), so any letter, Hindi or emoji arrives exactly. My choice:
+  plain text goes in at once, and ONE card (D-25) shows the window and the exact text first when Kairo would
+  press Enter or type a line break (in a chat both can send), when the conversation touched private data (a
+  file, a picture or a page, D-37; window titles alone do not count), or when the cursor is in a code editor
+  (VS Code's Monaco) of a window on Kairo's own folder (with auto-save, typing there changes Kairo's files,
+  D-14). Changed the same day: at first ANY window on Kairo's folder made a card, also for Claude's chat box
+  there, which I did not want; UI Automation tells the code editor from the chat box. Before any key, every time (and again
+  after my OK): never a terminal or command window, the Run box or Windows' system tools; the cursor must be in
+  a text box (UI Automation, Windows' accessibility system, says so), never a password field, never a button
+  (a typed space would press "Send"); in a browser, the address bar is read, and a bank, payment, trading or
+  password site is refused (unreadable = refused). Kairo types in parts of 40 letters and stops at once if I
+  switch away or press Stop. Line breaks are Shift+Enter (a new line). Tab and other keys are never typed.
+  Typed text is never logged; the log has its length.
+- **Other options:** a card for every typing (safest, slow: what I did not choose); dictation only (Kairo types
+  exactly my spoken words, never its own text); keep typing only in Kairo's own Chrome tabs (D-36).
+- **Why:** I want a fully personal agent: "type this in VS Code" or in a chat, without doing it myself. Enter is
+  where typed text turns into an action (send, run), so that is where my OK belongs.
+- **Trade-off:** Kairo cannot see my screen yet (Phase 10), so it types where the cursor already is; if the
+  cursor is in the wrong text box, the text lands there (I can undo it with Ctrl+Z). A tricked AI could put text
+  in a wrong place, but never press Enter. Windows does not let it type into admin windows.
+- **Changes D-36** (typing only in Kairo's tabs): `browser_type` still works only there; `type_text` is the
+  keyboard, and it may type at the cursor of any tab.
+
+### D-46: Kairo switches between my open windows, and may see their titles (2026-12-02)
+- **Decision:** Two desktop tools (`servers/desktop_server.py`, `desktop_logic.py`, `app_windows.py`).
+  `list_windows` (READ) lists the open windows like Alt+Tab, front to back: a number, the app (from the
+  program's own description, like "Visual Studio Code"), the title, minimized or not. `switch_window` (WRITE,
+  dry_run) brings one to the front (restored if minimized) by its number, "previous", or words from its app or
+  title: the window matching the most words wins, among equals the one used most recently, and the answer says
+  how many matched. It only SHOWS a window: Kairo never clicks or types in other apps. Kairo's own panel and
+  hidden, tool and "cloaked" windows are not listed. My choice: the AI may see the titles. Because titles hold
+  private names, both tools mark the question private (D-37), so the browser then asks before a new site; the
+  log has the app and the count, never a title.
+- **Other options:** only the app's name goes to the AI and Kairo matches my words on the laptop, like Chrome tabs
+  (D-36): more private, but Claude could not list my windows or pick "the one where Claude works" well;
+  open_app again (it opened a NEW VS Code window instead of switching, what happened); pressing Alt+Tab (blind:
+  it cannot choose a window).
+- **Why:** I keep several VS Code and Chrome windows open, and in a call Kairo said it could only switch Chrome
+  tabs. Windows lists the open windows in 6 ms.
+- **Trade-off:** window titles (file names, chat names, email subjects) go to Claude in the cloud, and after
+  listing them, a new website needs my card in that conversation.
+
+### D-45: "Wake up Kairo": Silero and Whisper on the laptop's own mic (2026-12-02)
+- **Decision:** The desktop app listens for "Wake up Kairo" with parts Kairo already has (`interfaces/wake.py`).
+  Silero VAD cuts the BUILT-IN mic's sound into sentences (0.5 s before a voice until 0.8 s after it); only then
+  Whisper small.en on the GPU (~0.2 s) reads the first 3 s. The sentence must START with the phrase: small words
+  like "hey" or "okay" may come first, and Whisper's spellings (Cairo, Kiro, Caro, Carol) count. Then a chime and
+  a call in the BACKGROUND; the words after the phrase are its first question, written again by the call's own
+  Whisper (Hindi + English). Details:
+  - **In the background:** the panel stays as it was (hidden stays hidden), so I can watch what Kairo does on my
+    screen; the K button's ring shows the call (purple listening, amber thinking, green speaking) and a click on
+    K shows the call screen. Only an approval card brings the panel above every window, for a moment (D-25).
+    First version: the panel was pinned on top for the whole call; it covered my full-screen video and the
+    Chrome window Kairo was trying to show me.
+  - **Only the laptop's own mic** (Windows' "computer" container), never Bluetooth earbuds: opening their mic
+    switches them to phone-call quality. Echo cancel is on (D-43), so a video on the speakers cannot wake Kairo.
+  - **Never** while a call, a Voice question or an answer is going on, while Kairo is stopped (D-31; a phrase from
+    before a stop never counts), while Windows is locked (or Kairo cannot tell), or when I switch it off: the
+    K button's menu (until the panel restarts), or `WAKE_WORD = False` in config.py. The mic is closed then.
+  - **Private:** a sentence without the phrase is dropped at once: never logged, kept or sent. The log says only
+    when Kairo woke and how fast. A green dot on the K button shows when it listens; Windows shows its own
+    "microphone in use" icon too.
+- **Other options:** openWakeWord (a tiny model that only knows the phrase: ~0.2 s and it never knows other
+  words, but "Wake up Kairo" must first be trained on Linux or Colab with several GB of data); Picovoice
+  Porcupine (most accurate, needs an account key, free only for personal use); Whisper on the CPU (small.en took
+  1.7 to 4 s per check, tiny.en 0.7 s and weaker with accents); whatever mic Windows uses (earbuds all day in
+  phone-call quality).
+- **Why:** my choice: no training, it handles my accent, and everything stays on the laptop. Measured: small.en
+  on the GPU read the phrase in 0.18 to 0.2 s. Whisper always encodes 30 s of sound, so the CPU was too slow.
+- **Trade-off:** Whisper writes down (in memory, for a moment) what people near the laptop say; a real wake-word
+  model would never know those words. small.en stays on the GPU (~0.5 GB) while the panel runs, so the NVIDIA
+  GPU cannot fully sleep. Kairo wakes ~1 s after I stop talking (0.8 s of quiet + 0.2 s), not 0.2 s.
+
 ### D-44: "Act as a person" is Kairo's own switch; the debugger is a normal permission (2026-12-01)
 - **Decision:** Chrome NEVER lets `debugger` be an optional permission (its docs list it with devtools, proxy
   and a few others). It silently dropped it from `optional_permissions`, so my Allow button always failed with

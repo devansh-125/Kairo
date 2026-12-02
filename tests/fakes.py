@@ -174,8 +174,10 @@ class FakeChrome:
         if command == "media":
             return self.play_media(tab, arguments["action"], arguments["seconds"], arguments.get("speed", 1.0))
         if command == "scroll":
-            self.scrolled.append((tab, arguments["direction"]))
+            ref = arguments.get("ref") or ""
+            self.scrolled.append((tab, arguments["direction"], ref) if ref else (tab, arguments["direction"]))
             return {"at_top": arguments["direction"] == "top", "at_bottom": arguments["direction"] == "bottom",
+                    "area": "Chat list" if ref else "the page", "moved": 2200 if arguments["direction"] == "bottom" else 800,
                     "profile": self.name}
         if command == "switch_tab":
             return self.switch_tab(arguments["to"], bool(arguments.get("dry_run")))

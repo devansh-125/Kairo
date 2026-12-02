@@ -1,12 +1,17 @@
-"""Unit tests for servers/desktop_logic.py (D-33, D-34). Cases DK-01 to DK-15 in docs/TEST_CASES.md.
+"""Unit tests for servers/desktop_logic.py (D-33, D-34). Cases DK-01 to DK-23 in docs/TEST_CASES.md.
 
 The parts that touch Windows are replaced by fakes that only record what would have happened:
-no app opens, my volume does not change, no key is pressed, the laptop is not locked.
+no app opens, my volume does not change, no key is pressed, the laptop is not locked, and no real
+window is listed or brought forward.
 """
+
+import os
+import sys
+from pathlib import Path
 
 import pytest
 
-from servers import desktop_logic
+from servers import app_windows, chrome_window, desktop_logic
 from servers.desktop_logic import DesktopToolError
 
 APPS = {"VS Code": "Microsoft.VisualStudioCode", "Notepad": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}
@@ -224,3 +229,105 @@ def test_dry_run_opens_nothing(opened: dict, home) -> None:
     assert desktop_logic.show_in_explorer(str(pdf), dry_run=True, allowed_roots=[home])["would_show"] == {
         "folder": str(pdf.parent), "selected": "cv.pdf"}
     assert opened == {"explorer": [], "files": []}
+
+
+# ---------- My windows (D-46) ----------
+
+WINDOWS = [  # front to back, like Windows lists them
+    app_windows.AppWindow(101, "Visual Studio Code", "notes.md - college - Visual Studio Code", False),
+    app_windows.AppWindow(102, "Google Chrome", "Kesariya - YouTube - Google Chrome", False),
+    app_windows.AppWindow(103, "Visual Studio Code", "brain.py - kairo - Visual Studio Code", False),
+    app_windows.AppWindow(104, "Google Chrome", "Inbox - Gmail - Google Chrome", False),
+    app_windows.AppWindow(105, "Visual Studio Code", "Claude Code - kairo - Visual Studio Code", True),
+    app_windows.AppWindow(106, "Windows Explorer", "Downloads", True),
+]
+
+
+@pytest.fixture
+def screen(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Fake windows on a fake screen: records which window was brought to the front."""
+    fake: dict = {"windows": list(WINDOWS), "raised": [], "windows_says_yes": True}
+    monkeypatch.setattr(app_windows, "open_windows", lambda: fake["windows"])
+
+    def raise_window(handle: int) -> bool:
+        fake["raised"].append(handle)
+        return fake["windows_says_yes"]
+
+    monkeypatch.setattr(chrome_window, "raise_window", raise_window)
+    return fake
+
+
+def test_list_my_windows_front_to_back(screen: dict) -> None:
+    """DK-17"""
+    result = desktop_logic.list_windows()
+    assert result["count"] == 6
+    assert result["windows"][0] == {"window": 101, "app": "Visual Studio Code",
+                                    "title": "notes.md - college - Visual Studio Code", "minimized": False}
+    assert [window["window"] for window in result["windows"]] == [101, 102, 103, 104, 105, 106]
+    assert screen["raised"] == []  # listing moves nothing
+
+
+def test_switch_by_number(screen: dict) -> None:
+    """DK-18: a minimized window is restored by raise_window; a closed one is a clear error."""
+    result = desktop_logic.switch_window("105")
+    assert result == {"dry_run": False, "shown": {"window": 105, "app": "Visual Studio Code", "minimized": True,
+                                                  "title": "Claude Code - kairo - Visual Studio Code"}}
+    assert screen["raised"] == [105]
+    with pytest.raises(DesktopToolError, match="not open any more. Call list_windows again"):
+        desktop_logic.switch_window("999")
+
+
+@pytest.mark.parametrize(("words", "handle", "matching"), [
+    ("kairo vs code", 103, 2),         # both kairo windows match all words: the most recent one
+    ("claude kairo vs code", 105, 1),  # the one where Claude works
+    ("Claude Code", 105, 1),
+    ("chrome", 102, 2),                # the most recent Chrome window, and it says 2 matched
+    ("my gmail window", 104, 1),       # "my" and "window" never count
+    ("vscode college", 101, 1),
+    ("files", 106, 1),                 # File Explorer
+])
+def test_switch_by_words(screen: dict, words: str, handle: int, matching: int) -> None:
+    """DK-19: the window matching the most words; among equals, the one used most recently."""
+    shown = desktop_logic.switch_window(words)["shown"]
+    assert shown["window"] == handle and shown.get("matching_windows", 1) == matching
+    assert screen["raised"] == [handle]
+
+
+@pytest.mark.parametrize("words", ["whatsapp", "the window", "  ", "my app"])
+def test_no_matching_window_is_a_clear_error(screen: dict, words: str) -> None:
+    """DK-19: nothing is brought forward by a guess."""
+    with pytest.raises(DesktopToolError, match="No open window matches .* Call list_windows"):
+        desktop_logic.switch_window(words)
+    assert screen["raised"] == []
+
+
+@pytest.mark.parametrize("words", ["previous", "Back", "go back"])
+def test_go_back_to_the_window_before(screen: dict, words: str) -> None:
+    """DK-20: like Alt+Tab once."""
+    assert desktop_logic.switch_window(words)["shown"]["window"] == 102
+
+
+def test_dry_run_and_windows_saying_no(screen: dict) -> None:
+    """DK-21"""
+    assert desktop_logic.switch_window("gmail", dry_run=True)["would_show"]["window"] == 104
+    assert screen["raised"] == []
+    screen["windows_says_yes"] = False
+    result = desktop_logic.switch_window("gmail")
+    assert result["in_front"] is False and "taskbar button" in result["note"]
+
+
+def test_no_windows_at_all(screen: dict) -> None:
+    screen["windows"] = []
+    with pytest.raises(DesktopToolError, match="No app windows are open"):
+        desktop_logic.switch_window("chrome")
+    screen["windows"] = WINDOWS[:1]
+    with pytest.raises(DesktopToolError, match="no other window to go back to"):
+        desktop_logic.switch_window("previous")
+
+
+def test_real_program_names() -> None:
+    """DK-23 canary: the name comes from the program's own description (Windows' version info)."""
+    assert app_windows.description(sys.executable) == "Python"
+    assert app_windows.app_name(os.getpid()) == "Python"
+    assert app_windows.description(str(Path(__file__))) == ""  # not a program: no description
+    assert app_windows.app_name(-1, "Settings") == "Settings"  # no such program: its window's title

@@ -19,10 +19,13 @@ Layer 5 (interface). Everything stays on this laptop:
   never sent to Whisper; if you talk clearly over it, Kairo stops ("barge-in").
 Download the model once:  uv run python -m interfaces.voice --download
 Test the microphone:      uv run python -m interfaces.voice --test
-Tests: V-07 to V-14, V-19 to V-30 and V-33 to V-44 in TEST_CASES.md.
+- "Wake up Kairo" (D-45, wake.py) uses the same ears on the laptop's built-in mic, and hands the call
+  the sentence it heard (VoiceSession.hear).
+Tests: V-07 to V-14, V-19 to V-30 and V-33 to V-47 in TEST_CASES.md.
 """
 
 import contextlib
+import ctypes
 import glob
 import io
 import os
@@ -55,6 +58,8 @@ QUICK_END_SILENCE_SECONDS = 0.8 # ...or 0.8 s when Silero VAD judges the speech 
 NO_SPEECH_TIMEOUT_SECONDS = 8   # give up if you say nothing for 8 s
 MAX_RECORD_SECONDS = 30
 MIC_SILENT_SECONDS = 3          # no sound at all from the mic for this long = it stopped working
+MIC_RETRIES = 2                 # in a call, a mic that stopped is opened again this many times...
+MIC_RETRY_SECONDS = 1.0         # ...this long apart, before the call says so (DEVLOG 2026-12-02)
 
 # Barge-in (D-21). Echo = how much of Kairo's own voice the mic hears. Near 0 with earbuds,
 # much more with laptop speakers. While Kairo talks, you count as talking only when you are
@@ -349,7 +354,7 @@ class SpeakerSound:
     def _run(self, ready: threading.Event, problems: list[Exception]) -> None:
         """The background thread: open the loopback, then read it until close()."""
         try:
-            with self._open_loopback() as loopback:
+            with com_in_this_thread(), self._open_loopback() as loopback:
                 ready.set()
                 while not self._stop.is_set():
                     self._push(loopback.record(numframes=ECHO_FRAME))
@@ -359,6 +364,23 @@ class SpeakerSound:
             else:
                 problems.append(error)
                 ready.set()
+
+
+@contextlib.contextmanager
+def com_in_this_thread() -> Iterator[None]:
+    """Windows' sound objects (COM) must be switched on in EVERY thread that uses them. soundcard switches COM
+    on only in the thread that imports it first, so when sounddevice had already been loaded there, the
+    speakers' thread failed with "Error 0x800401f0" and echo cancel was off (DEVLOG 2026-12-02).
+    Harmless where COM is already on."""
+    try:
+        result = ctypes.windll.ole32.CoInitializeEx(None, 0)  # 0 = COINIT_MULTITHREADED
+    except (AttributeError, OSError):
+        result = -1  # not Windows
+    try:
+        yield
+    finally:
+        if result >= 0:  # S_OK or S_FALSE: this thread says when it is done
+            ctypes.windll.ole32.CoUninitialize()
 
 
 def _default_loopback() -> Any:
@@ -415,7 +437,7 @@ def _frame(sound: np.ndarray) -> Any:
 
 
 class Microphone:
-    """The default Windows microphone, kept open for a whole call (D-21).
+    """The default Windows microphone (or the one given), kept open for a whole call (D-21).
 
     Opening a Bluetooth headset's mic switches it into "call mode", which takes a moment
     and can cut the sound. So a call opens the mic once and closes it on Mute or End.
@@ -425,11 +447,12 @@ class Microphone:
     cannot run, the mic works without it, as before.
     """
 
-    def __init__(self, echo_cancel: bool = True) -> None:
+    def __init__(self, echo_cancel: bool = True, device: int | None = None) -> None:
         self._stream: Any = None
         self._pieces: queue.Queue[np.ndarray] = queue.Queue(maxsize=QUEUE_CHUNKS)
         self._lock = threading.Lock()
         self.echo_cancel = echo_cancel  # False: the raw mic (tests)
+        self.device = device  # None: Windows' default mic; "Wake up Kairo" passes the built-in one (D-45)
         self._speakers: SpeakerSound | None = None
         self._canceller: EchoCanceller | None = None
 
@@ -475,7 +498,7 @@ class Microphone:
         if self.echo_cancel:
             self._start_echo_cancel()  # before the first piece arrives
         try:
-            stream = sounddevice.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+            stream = sounddevice.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", device=self.device,
                                              blocksize=CHUNK_SAMPLES, callback=self._on_sound)
             stream.start()
         except (sounddevice.PortAudioError, OSError) as error:
@@ -962,6 +985,12 @@ class VoiceSession:
         self.stop_event.clear()
         self._start(self._listen_worker, keep_mic_open)
 
+    def hear(self, audio: np.ndarray, keep: Callable[[str], str] = lambda text: text) -> None:
+        """A turn whose sound Kairo already has (what you said with "Wake up Kairo", D-45): write it with this
+        session's Whisper, keep only what `keep` returns (the words after the phrase), and report it like a turn."""
+        self.stop_event.clear()
+        self._start(self._hear_worker, audio, keep)
+
     def speak_then_listen(self, text: str) -> None:
         """Call mode: speak the answer while listening; talking over Kairo interrupts it."""
         self.stop_event.clear()
@@ -1002,6 +1031,16 @@ class VoiceSession:
         self.events.put(("status", "listening"))
         self._record_and_transcribe(keep_mic_open=keep_mic_open)
 
+    def _hear_worker(self, audio: np.ndarray, keep: Callable[[str], str]) -> None:
+        self.events.put(("status", "transcribing"))
+        try:
+            text = keep(clean_transcript(self.transcriber.transcribe(audio)))
+        except VoiceError as error:
+            self.events.put(("error", str(error)))
+            return
+        if not self.stop_event.is_set():  # hung up meanwhile: nothing more to say
+            self.events.put(("heard", text) if text else ("nothing", ""))
+
     def _say_worker(self, text: str, filler: bool = False) -> None:
         try:
             self.speaker.speak(text, filler=filler)
@@ -1024,7 +1063,7 @@ class VoiceSession:
     def _record_and_transcribe(self, playback: Any = None, on_barge_in: Callable[[], None] | None = None,
                                keep_mic_open: bool = False) -> None:
         try:
-            audio = self.recorder.record_until_silence(self.stop_event, playback, on_barge_in)
+            audio = self._record(playback, on_barge_in, keep_mic_open)
             if not keep_mic_open:
                 self.microphone.close()
             if audio is None or self.stop_event.is_set():
@@ -1048,6 +1087,21 @@ class VoiceSession:
         except VoiceError as error:
             self.microphone.close()
             self.events.put(("error", str(error)))
+
+    def _record(self, playback: Any, on_barge_in: Callable[[], None] | None, keep_mic_open: bool) -> Any:
+        """One turn's sound. In a call, a mic that stopped (Windows reset its sound 4 minutes into a call,
+        2026-12-02) is opened again, up to MIC_RETRIES times, before the call gives up and says so."""
+        for attempt in range(MIC_RETRIES + 1):
+            try:
+                return self.recorder.record_until_silence(self.stop_event, playback, on_barge_in)
+            except VoiceError as error:
+                if not keep_mic_open or attempt == MIC_RETRIES or self.stop_event.is_set():
+                    raise
+                self.microphone.close()
+                log_event("voice", mic="opened again", reason=str(error))
+                if self.stop_event.wait(MIC_RETRY_SECONDS):  # hung up meanwhile
+                    return None
+        return None
 
     def _report(self, result: str, text: str = "") -> None:
         """Tell the chat what happened, and log a line when it helps tune the call (numbers only)."""
