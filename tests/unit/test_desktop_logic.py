@@ -106,9 +106,43 @@ def test_lock_screen(windows: dict) -> None:
 
 
 def test_reading_the_real_volume_works() -> None:
-    """Only READS my real speakers (never changes them): proves the Windows audio part works."""
-    level, muted = desktop_logic.read_volume()
+    """Only READS my real speakers (never changes them): proves the Windows audio part works.
+    A computer with no speakers at all (like GitHub's, D-49) has nothing to read, so there it skips."""
+    try:
+        level, muted = desktop_logic.read_volume()
+    except DesktopToolError as error:
+        if str(error) != desktop_logic.NO_SPEAKERS:
+            raise  # any other problem is a real failure
+        pytest.skip("this computer has no speakers or headphones")
     assert 0 <= level <= 100 and isinstance(muted, bool)
+
+
+def fake_speakers_error(monkeypatch: pytest.MonkeyPatch, hresult: int, text: str) -> None:
+    """Make Windows' audio answer with an error, as it does on a computer without a sound card."""
+    from _ctypes import COMError
+
+    from pycaw.pycaw import AudioUtilities
+
+    def get_speakers() -> None:
+        raise COMError(hresult, text, (None, None, None, 0, None))
+
+    monkeypatch.setattr(AudioUtilities, "GetSpeakers", staticmethod(get_speakers))
+
+
+def test_no_audio_device_gives_a_clear_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DK-37: Windows says "Element not found"; Kairo says what that means. Found by the first GitHub run."""
+    fake_speakers_error(monkeypatch, desktop_logic.NO_AUDIO_DEVICE, "Element not found.")
+    with pytest.raises(DesktopToolError, match=r"^No speakers or headphones were found\.$"):
+        desktop_logic.read_volume()
+    with pytest.raises(DesktopToolError, match=r"^No speakers or headphones were found\.$"):
+        desktop_logic.set_volume(30)
+
+
+def test_other_audio_errors_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DK-37: any other audio error still becomes a clear tool error, never a raw COMError."""
+    fake_speakers_error(monkeypatch, -2147024891, "Access is denied.")  # 0x80070005
+    with pytest.raises(DesktopToolError, match="Windows could not reach the speakers' volume: .*Access is denied"):
+        desktop_logic.read_volume()
 
 
 # ---------- show_in_explorer and open_file (D-34) ----------

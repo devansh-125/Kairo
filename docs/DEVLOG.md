@@ -760,3 +760,29 @@ What I did. What broke. What I learned. What is next.
   CUDA) unload in a bad order at exit; not proven yet. GitHub is not affected: WK-14 skips itself there,
   because the model is not downloaded. Next: try Whisper on the CPU, or a newer CTranslate2.
   **Lesson:** "all passed" is not the same as "exit code 0". CI only looks at the exit code.
+
+## 2026-12-05 (evening: the first real GitHub run, 11 failures that my laptop could not show)
+- **First, a billing lock, not my code.** GitHub refused to start the job: my account was locked
+  because a $10 GitHub Pro payment had been declined. After downgrading to Free, attempt 2 really ran.
+  ruff and pyright passed; pytest said "11 failed, 1047 passed, 3 skipped".
+- **Rehearsal first.** Before the run I cloned Kairo into another folder and ran the tests there. Three
+  tests failed only because they guessed where Kairo lives (my Desktop, a folder named "kairo"). GitHub
+  puts it at `D:\a\Kairo\Kairo`, outside any home folder. Those tests now work from any folder.
+- **Group 1, 9 brain tests: "Claude Code is not installed".** They only BUILD Claude Code's command and
+  never run it, but building it looks up `claude` on PATH, and GitHub's computer does not have it. My
+  laptop always has it, so I never saw the hidden need. Fix: the tests pretend it is installed (an
+  autouse fixture). The one test about a missing Claude Code still removes it on purpose. Proved by
+  hiding `claude` from PATH on my laptop: 122 passed.
+- **Group 2, a race in my own test helper.** `gone(pid)` asked Windows twice: "does the process
+  exist?" then "what is its status?". On GitHub's slower computer the process ended between the two
+  questions, so the second one crashed with `NoSuchProcess`. Fix: ask once and treat "no such process"
+  as gone. Kairo's own `kill_tree` already did it the right way; only the test helper was wrong.
+- **Group 3, a real bug in Kairo.** GitHub's computer has no sound card. Windows then does not answer
+  "no speakers": it raises `COMError` "Element not found" (0x80070490). Kairo only caught `OSError`,
+  and a COMError is not one, so `read_volume` and `set_volume` would have shown a raw Windows error.
+  Fix: that code becomes "No speakers or headphones were found." (DK-37), any other audio error says
+  "Windows could not reach the speakers' volume", and the real-speakers test skips on such a computer.
+  Tested with a fake that raises the same error, so no real speaker is touched.
+- **Lesson:** a test suite that only ever runs on one computer quietly depends on that computer: what
+  is installed, where the folder is, what hardware exists, how fast it is. A clean CI computer is the
+  cheapest way to find those hidden needs, and here it also found one real bug.
