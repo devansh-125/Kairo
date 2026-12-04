@@ -28,6 +28,7 @@ import contextlib
 import ctypes
 import glob
 import io
+import itertools
 import os
 import queue
 import re
@@ -272,7 +273,7 @@ def _normalize(text: str) -> str:
 
 def _word_pairs(text: str) -> list[tuple[str, str]]:
     words = _normalize(text).split()
-    return list(zip(words, words[1:]))
+    return list(itertools.pairwise(words))
 
 
 class SpeechGate:
@@ -812,7 +813,7 @@ def _open_on_gpu(path: str) -> Any:
             model = _hear_languages(WhisperModel(path, device="cuda", compute_type="float16"))
             list(model.transcribe(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), language="en")[0])  # test run
             opened["model"] = model
-        except Exception:  # noqa: BLE001 - any GPU problem means: use the CPU
+        except Exception:  # noqa: BLE001, S110 - any GPU problem means: use the CPU
             pass
 
     helper = threading.Thread(target=attempt, daemon=True)

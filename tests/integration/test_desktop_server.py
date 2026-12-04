@@ -79,7 +79,7 @@ async def test_every_tool_works_through_mcp(monkeypatch: pytest.MonkeyPatch) -> 
     calls = {"open_app": {"name": "Notepad", "dry_run": True}, "set_volume": {"level": 30, "dry_run": True},
              "media_control": {"action": "next", "dry_run": True}, "lock_screen": {"dry_run": True},
              "show_in_explorer": {"path": downloads, "dry_run": True},
-             "open_file": {"path": str(PROJECT_ROOT / "sandbox"), "dry_run": True}}
+             "open_file": {"path": downloads, "dry_run": True}}  # sandbox/ is not on GitHub (D-49)
     async with Client(mcp) as client:
         results = {name: await client.call_tool(name, arguments) for name, arguments in calls.items()}
     errors = {name: result.is_error for name, result in results.items()}

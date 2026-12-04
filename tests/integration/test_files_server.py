@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 from mcp import Client
+from mcp.client.stdio import StdioServerParameters
 from mcp_types import ImageContent, TextContent
 from PIL import Image
-from mcp.client.stdio import StdioServerParameters
 
 from agent import approvals, current_question
 from config import PROJECT_ROOT

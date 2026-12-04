@@ -181,6 +181,94 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-53: No bank server in Kairo (2026-12-05)
+- **Decision:** Kairo gets no `bank_server`. My existing bank MCP server stays separate and is never connected
+  to Kairo. Use case U3 ("How much did I spend on food in October?") is dropped, and build step 4 no longer
+  has a "bank cleanup". The rules that keep Kairo away from bank, payment and trading websites stay as
+  they are (browser D-37, typing D-47).
+- **Other options:** Clean up my bank server, add tests and connect it (the old plan in Phase 1); connect
+  it with read-only tools only.
+- **Why:** My choice: I do not want my bank data attached to Kairo. Kairo's brain runs in the cloud, so
+  every tool result leaves my laptop (D-15, D-20), and bank data is the most private data I have.
+- **Trade-off:** Kairo cannot answer questions about my spending. The learning practice "explain my bank
+  server line by line" now uses one of Kairo's own servers instead.
+
+### D-52: The path gate refuses what Windows would quietly change; property tests guard it (2026-12-05)
+- **Decision:** `check_path` refuses two more things, before it reads the disk: a hidden control character
+  (NUL, a line break, anything below code 32), and a name that ends with a dot or a space, like
+  `token.json.` ("." and ".." are fine). Both come with a clear reason. New property-based tests
+  (`tests/unit/test_path_properties.py`, Hypothesis) state four rules and try about 3,500 random paths
+  on every run: an answer is never outside the allowed folder (PS-09), any text gets an answer and
+  never a crash (PS-21), a blocked folder followed by any names stays blocked (PS-22), and Windows reads
+  the answer exactly as Kairo checked it (PS-23). The two paths Hypothesis found are pinned with
+  `@example`, so they are tried on every run, even on a fresh computer. On GitHub (CI is set),
+  Hypothesis's built-in "ci" profile makes the random paths the same on every run.
+- **Other options:** Only hand-written examples (I only test what I think of; I had not thought of a
+  NUL); strip the dot like Windows does (then Kairo silently changes what the AI asked for, while
+  everywhere else the rule is "refuse with a reason"); leave it (a name that does not exist yet, like
+  `token.json.`, would let Windows create `token.json`).
+- **Why:** Windows silently drops a dot or space at the end of a name. For folders that exist,
+  `resolve()` already asks Windows for the real name, so `kairo.\config.py` was refused as "part of Kairo
+  itself" (checked by hand first). But for a name that does not exist yet, Python keeps the dot and Windows
+  does not: Kairo checked one name and Windows would use another. Small, but the gate must check exactly
+  what Windows uses. On its first run Hypothesis found both problems: `'0.'` (Kairo checked `root\0.`,
+  Windows opens `root\0`) and `'\x00'`, which made `check_path` crash with a plain ValueError instead of
+  refusing. The gate itself held: no random path left the root, and no blocked folder opened up.
+- **Trade-off:** A file whose name really ends with a dot (only made with special tools) cannot be
+  reached. The property tests add about 9 seconds per run, because each path asks the real disk.
+
+### D-51: ruff and pyright check the code on every push (2026-12-05)
+- **Decision:** Two more checks in GitHub Actions, next to the tests: `ruff check .` (a linter: likely
+  bugs and messy code, in under a second) and `pyright` (a type checker: wrong types, values that may be
+  None). ruff runs with its own default rules and no settings; the exact version is locked in `uv.lock`.
+  pyright runs in its "standard" mode on `agent/`, `servers/` and `config.py` (the `include` list in
+  pyproject.toml). `interfaces/` (51 errors, mostly strict tkinter types) and `tests/` (166 errors, mostly
+  fakes) join the list later, one folder at a time; the list only grows. Each check runs even when an
+  earlier check failed, so one red run shows every problem. Locally: `uv run ruff check .`, `uv run pyright`.
+- **Other options:** mypy (I measured it: 270 errors in 38 files, 21 of them only "this library has no
+  type information", for psutil, winrt and others; it also needs extra settings because Kairo's folders
+  have no `__init__.py`); pyright on everything at once (224 errors: one huge, risky change, mostly in
+  tests); flake8, isort and black (three tools instead of one fast one); my own hand-picked ruff rules.
+- **Why:** pyright is the engine inside VS Code's Pylance, so the red lines in my editor are the same
+  errors CI reports. It found one real gap: `app_windows.py` could pass a NULL pointer from Windows to
+  `wstring_at`. The other 6 errors in `servers/` were things pyright cannot follow (a flag that guards an
+  optional import, an untyped `re.findall`); each now has a fix or a one-line ignore with its reason.
+  ruff found 61 small issues: it fixed 47 itself (import order, unused `noqa` comments) and I fixed 14
+  by hand. Locking ruff's version matters: ruff 0.17 changed its default rules, which is why my old
+  `# noqa: E402` comments were suddenly "unused". An unlocked linter can turn CI red with no change of mine.
+- **Trade-off:** Most of Kairo is not type checked yet (`interfaces/` and `tests/`). VS Code will show
+  pyright's errors in those files when I open them. CI takes about a minute longer. `pyright[nodejs]`
+  brings its own Node (about 40 MB), so no separate Node install is needed and nothing downloads at run time.
+
+### D-50: New build order: my own agent loop before the rest of voice (2026-12-05)
+- **Decision:** After build step 4 (Phase 1, rest), the order is: `uninstall_app` with a card (my choice
+  after "Kairo can't uninstall Grammarly"; it gets its own decision when built, because it changes D-35),
+  then "Kairo stop" by voice, then Phase 2 (my own agent loop), and only then the rest of voice (PIN
+  approval, a natural local voice, the first sentence within 2 s).
+- **Other options:** Keep the old order (all of voice first); jump to the agent loop now and leave step 4
+  unfinished.
+- **Why:** My first goal is to understand the agent loop, and Claude Code still does that part for me.
+  It is the biggest gap in my interview story. Most of voice is done already. "Kairo stop" stays early
+  because it is the kill switch (safety) and it is small.
+- **Trade-off:** Approving by voice PIN and a natural voice come later; calls keep Windows' voices for now.
+
+### D-49: GitHub Actions runs every test on a clean Windows computer after each push (2026-12-02)
+- **Decision:** `.github/workflows/tests.yml` runs `uv run pytest` on GitHub's `windows-latest` computer after
+  every push to main, every pull request, and from a button on the Actions tab. It installs exactly what
+  `uv.lock` says (`--locked`), but skips the 3 NVIDIA packages (about 1 GB, only for my GPU). Tests that need my
+  mic, speakers, Whisper models or Windows OCR already skip themselves there; `-ra` lists each skip and why.
+  The two ready-made steps (checkout, setup-uv) are pinned to one exact commit, the job may only read the repo,
+  and it stops after 20 minutes. Free, because the repo is public.
+- **Other options:** Ubuntu (faster, but Kairo is Windows-only: junctions, the Recycle Bin, WinRT); a matrix of
+  Python versions (Kairo targets 3.12 only); actions pinned by tag like `@v7` (a tag can be moved to other code,
+  as happened to tj-actions/changed-files in March 2025); running ruff and a type checker too (next, Module 4).
+- **Why:** "Works on my laptop" is not proof. A clean computer shows what my laptop hides. The first rehearsal
+  (a fresh copy, outside my Desktop) failed 5 tests that only passed because Kairo lives at `~\Desktop\kairo`
+  and has a `sandbox/` folder that git never saves. It also caught a flaky test that was a real kill-switch
+  bug (K-14, DEVLOG 2026-12-02).
+- **Trade-off:** About 5 minutes per run. Tests that need real hardware still only run on my laptop, so CI
+  proves the logic, not the mic or the GPU. A pinned commit never updates itself: I bump it by hand.
+
 ### D-48: Kairo opens and scrolls chats in apps like WhatsApp Web (2026-12-02)
 - **Decision:** Three changes in the extension's page script (page.js 11, extension 0.7.5). (1) An "entry" is a row
   of an app's list (ARIA role row, gridcell, listitem or treeitem, inside a grid, list, listbox or tree): a chat in

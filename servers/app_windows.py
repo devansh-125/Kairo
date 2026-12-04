@@ -101,7 +101,7 @@ def description(path: str) -> str:
         languages.insert(0, f"{language:04x}{codepage:04x}")
     for code in languages:
         if version.VerQueryValueW(data, f"\\StringFileInfo\\{code}\\FileDescription", ctypes.byref(pointer),
-                                  ctypes.byref(length)) and length.value:
+                                  ctypes.byref(length)) and length.value and pointer.value:  # never read a NULL pointer
             return ctypes.wstring_at(pointer.value, length.value).rstrip("\x00").strip()
     return ""
 

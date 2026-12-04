@@ -29,8 +29,9 @@ the laptop without a rule allowing it, and it can never change its own safety ru
   Claude Code on my Pro plan, locked down (D-15).
   706 automated tests.
 - **Ahead of plan:** most of Phase 7 (voice) and the panel (D-17 to D-21).
-- **Next:** the rest of build step 4 (bank cleanup, GitHub Actions, `real_requests.md`), then the voice
-  rest (step 5). Safety core leftovers: secrets into Credential Manager comes with the first real
+- **Next (D-50, 2026-12-05):** `uninstall_app` with a card, then "Kairo stop" by voice, and my own agent
+  loop (Phase 2), before the voice rest. No bank server (D-53). Safety core leftovers:
+  secrets into Credential Manager comes with the first real
   secret (Telegram); more prompt-injection tests with each new kind of untrusted content.
 - **Decided early:** the browser (Phase 10) will be Kairo's own server on the Playwright library,
   not Microsoft's ready-made Playwright MCP, so every click goes through Kairo's rules (D-30).
@@ -56,7 +57,7 @@ the laptop without a rule allowing it, and it can never change its own safety ru
 |---|---|---|
 | U1 | "Organize my Downloads folder by file type" | files |
 | U2 | "Find the PDF about DBMS I downloaded last week" | files, memory |
-| U3 | "How much did I spend on food in October?" | bank |
+| U3 | ~~"How much did I spend on food in October?"~~ Dropped: no bank server in Kairo (D-53) | — |
 | U4 | "My laptop is slow. Why?" | system |
 | U5 | "Every morning at 8, send me a summary on Telegram" | scheduler, telegram, calendar, email |
 | U6 | "Run my project's tests and tell me what failed" | system |
@@ -78,7 +79,7 @@ Layer 5  Interfaces      desktop panel (chat, call screen, activity), terminal, 
 Layer 4  Behaviour       (measured by evals)
 Layer 3  Agent core      brain (Claude Code or my own loop), planner, memory, profile,
                          alerts, safety, logs
-Layer 2  MCP servers     files, system, desktop, bank, calendar, email,
+Layer 2  MCP servers     files, system, desktop, calendar, email,
                          screen, web, browser
 Layer 1  Functions       small Python functions inside each tool
 ```
@@ -115,7 +116,6 @@ kairo/
 │   ├── system_logic.py    # ✅ + system_server.py (battery, CPU/memory, top, disk)
 │   ├── desktop_logic.py   # ✅ + desktop_server.py (open apps from a fixed list, volume, media keys, lock; D-33;
 │   │                      #    show a folder in File Explorer, open safe files; D-34)
-│   ├── bank_server.py
 │   ├── screen_server.py   # (Phase 10) screenshot when I ask
 │   ├── web_server.py      # (Phase 10) search, read a page
 │   ├── browser_server.py  # my own Chrome through the Kairo extension (D-36, D-37); + browser_logic,
@@ -332,15 +332,17 @@ and nothing that changes or sends anything is built before it.
 | 1 | Phase 0: setup | ✅ done |
 | 2 | Phase 1, read side: path safety, files (incl. read_file and view_image, D-29), system, log, panel | ✅ done |
 | 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run (✅ D-25), delete anywhere with my OK (✅ D-27), big deletes as one approval (✅ D-28), kill switch (✅ D-31), bulk limit for WRITE tools (✅ D-32) | ✅ done (keyring with the first secret) |
-| 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), bank cleanup, GitHub Actions, `real_requests.md` | ▶ **in progress** |
-| 5 | Phase 7, rest: natural local voice (Kokoro), "Hey Kairo" wake word, "Kairo stop", PIN approval | most of voice ✅ done early |
-| 6 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
-| 7 | Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), screen, web search next | ▶ browser done |
-| 8 | Phase 4: memory and profile | |
-| 9 | Phase 5: evals | |
-| 10 | Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
-| 11 | Phase 8: frameworks | |
-| 12 | Phase 9: ship it | |
+| 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), GitHub Actions (✅ D-49: written and rehearsed, first run on the next push), ruff and pyright in CI (✅ D-51), property tests for the path gate (✅ D-52), `real_requests.md` (✅ started). No bank server (D-53) | ✅ done (GitHub's first run comes with the next push) |
+| 5 | `uninstall_app` with a card (D-50: my choice, it changes D-35) | next |
+| 6 | "Kairo stop" by voice (the kill switch, D-31) | |
+| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
+| 8 | Phase 7, rest: PIN approval, natural local voice (Kokoro), first sentence within 2 s. The wake word is ✅ done (D-45) | most of voice ✅ done early |
+| 9 | Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), screen, web search next | ▶ browser done |
+| 10 | Phase 4: memory and profile | |
+| 11 | Phase 5: evals | |
+| 12 | Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
+| 13 | Phase 8: frameworks | |
+| 14 | Phase 9: ship it | |
 
 ### Phase 0 — Setup (Week 1)
 - Git repo, uv project, folder structure, this plan, CLAUDE.md.
@@ -355,7 +357,7 @@ and nothing that changes or sends anything is built before it.
 - ✅ `system_server`: cpu_memory_usage, top_processes, battery, disk_space (D-22).
 - ✅ `desktop_server`: open_app (fixed list of apps in config.py), set_volume,
   media_control, lock_screen (D-33).
-- `bank_server`: clean up my existing server, add tests.
+- No `bank_server`: my bank MCP server stays outside Kairo and is never connected (D-53).
 - All servers use stdio only.
 - ✅ Activity log: every tool call writes one line to `logs/activity.jsonl`
   (time, tool, path, result). No secrets or file contents.
@@ -378,7 +380,7 @@ and nothing that changes or sends anything is built before it.
 - Max step limit, token budget, daily cost cap, retry on tool failure,
   step-by-step logs.
 - Run 10 requests from `evals/real_requests.md` as a first small eval.
-- **Done when:** use cases U1, U3, U4, U9 work from the terminal.
+- **Done when:** use cases U1, U4, U9 work from the terminal (U3 was dropped, D-53).
 
 ### Phase 3 — Safety (Week 8) — in progress (build order step 3)
 - ✅ Undo journal and delete/undo: Recycle Bin first, Kairo's 24-hour trash as the
@@ -429,7 +431,7 @@ and nothing that changes or sends anything is built before it.
   simple commands (battery, volume, open app).
 - **Done when:** U5, U8 and U10 work every day for one week.
 
-### Phase 7 — Voice (Weeks 15–16) — mostly done early, rest is build order step 5
+### Phase 7 — Voice (Weeks 15–16) — mostly done early; "Kairo stop" is build order step 6, the rest step 8
 - ✅ Push-to-talk (Voice mode) and hands-free Call mode (D-18, D-19).
 - ✅ Barge-in that ignores Kairo's own echo (D-21). Still to do: start speaking
   within 2 seconds by streaming the answer sentence by sentence.
@@ -451,7 +453,7 @@ and nothing that changes or sends anything is built before it.
 - README with architecture diagram, demo video, eval results table.
 - **Done when:** README shows real numbers and a 2-minute demo.
 
-### Phase 10 — Jarvis senses: screen, web, browser (new, build order step 7)
+### Phase 10 — Jarvis senses: screen, web, browser (new, build order step 9)
 - `screen_server`: take_screenshot only when I ask; the brain looks at it
   ("what's this error?"). Rules in section 7 "Screen". It reuses `image_logic.py`, so a
   screenshot gets the same OCR secret check as `view_image` (D-29).

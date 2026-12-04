@@ -14,14 +14,29 @@ import types
 import wave
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Self
 
 import numpy as np
 import pytest
 
 from interfaces import voice
 from interfaces.voice import (
-    CHUNK_SAMPLES, MODEL_MISSING, Microphone, Playback, Recorder, SpeechDetector, Speaker, Transcriber,
-    VoiceError, VoiceSession, clean_transcript, is_echo, is_stop_phrase, loudness_per_chunk, read_wav, rms,
+    CHUNK_SAMPLES,
+    MODEL_MISSING,
+    Microphone,
+    Playback,
+    Recorder,
+    Speaker,
+    SpeechDetector,
+    Transcriber,
+    VoiceError,
+    VoiceSession,
+    clean_transcript,
+    is_echo,
+    is_stop_phrase,
+    loudness_per_chunk,
+    read_wav,
+    rms,
     speakable,
 )
 
@@ -767,7 +782,7 @@ def test_a_hanging_gpu_never_hangs_the_call(monkeypatch: pytest.MonkeyPatch) -> 
         release.wait(10)
         raise RuntimeError("never ready")
 
-    monkeypatch.setattr(voice, "use_nvidia_runtime", lambda: [])
+    monkeypatch.setattr(voice, "use_nvidia_runtime", list)
     monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
     monkeypatch.setattr(faster_whisper, "WhisperModel", hangs)
     monkeypatch.setattr(voice, "GPU_START_SECONDS", 0.2)
@@ -891,7 +906,7 @@ class FakeLoopback:
     def __init__(self, fail_after: int = 0) -> None:
         self.reads, self.fail_after = 0, fail_after
 
-    def __enter__(self) -> "FakeLoopback":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *problem: object) -> None:
@@ -1064,7 +1079,8 @@ def test_the_speakers_can_be_heard_whatever_loaded_first() -> None:
     only in the main thread, DEVLOG 2026-12-02). Each speakers' thread now switches COM on itself.
     Real speakers, in a fresh Python (the order of loading matters); nothing is kept."""
     done = subprocess.run([sys.executable, "-c", SPEAKERS_AFTER_SOUNDDEVICE], capture_output=True, text=True,
-                          cwd=Path(voice.__file__).resolve().parent.parent, timeout=60)
+                          cwd=Path(voice.__file__).resolve().parent.parent, timeout=60,
+                          check=False)  # the test reads the answer itself, below
     if done.stdout.strip() == "no speakers":
         pytest.skip("this PC has no speakers")
     assert done.stdout.strip() == "heard the speakers", done.stderr[-500:]

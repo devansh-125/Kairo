@@ -24,10 +24,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from agent import approvals, killswitch, taint, typing_actions
-from config import ALLOWED_ROOTS, APPS, APPROVAL_MINUTES
+from config import ALLOWED_ROOTS, APPROVAL_MINUTES, APPS
 from servers import app_windows, chrome_window
 from servers.path_safety import check_path
 
@@ -58,8 +58,6 @@ SAFE_TO_OPEN = {
     "video": (".mp4", ".mkv", ".mov", ".avi", ".wmv", ".webm"),
 }
 OPENABLE = frozenset(ending for endings in SAFE_TO_OPEN.values() for ending in endings)
-
-Result = TypeVar("Result")
 
 
 class DesktopToolError(ValueError):
@@ -289,8 +287,8 @@ def _find_window(to: str, windows: list[app_windows.AppWindow]) -> tuple[app_win
         if len(windows) < 2:
             raise DesktopToolError("There is no other window to go back to.")
         return windows[1], 1
-    words = [WINDOW_ALIASES.get(word, word) for word in re.findall(r"\w+", wanted)
-             if word not in WINDOW_NOISE and len(word) > 1]
+    found: list[str] = re.findall(r"\w+", wanted)
+    words = [WINDOW_ALIASES.get(word, word) for word in found if word not in WINDOW_NOISE and len(word) > 1]
     scores = [sum(word in f"{window.app} {window.title}".lower() for word in words) for window in windows]
     best = max(scores, default=0)
     if best == 0:
@@ -310,7 +308,7 @@ def _why_a_card(text: str, enter: bool, request: str, session: str | None) -> st
     return ""
 
 
-def _with_speakers(job: Callable[[Any], Result]) -> Result:
+def _with_speakers[Result](job: Callable[[Any], Result]) -> Result:
     """Run one job on the speakers' volume control. Windows' audio (COM) must be set up in the thread
     that uses it, and MCP runs tools in worker threads, so the job gets a fresh thread of its own."""
     def in_own_thread() -> Result:

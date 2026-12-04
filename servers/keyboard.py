@@ -17,10 +17,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import urlsplit
-
-Result = TypeVar("Result")
 
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0002, 0x0004
@@ -149,7 +147,7 @@ def _send(records: list[Input]) -> None:
 # ---------- UI Automation ----------
 
 
-def _with_automation(job: Callable[[Any, Any], Result]) -> Result:
+def _with_automation[Result](job: Callable[[Any, Any], Result]) -> Result:
     """Run one job with UI Automation, in a fresh thread with COM switched on (MCP runs tools in worker threads)."""
     def in_own_thread() -> Result:
         import comtypes

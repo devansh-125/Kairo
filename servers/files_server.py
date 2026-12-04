@@ -21,13 +21,21 @@ from typing import Any, TypedDict
 # Add the kairo folder, so "import config" and "from servers import ..." work.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
-from mcp_types import TextContent  # noqa: E402
+from mcp.server.mcpserver import Image, MCPServer
+from mcp_types import TextContent
 
-from agent import taint  # noqa: E402
-from servers import files_logic  # noqa: E402
-from servers.tool_runner import (  # noqa: E402
-    DANGEROUS, DANGEROUS_LEVEL, READ, READ_LEVEL, WRITE, WRITE_LEVEL, option_from, question_reader, run_tool,
+from agent import taint
+from servers import files_logic
+from servers.tool_runner import (
+    DANGEROUS,
+    DANGEROUS_LEVEL,
+    READ,
+    READ_LEVEL,
+    WRITE,
+    WRITE_LEVEL,
+    option_from,
+    question_reader,
+    run_tool,
 )
 
 SERVER_NAME = "kairo-files"

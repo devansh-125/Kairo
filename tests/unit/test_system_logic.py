@@ -11,7 +11,15 @@ import psutil
 import pytest
 
 from servers import system_logic
-from servers.system_logic import GB, MB, SystemToolError, battery, cpu_memory_usage, disk_space, top_processes
+from servers.system_logic import (
+    GB,
+    MB,
+    SystemToolError,
+    battery,
+    cpu_memory_usage,
+    disk_space,
+    top_processes,
+)
 
 Battery = namedtuple("Battery", "percent secsleft power_plugged")
 Memory = namedtuple("Memory", "total available percent")

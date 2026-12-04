@@ -711,3 +711,52 @@ What I did. What broke. What I learned. What is next.
   Now, if a smooth scroll stops short, Kairo jumps the rest at once, and the answer says how many pixels moved.
   Each of these needed a new page.js version (6 to 11) so Chrome would load it: D-42's version check reloaded
   the extension by itself every time.
+
+## 2026-12-02 (night: GitHub Actions, and a kill switch that could fail; D-49)
+- **Before pushing the workflow, I rehearsed it:** a fresh `git clone` in another folder, then the exact two
+  commands from tests.yml. 1046 tests passed on my real folder; the fresh copy failed 6.
+- **5 tests only passed on MY laptop.** They expected Kairo at `~\Desktop\kairo` (the Desktop "holds part of
+  Kairo", the panel shows `~\Desktop\kairo\sandbox`), or used `sandbox/`, which is in .gitignore, so a fresh
+  copy does not have it. On GitHub, Kairo lives at `D:\a\Kairo\Kairo`. The tests now check the same rules
+  against wherever Kairo really is. None was weakened: the Desktop is still checked, just without assuming why.
+- **The 6th failed only sometimes, and it was a real bug.** `PermissionError: Access is denied` while writing
+  `stop.json`. The kill switch writes a new file, then renames it over the old one (so nobody reads half a
+  file). But on Windows a file that is open cannot be replaced, and the wake listener reads `stop.json` many
+  times a second. If I pressed Stop at that exact moment, the press crashed and Kairo was NOT stopped. Rare, but
+  a kill switch that sometimes fails is the worst kind of bug. K-14 now reproduces it every time (it holds the
+  file open for 0.2 s), and the fix tries again for up to 1 second, then raises: never silently lost (K-16).
+- **Lesson:** a flaky test is a message, not noise. "It passed when I ran it again" would have hidden this.
+  And a clean computer finds what my own laptop hides.
+
+## 2026-12-05 (ruff, pyright and Hypothesis; D-51, D-52)
+- **Measured before choosing.** I ran ruff, mypy and pyright once on the real code before adding any of
+  them. ruff: 61 findings. mypy: 270 errors, and it stopped at first because Kairo's folders have no
+  `__init__.py` (it saw `browser_actions` twice under two names). pyright: 224 errors, 166 of them in tests
+  and 0 in `agent/`. So pyright checks `agent/`, `servers/` and `config.py` now, and the rest joins later.
+- **A linter update can change the rules.** My `# noqa: E402` comments were suddenly "unused": ruff 0.17
+  has a new default rule set. `uv.lock` now pins ruff's exact version, so CI only changes when I change it.
+- **A wrong guess from ruff's output.** I removed `# noqa: BLE001` from two `except Exception:` lines,
+  thinking it was one of the unused ones. ruff then reported BLE001 there: those comments were doing their
+  job. Each line now names both rules it allows (BLE001 and S110/S112), with the reason.
+- **Hypothesis found two real problems on its first run.** I had written the rule "Windows reads the
+  answer the same way Kairo checked it" (PS-23). It failed with `'0.'`: Kairo checked `root\0.`, but
+  Windows drops a dot at the end of a name and opens `root\0`. And the rule "any text gets an answer, never
+  a crash" (PS-21) failed with `'\x00'`: a NUL character made `check_path` crash with a plain ValueError
+  from deep inside Python, instead of refusing. I had never thought of either. Both are refused now, with
+  a clear reason, and pinned with `@example`, so a fresh computer (CI) tries them too.
+- **Checked by hand first:** does a trailing dot get past the blocked areas? `kairo.\config.py` and
+  `C:\Windows.\System32\x.dll` were already refused, because `resolve()` asks Windows for the real name of
+  folders that exist. Only names that do not exist yet kept their dot, like `D:\proj\token.json.`.
+- **A slow first run that was not real.** The first green run of the property tests took 109 s, the next
+  ones 11 s. One `resolve()` costs about 0.7 ms. The first run paid a one-time cost (most likely the
+  antivirus looking at new temporary folders); measuring again stopped me from cutting the tests down.
+- **Lesson:** a property test finds the inputs I did not think of. Write the rule, let the tool search,
+  then pin what it finds as a normal example.
+- **Open issue, found while checking the exit code:** `uv run pytest` prints "1061 passed", then Python
+  crashes on the way out with `0xC0000409` (PowerShell shows exit code 9 or -1073740791). I split the suite
+  until one test was left: WK-14, the one that loads the real Whisper model. A script that only loads
+  Whisper and quits crashes the same way, even after deleting the model first, so it is not the tests and
+  not today's changes (ruff only re-wrapped those imports). Most likely the GPU libraries (CTranslate2,
+  CUDA) unload in a bad order at exit; not proven yet. GitHub is not affected: WK-14 skips itself there,
+  because the model is not downloaded. Next: try Whisper on the CPU, or a newer CTranslate2.
+  **Lesson:** "all passed" is not the same as "exit code 0". CI only looks at the exit code.

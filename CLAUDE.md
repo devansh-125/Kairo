@@ -186,6 +186,8 @@ So: **teach me, do not just do it for me.**
 - Download the speech model once: `uv run python -m interfaces.voice --download`
 - Test the microphone: `uv run python -m interfaces.voice --test`
 - Run tests: `uv run pytest`
+- Lint: `uv run ruff check .` (add `--fix` to let ruff fix the simple ones)
+- Type check: `uv run pyright` (the folders in pyproject.toml's `[tool.pyright]`, D-51)
 - Inspect an MCP server: `uv run mcp dev servers/files_server.py`
   (or `servers/system_server.py`, `servers/desktop_server.py`, `servers/browser_server.py`)
 - Set up the Chrome extension's bridge once: `uv run python -m servers.browser_setup`

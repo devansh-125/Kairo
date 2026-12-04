@@ -47,6 +47,8 @@ def test_kairo_and_my_main_folders_stay_protected() -> None:
     with pytest.raises(PathNotAllowedError, match="part of Kairo itself"):
         delete(str(PROJECT_ROOT), dry_run=True)
     with pytest.raises(TrashError, match="holds part of Kairo"):
+        delete(str(PROJECT_ROOT.parent), dry_run=True)  # my Desktop; D:\a\Kairo on GitHub's computer (D-49)
+    with pytest.raises(TrashError, match="holds part of Kairo|main Windows folders"):
         delete(str(Path.home() / "Desktop"), dry_run=True)
     for main_folder in ("Documents", "Downloads"):
         with pytest.raises(TrashError, match="main Windows folders"):

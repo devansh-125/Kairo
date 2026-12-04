@@ -27,7 +27,11 @@ from PIL import Image, ImageDraw, ImageOps
 from servers.secret_text import HIDDEN, secret_spans
 
 try:  # Windows' own text recognition, through pywinrt. If it is missing, pictures are refused.
-    from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.graphics.imaging import (
+        BitmapAlphaMode,
+        BitmapPixelFormat,
+        SoftwareBitmap,
+    )
     from winrt.windows.media.ocr import OcrEngine
     from winrt.windows.storage.streams import DataWriter
     HAVE_WINDOWS_OCR = True
@@ -116,7 +120,8 @@ def windows_ocr(picture: Image.Image) -> list[list[Word]]:
     """The words in a picture, line by line, read by Windows' built-in OCR on this laptop."""
     if not HAVE_WINDOWS_OCR:
         raise ImageToolError(NO_OCR.format(why="the Windows OCR package is missing"))
-    engine = OcrEngine.try_create_from_user_profile_languages()
+    # pyright cannot follow the HAVE_WINDOWS_OCR flag: past the check above, the winrt names exist.
+    engine = OcrEngine.try_create_from_user_profile_languages()  # pyright: ignore[reportPossiblyUnboundVariable]
     if engine is None:
         raise ImageToolError(NO_OCR.format(why="no OCR language is installed"))
     try:
@@ -206,11 +211,14 @@ def _shrunk(picture: Image.Image, max_side: int) -> Image.Image:
 
 
 def _windows_bitmap(picture: Image.Image) -> Any:
-    """The picture in the format Windows OCR reads (a SoftwareBitmap of RGBA pixels)."""
+    """The picture in the format Windows OCR reads (a SoftwareBitmap of RGBA pixels).
+    Only called by windows_ocr(), after its HAVE_WINDOWS_OCR check, so the winrt names exist."""
     rgba = picture.convert("RGBA")
-    writer = DataWriter()
+    writer = DataWriter()  # pyright: ignore[reportPossiblyUnboundVariable]
     writer.write_bytes(rgba.tobytes())
-    bitmap = SoftwareBitmap(BitmapPixelFormat.RGBA8, rgba.width, rgba.height, BitmapAlphaMode.STRAIGHT)
+    bitmap = SoftwareBitmap(  # pyright: ignore[reportPossiblyUnboundVariable]
+        BitmapPixelFormat.RGBA8, rgba.width, rgba.height,  # pyright: ignore[reportPossiblyUnboundVariable]
+        BitmapAlphaMode.STRAIGHT)  # pyright: ignore[reportPossiblyUnboundVariable]
     bitmap.copy_from_buffer(writer.detach_buffer())
     return bitmap
 

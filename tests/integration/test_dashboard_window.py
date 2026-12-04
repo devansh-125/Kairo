@@ -776,7 +776,7 @@ def test_wake_up_kairo_calls_in_the_background_and_asks_what_followed(root: tk.T
 
 def test_if_the_panel_is_open_the_call_shows_there_but_never_pinned_on_top(root: tk.Toplevel) -> None:
     """WK-13"""
-    app, fake, _ = wake_app(root, [], [])
+    app, _fake, _ = wake_app(root, [], [])
     app.show_panel()
     app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
     assert root.state() != "withdrawn" and app.call_view.winfo_manager() == "pack" and not on_top(root)
@@ -787,7 +787,7 @@ def test_an_approval_in_a_background_call_comes_to_the_front_for_a_moment(
     """WK-13, D-25: a card needs my click, so the panel comes above every window, then lets go (it stays in
     front until I click elsewhere, and Kairo can bring Chrome forward again)."""
     monkeypatch.setattr(desktop_app, "FRONT_MS", 50)
-    app, fake, _ = wake_app(root, [], [])
+    app, _fake, _ = wake_app(root, [], [])
     app.wake_up(np.zeros(SAMPLE_RATE, dtype=np.float32))
     assert root.state() == "withdrawn"
     app.chat.show_approval(approvals.create("delete", {"paths": ["Docs/notes.txt"]}))

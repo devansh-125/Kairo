@@ -122,7 +122,7 @@ This is THE core idea of agents. Learn it without any framework.
 - Claude builds a "hello" MCP server with one tool: `greet(name)`.
 - Open it in the MCP Inspector. Call it by hand.
 - Connect it to Claude Code and ask Claude to use it.
-- Claude explains your bank MCP server line by line, then you explain it back.
+- Claude explains one of Kairo's own MCP servers (`system_server`) line by line, then you explain it back.
 - **Change and predict:** change the type hint of `name` from `str` to `int`.
   Predict what the MCP Inspector will show for the input, then check.
 
@@ -131,7 +131,7 @@ This is THE core idea of agents. Learn it without any framework.
 2. `files_server`: `list_folder` → `file_info` → `search_files` → `move_file`
 3. `system_server`: `cpu_memory_usage` → `disk_space` → `top_processes` → `battery`
 4. `desktop_server`: `open_app` (fixed list of apps) → `set_volume` → `media_play_pause` → `lock_screen`
-5. Clean up `bank_server`
+5. ~~Clean up `bank_server`~~ Dropped: my bank server stays outside Kairo (D-53)
 6. Start `evals/real_requests.md`: write down every real request you give Kairo.
 
 All servers use stdio only. Never open a network port.
@@ -202,7 +202,7 @@ All servers use stdio only. Never open a network port.
   providers and use a fake model in tests.
 - `agent/planner.py`: plan first, then act, for big tasks.
 - Daily cost cap.
-- Use cases U1, U3, U4, U9 working from the terminal.
+- Use cases U1, U4, U9 working from the terminal (U3 was dropped: no bank server, D-53).
 - Run 10 requests from `evals/real_requests.md` as your first small eval.
 
 **Check yourself**

@@ -4,7 +4,15 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 
-from interfaces.dashboard import LogReader, access_lines, describe_event, parse_lines, status_line, today_counts
+from config import SANDBOX
+from interfaces.dashboard import (
+    LogReader,
+    access_lines,
+    describe_event,
+    parse_lines,
+    status_line,
+    today_counts,
+)
 
 NOW = datetime(2026, 11, 24, 15, 0, 0)
 
@@ -149,5 +157,7 @@ def test_access_comes_from_config() -> None:
     lines = dict(access_lines())
     assert lines["Can look in"] == "C:\\   D:\\"
     assert lines["Can delete"] == "C:\\   D:\\   (only after your OK)"  # D-27
-    assert lines["Can change"] == "~\\Desktop\\kairo\\sandbox   ~\\Desktop   (without asking)"  # D-26
+    # D-26. On GitHub's computer Kairo is not in my home folder, so its sandbox is shown in full (D-49).
+    sandbox = "~\\Desktop\\kairo\\sandbox" if SANDBOX == Path.home() / "Desktop" / "kairo" / "sandbox" else str(SANDBOX)
+    assert lines["Can change"] == f"{sandbox}   ~\\Desktop   (without asking)"
     assert "secrets" in lines["Always blocked"]

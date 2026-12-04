@@ -10,7 +10,7 @@ after I click Approve. Everything it changes can be undone.
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)
 ![MCP](https://img.shields.io/badge/built%20on-MCP-6366f1)
-![pytest](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)
+[![Tests](https://github.com/devansh-125/Kairo/actions/workflows/tests.yml/badge.svg)](https://github.com/devansh-125/Kairo/actions/workflows/tests.yml)
 
 > **Status (Nov 2026):** active learning project. **22 tools** in **3 MCP servers**, **567 automated
 > tests**, and **35 written design decisions**.
@@ -132,11 +132,15 @@ Real problems I hit and how I fixed them, from [DEVLOG.md](docs/DEVLOG.md):
 
 ## Testing
 
-- **567 automated tests** (pytest):
+- **1,061 automated tests** (pytest):
   - unit tests for the plain logic;
+  - property tests (Hypothesis) that throw about 3,500 random paths at the path safety gate on every
+    run; on their first run they found two real problems (D-52);
   - integration tests that talk to each MCP server through a real MCP client, both in memory and as
     a real stdio process;
   - window tests that build the real Tk panel with a fake brain and a fake microphone.
+- **On every push**, GitHub Actions runs the linter (ruff), the type checker (pyright) and every test on
+  a clean Windows computer (D-49, D-51).
 - **Tests can never touch my real data.** `tests/conftest.py` replaces the Recycle Bin, the undo
   journal, approvals, the desktop (apps, volume, keys, lock) and the list of installed apps. It
   fails loudly if a test tries to use the real ones.
@@ -186,7 +190,7 @@ config.py     the only settings file
 | File | What is in it |
 |---|---|
 | [PROJECT_PLAN.md](docs/PROJECT_PLAN.md) | Vision, architecture, the full safety model, phases and risks |
-| [DECISIONS.md](docs/DECISIONS.md) | 35 decision records: what I chose, the other options, why, and the trade-off |
+| [DECISIONS.md](docs/DECISIONS.md) | 53 decision records: what I chose, the other options, why, and the trade-off |
 | [DEVLOG.md](docs/DEVLOG.md) | What broke, how I found it, what I learned |
 | [TEST_CASES.md](docs/TEST_CASES.md) | Every test case, with the results of manual checks |
 | [TOOLS.md](docs/TOOLS.md) | Every tool, its permission level and status |
@@ -198,9 +202,12 @@ config.py     the only settings file
 - [x] Voice mode and hands-free Call mode (local Whisper, interrupting by voice, echo cancelling)
 - [x] Safety core: approval tickets, safe delete and undo, two zones, bulk limit, latched kill switch
 - [x] WRITE tools and the desktop server
-- [ ] GitHub Actions on a Windows runner, ruff, a type checker, Hypothesis
+- [x] GitHub Actions on a Windows runner, ruff, a type checker (pyright, on part of the code so far), Hypothesis
+- [x] "Wake up Kairo" wake word, on the laptop's own mic
+- [ ] Uninstall an app, with my approval on a card
+- [ ] "Kairo stop" by voice
 - [ ] My own agent loop, switchable between Claude and a local model (Ollama)
-- [ ] "Hey Kairo" wake word, a natural local voice, approving by voice with a secret PIN
+- [ ] A natural local voice, approving by voice with a secret PIN
 - [ ] Screen, web search and a browser server on Playwright, under the same approval rules
 - [ ] Memory and a profile; evals that measure behaviour
 - [ ] Telegram, calendar and email; alerts that come on their own

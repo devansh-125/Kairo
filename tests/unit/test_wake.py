@@ -18,10 +18,24 @@ import pytest
 
 from agent import killswitch
 from interfaces import voice, wake
-from interfaces.voice import CHUNK_SAMPLES, CHUNK_SECONDS, MODEL_MISSING, SAMPLE_RATE, Transcriber, VoiceError
+from interfaces.voice import (
+    CHUNK_SAMPLES,
+    CHUNK_SECONDS,
+    MODEL_MISSING,
+    SAMPLE_RATE,
+    Transcriber,
+    VoiceError,
+)
 from interfaces.wake import (
-    COMPUTER_CONTAINER, NO_BUILT_IN_MIC, WAKE_MODEL, WakeListener, after_wake, built_in_microphone, sentences,
-    windows_locked, words_after_wake,
+    COMPUTER_CONTAINER,
+    NO_BUILT_IN_MIC,
+    WAKE_MODEL,
+    WakeListener,
+    after_wake,
+    built_in_microphone,
+    sentences,
+    windows_locked,
+    words_after_wake,
 )
 
 VOICE, QUIET = 1.0, 0.0

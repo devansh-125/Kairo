@@ -38,7 +38,14 @@ from config import KILL_SWITCH_KEY, PROJECT_ROOT, WAKE_WORD
 from interfaces.call_view import CallView
 from interfaces.chat_view import ChatView
 from interfaces.dashboard import (
-    COLORS, FONT, ActivityView, LogReader, access_box, apply_style, status_line, ui_scale,
+    COLORS,
+    FONT,
+    ActivityView,
+    LogReader,
+    access_box,
+    apply_style,
+    status_line,
+    ui_scale,
 )
 from interfaces.hotkey import HotkeyListener
 from interfaces.wake import WakeListener, chime

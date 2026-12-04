@@ -20,7 +20,6 @@ from agent.brain import BrainError, LiveBrain, build_command, mcp_config, parse_
 from config import PROJECT_ROOT
 from servers import files_logic, files_server
 
-
 CALL = "0123456789abcdef"
 
 

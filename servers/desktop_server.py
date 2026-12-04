@@ -20,12 +20,18 @@ from typing import Any
 # MCP starts this file directly, so Python only knows the servers/ folder. Add the kairo folder.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver import MCPServer
 
-from agent import taint  # noqa: E402
-from servers import desktop_logic  # noqa: E402
-from servers.tool_runner import (  # noqa: E402
-    READ, READ_LEVEL, WRITE, WRITE_LEVEL, option_from, question_reader, run_tool,
+from agent import taint
+from servers import desktop_logic
+from servers.tool_runner import (
+    READ,
+    READ_LEVEL,
+    WRITE,
+    WRITE_LEVEL,
+    option_from,
+    question_reader,
+    run_tool,
 )
 
 SERVER_NAME = "kairo-desktop"

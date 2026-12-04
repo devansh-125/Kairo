@@ -5,7 +5,7 @@ Every tool Kairo can have, grouped by server. Decided on 2026-11-22 (see D-10).
 How to read the tables:
 - **Level:** READ = only looks. WRITE = changes something, is logged, has `dry_run`.
   DANGEROUS = always asks me first, and shows the `dry_run` result.
-- **v1** = needed for the first version (Phase 1: use cases U1, U3, U4, U9).
+- **v1** = needed for the first version (Phase 1: use cases U1, U4, U9; U3 was dropped, D-53).
   **Wait** = built in a later phase.
 - The **path safety check** is not a tool. It is a hidden function that every
   file tool calls first. It is built before all file tools (test cases PS-01 to PS-09).
@@ -57,15 +57,10 @@ terminal) can, after my click or typed "yes" (D-25). The kill switch is not a to
 | `show_in_explorer` | Opens File Explorer AT a folder, or at a file's folder with the file selected; never opens the file (D-34) | WRITE | 1 | ✅ |
 | `open_file` | Opens a document, picture, song or video in its usual app; only an allow list of types that cannot run code, never programs, scripts, shortcuts, web pages or macro files (D-34) | WRITE | 1 | ✅ |
 
-### bank_server
+### bank_server: dropped (D-53)
 
-| Tool | What it does | Level | Phase | v1? |
-|---|---|---|---|---|
-| `list_transactions` | Transactions for a date range | READ | 1 | v1 |
-| `spending_by_category` | Totals per category, like food in October (U3) | READ | 1 | v1 |
-
-Note: these two names are a first guess. They will be matched to my existing
-bank MCP server when we clean it up.
+Not part of Kairo. My bank MCP server stays separate and is never connected to Kairo,
+so Kairo has no bank tools (the planned `list_transactions` and `spending_by_category` are gone).
 
 ### calendar_server and email_server (our own, required — see D-11)
 
@@ -113,7 +108,7 @@ Windows Credential Manager, never in code and never on my servers.
 | `search_memory` | Finds facts by meaning (U2) | READ | 4 | Wait |
 | `show_profile` / `forget` | Shows or removes what Kairo knows about me | READ / WRITE | 4 | Wait |
 
-**First version: 14 tools** (5 files, 4 system, 3 desktop, 2 bank).
+**First version: 14 tools** (5 files, 4 system, 3 desktop, 2 bank; the 2 bank tools were dropped later, D-53).
 All are READ or WRITE. None is DANGEROUS.
 
 ---

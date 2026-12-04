@@ -16,10 +16,10 @@ from typing import Any
 # Add the kairo folder, so "from servers import ..." works.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver import MCPServer
 
-from servers import system_logic  # noqa: E402
-from servers.tool_runner import READ, READ_LEVEL, run_tool  # noqa: E402
+from servers import system_logic
+from servers.tool_runner import READ, READ_LEVEL, run_tool
 
 SERVER_NAME = "kairo-system"
 
