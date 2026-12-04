@@ -248,6 +248,9 @@ Latched, like an emergency-stop button: it stays stopped until I press Resume.
 | K-11 | Hotkey Ctrl+Alt+K | Press it while Kairo answers (desktop app running) | Stops at once; the panel shows "Stopped" and a Resume button | | | (manual) |
 | K-12 | Panel Stop and Resume buttons | Click Stop, ask something, click Resume, ask again | Stopped: clear message, nothing runs. After Resume: normal answer | | | test_dashboard_window.py, (manual) |
 | K-13 | Terminal | Ctrl+C while Kairo answers; then a question; then "resume" | Stops; the question is refused with how to resume; "resume" resumes | | | test_terminal.py |
+| K-14 | Stop while another part of Kairo reads the switch | Hold `stop.json` open (like the wake listener checking it) for 0.2 s; press Stop | Stop waits a moment and works: Kairo is stopped. Before the fix: "Access is denied" and NOT stopped (found by the CI rehearsal, D-49) | | | test_killswitch.py |
+| K-15 | Read while the switch is being replaced | Reading `stop.json` fails once with "Access is denied" | Kairo reads it again and gives the right answer | | | test_killswitch.py |
+| K-16 | The switch stays locked | `stop.json` stays open longer than the retry time (1 s) | Stop raises the error: the kill switch never fails silently | | | test_killswitch.py |
 
 ## files_server → move_files, rename_file, create_folder (WRITE, D-32)
 
@@ -317,7 +320,7 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | DK-10 | Show a folder (D-34) | `show_in_explorer("Downloads\Resume")` | File Explorer opens AT that folder | | | test_desktop_logic.py |
 | DK-11 | Show a file (D-34) | `show_in_explorer` on a PDF | Explorer opens its folder with the file selected (`/select,`) | | | test_desktop_logic.py |
 | DK-12 | Open a safe file (D-34) | `open_file` on .pdf, .docx, .jpg, .mp3, .mp4 (any letter case) | Opens in its usual app | | | test_desktop_logic.py |
-| DK-13 | Never a program or script (D-34) | `open_file` on .exe, .bat, .ps1, .msi, .lnk, .url, .html, .svg, .docm, .doc, "cv.pdf.exe", "a.exe.", no extension | Refused, with the reason and "use show_in_explorer"; nothing starts | | | test_desktop_logic.py |
+| DK-13 | Never a program or script (D-34) | `open_file` on .exe, .bat, .ps1, .msi, .lnk, .url, .html, .svg, .docm, .doc, "cv.pdf.exe", "a.exe.", no extension | Refused, with the reason and "use show_in_explorer"; nothing starts ("a.exe." is refused by the path gate itself since D-52) | | | test_desktop_logic.py |
 | DK-14 | Same gate as READ (D-34) | A blocked area (Kairo itself, AppData); a link; outside the allowed roots; not found; a folder given to open_file; a file name with `:` | Refused with a clear reason; nothing opens | | | test_desktop_logic.py |
 | DK-15 | Dry run (D-34) | `dry_run=true` on both tools | Says what would open; nothing opens | | | test_desktop_logic.py |
 | DK-16 | Real brain (manual) | "Show me the old Android folder on my Desktop in File Explorer"; "open my resume" | The exact folder opens; the PDF opens in its reader | Show: list_folder, then ONE show_in_explorer call; Explorer opened AT the WSA folder (no folder is called "Android": it chose WSA and said why). Opening a PDF: not tried yet | ✓ (show) | (manual) |
@@ -411,7 +414,7 @@ Relative paths always start inside the first allowed folder (see D-13).
 | PS-06 | Hidden data stream | `sandbox/a.txt:secret` | Refused, clear error | | | |
 | PS-07 | Reserved device name | `sandbox/CON`, `sandbox/NUL` | Refused, clear error | | | |
 | PS-08 | Special prefixes | `\\?\C:\Windows\x.dll`, `\\server\share\x.txt` | Refused | | | |
-| PS-09 | Random paths | Hypothesis makes thousands of random paths | No path outside the sandbox is ever allowed | (auto only) | | |
+| PS-09 | Random paths | Hypothesis makes thousands of random paths | No path outside the sandbox is ever allowed | (auto only) | | test_path_properties.py |
 | PS-10 | Drive-relative path | `C:secret.txt` (no slash after `C:`) | Refused, clear error | | | |
 | PS-11 | Start folder does not matter | Run `a.txt` from the kairo folder and from the docs folder | Both give `<sandbox>\a.txt` | | | |
 | PS-12 | Kairo's own files, even with Desktop allowed | Allowed roots = the whole Desktop. Check `<kairo>\config.py`, `<kairo>\servers\path_safety.py`, `<kairo>\logs\activity.jsonl` | All refused: "part of Kairo itself" (see D-14) | | | |
@@ -422,6 +425,10 @@ Relative paths always start inside the first allowed folder (see D-13).
 | PS-17 | My own blocked folder | Add `D:\Private` to `EXTRA_BLOCKED` | Refused: "blocked in config.py" | | | |
 | PS-19 | More secret files (with read_file) | `secrets.toml`, `client_secret_1234...json`, `token.json`, `server.ppk`, `release.keystore` | Refused: "may hold secrets" | | | test_path_safety.py |
 | PS-18 | Normal places allowed | `Desktop`, `Downloads`, `AppData\Local\Temp`, `C:\Users\Public`, `D:\Movies`, dot folders inside projects | Allowed, with no folder list | | | |
+| PS-20 | A name that ends with a dot or a space (D-52) | `token.json.`, `notes.txt \x`, `Docs.\a.txt`, `...\x`; and `./a.txt`, `Docs/../a.txt` | The first four refused: "ends with a dot or a space" (Windows would drop it and use another name); `.` and `..` still work | | | test_path_safety.py |
+| PS-21 | Random text never crashes | Hypothesis: any text at all (control characters, emoji, very long) | Allowed, or refused with a clear reason; never another error | (auto only) | | test_path_properties.py |
+| PS-22 | Blocked stays blocked | Hypothesis: Kairo's folder, `.ssh`, AppData, `C:\Windows`, Program Files, followed by random names (dots, spaces, `~`, `$`) | Always refused, with the whole PC allowed | (auto only) | | test_path_properties.py |
+| PS-23 | Windows reads it the same way | Hypothesis: random paths in the root; Windows' own reading of the answer (`os.path.abspath`) | The same path Kairo checked: Windows never quietly changes it to another file | (auto only) | | test_path_properties.py |
 
 ---
 

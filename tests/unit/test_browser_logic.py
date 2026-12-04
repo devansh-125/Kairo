@@ -81,7 +81,7 @@ def test_the_same_song_after_reading_a_file_needs_no_card_either(chrome: FakeChr
 def test_profiles(chrome: FakeChrome, monkeypatch: pytest.MonkeyPatch) -> None:
     """BR-01"""
     assert browser_logic.browser_profiles() == {"profiles": ["Personal"]}
-    monkeypatch.setattr(browser_logic.browser_bridge, "profiles", lambda: [])
+    monkeypatch.setattr(browser_logic.browser_bridge, "profiles", list)
     assert "No Chrome profile with the Kairo extension" in browser_logic.browser_profiles()["note"]
     with pytest.raises(BrowserError, match="No connected Chrome profile is called"):
         ask(browser_logic.browser_open, RESULTS, profile="College")

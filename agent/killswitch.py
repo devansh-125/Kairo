@@ -16,9 +16,12 @@ Tests: K-01 to K-13 in TEST_CASES.md.
 
 import json
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from agent import journal
 from agent.activity_log import log_event
@@ -26,6 +29,10 @@ from agent.activity_log import log_event
 # Who may press the switch. Later also "voice" ("Kairo stop") and "telegram" (/stop). Never the AI.
 SWITCHES = ("hotkey", "panel", "terminal")
 SWITCH_NAMES = {"hotkey": "the Ctrl+Alt+K key", "panel": "the Stop button", "terminal": "Ctrl+C in the terminal"}
+# On Windows, a file that another part of Kairo is reading cannot be replaced, and a file in the middle of
+# being replaced cannot be opened: both say "Access is denied" for a few milliseconds. So try again (K-14).
+RETRY_SECONDS = 1.0
+RETRY_PAUSE_SECONDS = 0.01
 
 
 class KillSwitchError(ValueError):
@@ -68,7 +75,7 @@ def resume(by: str) -> State:
 def state() -> State:
     """The switch as it is now. No file means Kairo was never stopped."""
     try:
-        data = json.loads(stop_file().read_text(encoding="utf-8"))
+        data = json.loads(_retry(lambda: stop_file().read_text(encoding="utf-8")))
     except FileNotFoundError:
         return State(stopped=False)
     last_stop = datetime.fromisoformat(data["last_stop"]) if data.get("last_stop") else None
@@ -112,4 +119,17 @@ def _write(new_state: State) -> None:
             "last_stop": new_state.last_stop.isoformat() if new_state.last_stop else None}
     temporary = path.with_name(f"stop.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(temporary, path)
+    _retry(lambda: os.replace(temporary, path))
+
+
+def _retry(action: Callable[[], Any]) -> Any:
+    """Do the action; while Windows says "Access is denied", wait a moment and try again.
+    After RETRY_SECONDS the error is raised, so a press of the switch is never silently lost (K-16)."""
+    give_up_at = time.monotonic() + RETRY_SECONDS
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= give_up_at:
+                raise
+            time.sleep(RETRY_PAUSE_SECONDS)

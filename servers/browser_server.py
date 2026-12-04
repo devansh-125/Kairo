@@ -18,11 +18,19 @@ from typing import Any
 # MCP starts this file directly, so Python only knows the servers/ folder. Add the kairo folder.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver import MCPServer
 
-from servers import browser_logic  # noqa: E402
-from servers.tool_runner import (  # noqa: E402
-    DANGEROUS, DANGEROUS_LEVEL, READ, READ_LEVEL, WRITE, WRITE_LEVEL, option_from, question_reader, run_tool,
+from servers import browser_logic
+from servers.tool_runner import (
+    DANGEROUS,
+    DANGEROUS_LEVEL,
+    READ,
+    READ_LEVEL,
+    WRITE,
+    WRITE_LEVEL,
+    option_from,
+    question_reader,
+    run_tool,
 )
 
 SERVER_NAME = "kairo-browser"

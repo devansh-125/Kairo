@@ -10,6 +10,7 @@ import os
 import secrets
 import struct
 import threading
+from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
 
@@ -121,7 +122,7 @@ def test_kairo_reaches_chrome_through_the_pipe(real_bridge: str) -> None:
 
 def test_a_program_without_kairos_key_is_turned_away(real_bridge: str) -> None:
     """BR-17: a wrong key fails the handshake, and the bridge keeps serving Kairo afterwards."""
-    with pytest.raises(Exception):  # multiprocessing's AuthenticationError
+    with pytest.raises(AuthenticationError):
         Client(real_bridge, family="AF_PIPE", authkey=b"not kairo's key")
     assert browser_bridge.send("", "tabs", {})["echo"] == "tabs"
 
@@ -141,7 +142,7 @@ def test_a_closed_chrome_is_forgotten(real_bridge: str) -> None:
 
 def test_a_program_that_is_not_kairo_is_turned_away_even_with_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """BR-21: pytest has Kairo's key, but it is not Kairo's browser server, panel or terminal."""
-    pipe, stop = start_bridge(monkeypatch)  # the real check, from the caller's process
+    _pipe, stop = start_bridge(monkeypatch)  # the real check, from the caller's process
     try:
         with pytest.raises(BrowserError, match="could not reach Chrome"):
             browser_bridge.send("", "tabs", {}, timeout=2)

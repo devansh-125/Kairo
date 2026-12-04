@@ -1,4 +1,4 @@
-"""Unit tests for agent/killswitch.py and the places that obey it (D-31). Cases K-01 to K-10.
+"""Unit tests for agent/killswitch.py and the places that obey it (D-31). Cases K-01 to K-10, K-14 to K-16.
 
 Every test has its own temporary data folder (tests/conftest.py), so the stop file of one test
 never stops another test, and the real Kairo is never stopped.
@@ -7,6 +7,7 @@ never stops another test, and the real Kairo is never stopped.
 import os
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -62,6 +63,47 @@ def test_resume_and_resume_twice() -> None:
 def test_never_stopped_means_running() -> None:
     assert killswitch.state() == killswitch.State(stopped=False)
     assert killswitch.stopped_since(datetime(2020, 1, 1)) is False
+
+
+# ---------- Another part of Kairo reading the switch at the same moment (K-14 to K-16) ----------
+
+
+def test_stop_works_while_another_part_of_kairo_reads_the_switch() -> None:
+    """K-14: found by the CI rehearsal (D-49). On Windows a file that is open cannot be replaced, so Stop
+    failed with "Access is denied" if the wake listener was reading stop.json at that moment."""
+    killswitch.stop("panel")
+    killswitch.resume("panel")  # stop.json exists now, like on a laptop that was stopped once
+    reader = killswitch.stop_file().open(encoding="utf-8")
+    threading.Timer(0.2, reader.close).start()
+    try:
+        killswitch.stop("hotkey")
+    finally:
+        reader.close()
+    assert killswitch.state().stopped is True
+
+
+def test_a_read_during_a_replace_tries_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """K-15: a file in the middle of being replaced cannot be opened for a moment."""
+    killswitch.stop("panel")
+    real_read = Path.read_text
+    failures = [PermissionError(13, "Access is denied")]
+
+    def read_text(path: Path, *arguments: object, **options: object) -> str:
+        if path == killswitch.stop_file() and failures:
+            raise failures.pop()
+        return real_read(path, *arguments, **options)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert killswitch.state().stopped is True and failures == []
+
+
+def test_a_switch_that_stays_locked_is_never_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """K-16: after the retry time the error is raised, so the press is never silently lost."""
+    monkeypatch.setattr(killswitch, "RETRY_SECONDS", 0.05)
+    killswitch.stop("panel")
+    killswitch.resume("panel")
+    with killswitch.stop_file().open(encoding="utf-8"), pytest.raises(PermissionError):
+        killswitch.stop("hotkey")
 
 
 @pytest.mark.parametrize("by", ["ai", "model", "file", ""])
@@ -176,6 +218,6 @@ def test_an_unexpected_crash_is_logged_with_a_reason(temporary_activity_log: Pat
     def broken_tool() -> dict:
         raise KeyError("speakers")
 
-    with pytest.raises(ToolError, match="unexpected problem \(KeyError: 'speakers'\)"):
+    with pytest.raises(ToolError, match=r"unexpected problem \(KeyError: 'speakers'\)"):
         tool_runner.run_tool("kairo-desktop", broken_tool, "WRITE", lambda result: "ok")
     assert "unexpected problem" in temporary_activity_log.read_text(encoding="utf-8")

@@ -50,7 +50,7 @@ class TypingError(ValueError):
     """Kairo did not type, and the message says why (written for the model and for me)."""
 
 
-class NeedsMyOk(Exception):  # noqa: N818 - it is a question for me, not an error
+class NeedsMyOk(Exception):
     """Nothing was typed: this needs my card first (the reason is the message)."""
 
 

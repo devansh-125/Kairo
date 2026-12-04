@@ -14,7 +14,13 @@ import pytest
 from PIL import Image
 
 from servers import files_logic, image_logic
-from servers.files_logic import FileToolError, file_info, list_folder, read_file, search_files
+from servers.files_logic import (
+    FileToolError,
+    file_info,
+    list_folder,
+    read_file,
+    search_files,
+)
 from servers.image_logic import Word
 from servers.path_safety import PathNotAllowedError
 

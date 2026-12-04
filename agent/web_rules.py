@@ -46,20 +46,20 @@ TWO_PART_ENDINGS = {"co.in", "ac.in", "gov.in", "org.in", "net.in", "edu.in", "r
                     "co.uk", "ac.uk", "org.uk", "com.au", "co.jp", "co.nz", "com.br", "com.sg"}
 
 BUY_WORDS = re.compile(r"\b(buy|buy now|place (your )?order|pay|pay now|proceed to pay|make payment|checkout|"
-                       r"check out|purchase|complete (your )?purchase|confirm (and|&) pay|subscribe (and|&) pay)\b", re.I)
+                       r"check out|purchase|complete (your )?purchase|confirm (and|&) pay|subscribe (and|&) pay)\b", re.IGNORECASE)
 SENSITIVE_WORDS = re.compile(r"\b(send|post|publish|share|tweet|reply|comment|submit|delete|remove|discard|"
                              r"sign in|signin|log ?in|sign up|signup|register|subscribe|unsubscribe|follow|"
                              r"connect|apply|upload|accept|invite|transfer|confirm|save( changes)?|like|"
-                             r"block|report|unfriend|archive|forward)\b", re.I)
+                             r"block|report|unfriend|archive|forward)\b", re.IGNORECASE)
 SECRET_AUTOCOMPLETE = {"current-password", "new-password", "one-time-code", "cc-number", "cc-csc", "cc-exp",
                        "cc-exp-month", "cc-exp-year"}
 SECRET_WORDS = re.compile(r"pass(word|code|phrase)?\b|passwd|\botp\b|one.?time|verification code|security code|"
-                          r"\b2fa\b|\bpin\b|\bcvv\b|\bcvc\b|card ?number|\bupi pin\b|aadhaa?r|captcha", re.I)
+                          r"\b2fa\b|\bpin\b|\bcvv\b|\bcvc\b|card ?number|\bupi pin\b|aadhaa?r|captcha", re.IGNORECASE)
 SEARCH_NAMES = {"q", "query", "search", "search_query", "s", "k", "keyword", "keywords", "text"}
 
 # Addresses that send the browser on to ANOTHER address written inside them (google.com/url?q=...,
 # youtube.com/redirect?q=..., google.com/amp/s/...). Through one, a trusted site could carry text anywhere.
-REDIRECT_PATH = re.compile(r"^/(url|redirect|link|out|away|amp|aclk|imgres|interstitial|goto)\b", re.I)
+REDIRECT_PATH = re.compile(r"^/(url|redirect|link|out|away|amp|aclk|imgres|interstitial|goto)\b", re.IGNORECASE)
 
 
 class WebRuleError(ValueError):
@@ -206,7 +206,7 @@ def _is_ip(host: str) -> bool:
 
 
 def _is_this_laptop_or_home_network(host: str) -> bool:
-    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+    if host == "localhost" or host.endswith((".localhost", ".local")):
         return True
     if not _is_ip(host):
         return False

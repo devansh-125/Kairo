@@ -49,7 +49,7 @@ def no_real_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_real_installed_apps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never depend on what is installed on my laptop (D-35). A test that needs apps gives fakes;
     test_installed_apps.py reads the real lists on purpose, by calling the readers directly."""
-    monkeypatch.setattr(installed_apps, "installed_apps", lambda: [])
+    monkeypatch.setattr(installed_apps, "installed_apps", list)
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ def no_real_chrome(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"A test tried to use the real Chrome with {arguments}")
 
     monkeypatch.setattr(browser_bridge, "send", refuse)
-    monkeypatch.setattr(browser_bridge, "profiles", lambda: [])
+    monkeypatch.setattr(browser_bridge, "profiles", list)
 
 
 @pytest.fixture(autouse=True)

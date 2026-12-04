@@ -11,7 +11,9 @@ import pytest
 
 from agent import installed_apps
 from agent.installed_apps import InstalledApp, app_holding, readable_name
-from agent.installed_apps import installed_apps as real_installed_apps  # before conftest replaces it
+from agent.installed_apps import (
+    installed_apps as real_installed_apps,  # before conftest replaces it
+)
 
 WSA = "MicrosoftCorporationII.WindowsSubsystemForAndroid_2308.40000.3.0_x64__8wekyb3d8bbwe"
 

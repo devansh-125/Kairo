@@ -6,7 +6,7 @@ anything. A path is allowed only if:
 2. it is NOT in a blocked area (Kairo itself, secrets, Windows system, other users),
 3. it IS inside an allowed folder (config.py: the whole C:\\ and D:\\ drives, see D-16).
 The blocked areas are hard-coded here, so editing config.py can never unblock them.
-Tests: PS-01 to PS-16 in TEST_CASES.md.
+Tests: PS-01 to PS-23 in TEST_CASES.md (PS-09 and PS-21 to PS-23 are property tests, D-52).
 """
 
 import os
@@ -71,10 +71,12 @@ def check_path(path: str, allowed_roots: list[Path] | None = None) -> Path:
     if not text:
         raise PathNotAllowedError("Refused: the path is empty.")
 
+    _refuse_control_characters(text)
     _refuse_special_prefixes(text)
     _refuse_drive_relative(text)
     _refuse_data_streams(text)
     _refuse_reserved_names(text)
+    _refuse_trailing_dots_and_spaces(text)
 
     full_path = _to_full_path(text, roots)
     reason = blocked_reason(full_path)
@@ -109,6 +111,13 @@ def blocked_reason(full_path: Path) -> str | None:
 # ---------- Windows tricks (checked on the raw text) ----------
 
 
+def _refuse_control_characters(text: str) -> None:
+    """Refuse hidden control characters like NUL or a line break, which Windows never allows in a name.
+    A NUL once made check_path crash instead of refusing (found by Hypothesis, PS-21, D-52)."""
+    if any(ord(character) < 32 for character in text):
+        raise PathNotAllowedError(f"Refused: the path has a hidden control character (like NUL or a line break): {text!r}")
+
+
 def _refuse_special_prefixes(text: str) -> None:
     r"""Refuse network paths (\\server\share) and device paths (\\?\..., \\.\...)."""
     if text.replace("/", "\\").startswith("\\\\"):
@@ -133,6 +142,19 @@ def _refuse_reserved_names(text: str) -> None:
         name = part.split(".")[0].strip().upper()
         if name in RESERVED_NAMES:
             raise PathNotAllowedError(f"Refused: '{part}' is a reserved Windows device name.")
+
+
+def _refuse_trailing_dots_and_spaces(text: str) -> None:
+    """Refuse a name that ends with a dot or a space, like "token.json." (D-52).
+
+    Windows silently drops them, so "token.json." opens token.json: Kairo would check one name
+    while Windows uses another. "." (this folder) and ".." (the folder above) are not names.
+    """
+    for part in re.split(r"[\\/]", text):
+        if part not in (".", "..") and part.endswith((".", " ")):
+            raise PathNotAllowedError(
+                f"Refused: the name '{part}' ends with a dot or a space, which Windows silently drops "
+                f"(so it would mean a different file). Write the name without it: {text}")
 
 
 def _to_full_path(text: str, roots: list[Path]) -> Path:

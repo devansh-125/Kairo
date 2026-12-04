@@ -31,12 +31,27 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170.28",
+    "pyright[nodejs]>=1.1.414",
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+# ruff (the linter) runs with its own default rules: no settings here. uv.lock pins its exact
+# version, so a new ruff can never change the rules by itself (D-51).
+
+# pyright (the type checker, the same one VS Code's Pylance uses). Folders join "include" one at a
+# time, once their errors are fixed: interfaces/ next, then tests/ (D-51). The list only grows.
+[tool.pyright]
+include = ["agent", "servers", "config.py"]
+pythonVersion = "3.12"
+pythonPlatform = "Windows"
+venvPath = "."
+venv = ".venv"
 
 [tool.uv]
 package = false

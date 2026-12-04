@@ -1,0 +1,61 @@
+# Kairo's lint, type check and tests, on GitHub's own Windows computer, after every push and pull request
+# (D-49, D-51).
+# A red X on a commit means a test failed there; a green tick means every test passed.
+
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:   # a "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read       # this job may only read the code, never change the repo
+
+jobs:
+  pytest:
+    name: pytest on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20   # a test that hangs is stopped, instead of running for 6 hours
+
+    steps:
+      # Steps written by others are pinned to one exact commit, so nobody can change them under us.
+      - name: Get Kairo's code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # do not keep GitHub's key on the machine after this step
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+
+      # --locked: stop if uv.lock does not match pyproject.toml.
+      # The NVIDIA packages (about 1 GB) are only for my GPU; GitHub's computer has none.
+      # ">-" joins the lines below into one command.
+      - name: Install Python 3.12 and Kairo's packages
+        id: install
+        run: >-
+          uv sync --locked
+          --no-install-package nvidia-cublas-cu12
+          --no-install-package nvidia-cuda-nvrtc-cu12
+          --no-install-package nvidia-cudnn-cu12
+
+      # The three checks below each run even if an earlier CHECK failed (but not if the install failed),
+      # so one red run shows every problem at once. The job is red if any of them failed.
+
+      # --no-sync: run with what was installed above (plain "uv run" would add the NVIDIA packages back).
+      # Lint: ruff, with its own default rules at the version locked in uv.lock (D-51).
+      - name: Lint (ruff)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --no-sync ruff check .
+
+      # Type check: pyright on the folders listed in pyproject.toml (D-51).
+      - name: Type check (pyright)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --no-sync pyright
+
+      # -ra: the summary at the end lists every skipped test and why (no mic, no speakers, no GPU...).
+      # GitHub sets CI=true, so Hypothesis uses its "ci" profile: the same random paths on every run (D-52).
+      - name: Run the tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --no-sync pytest -ra

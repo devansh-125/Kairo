@@ -23,9 +23,9 @@ import secrets
 import struct
 import sys
 import threading
-from datetime import datetime
 from collections.abc import Callable
 from ctypes import wintypes
+from datetime import datetime
 from multiprocessing.connection import Listener
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -35,7 +35,7 @@ import psutil
 # Chrome starts this file directly, so Python only knows the servers/ folder. Add the kairo folder.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agent import journal, killswitch  # noqa: E402
+from agent import journal, killswitch
 
 HOST_NAME = "com.kairo.browser"
 REPLY_SECONDS = 30
@@ -138,7 +138,7 @@ def serve(bridge: Bridge, listener: Listener, stopping: threading.Event,
     while not stopping.is_set():
         try:
             connection = listener.accept()
-        except Exception:  # noqa: BLE001 - a wrong key (AuthenticationError), a broken pipe, or closing
+        except Exception:  # noqa: BLE001, S112 - a wrong key (AuthenticationError), a broken pipe, or closing
             continue
         if not is_allowed(client_process(connection)):
             connection.close()

@@ -13,6 +13,7 @@ import pytest
 
 from servers import app_windows, chrome_window, desktop_logic
 from servers.desktop_logic import DesktopToolError
+from servers.path_safety import PathNotAllowedError
 
 APPS = {"VS Code": "Microsoft.VisualStudioCode", "Notepad": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}
 
@@ -170,9 +171,10 @@ def test_programs_scripts_and_macro_files_are_never_opened(opened: dict, home, n
 
 
 def test_a_name_ending_in_a_dot_is_never_opened(opened: dict, home) -> None:
-    """DK-13: Windows drops a final dot, so "a.exe." means a.exe: still a program, still refused."""
+    """DK-13: Windows drops a final dot, so "a.exe." means a.exe: still a program, still refused.
+    Since D-52 the path gate itself refuses it, before the allow list is even asked."""
     (home / "a.exe").write_text("x")
-    with pytest.raises(DesktopToolError, match="Refused"):
+    with pytest.raises(PathNotAllowedError, match="ends with a dot or a space"):
         desktop_logic.open_file(str(home / "a.exe."), allowed_roots=[home])
     assert opened["files"] == []
 

@@ -4,7 +4,7 @@ Never touches a real window: list_windows and raise_window are replaced (tests/c
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import psutil
 import pytest
@@ -94,10 +94,10 @@ class FakeConnection:
     def __init__(self, *arguments: Any, **options: Any) -> None:
         self.sent: dict = {}
 
-    def __enter__(self) -> "FakeConnection":
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *details: Any) -> None:
+    def __exit__(self, *details: object) -> None:
         return None
 
     def send(self, message: dict) -> None:

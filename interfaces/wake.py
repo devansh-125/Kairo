@@ -32,8 +32,17 @@ import numpy as np
 from agent import killswitch
 from agent.activity_log import log_event
 from interfaces.voice import (
-    CHUNK_SECONDS, CPU_MODEL, MAX_RECORD_SECONDS, PRE_ROLL_CHUNKS, QUICK_END_SILENCE_SECONDS, SAMPLE_RATE,
-    Microphone, SpeechGate, Transcriber, VoiceError, com_in_this_thread,
+    CHUNK_SECONDS,
+    CPU_MODEL,
+    MAX_RECORD_SECONDS,
+    PRE_ROLL_CHUNKS,
+    QUICK_END_SILENCE_SECONDS,
+    SAMPLE_RATE,
+    Microphone,
+    SpeechGate,
+    Transcriber,
+    VoiceError,
+    com_in_this_thread,
 )
 
 WAKE_MODEL = CPU_MODEL           # small.en: English is enough for three words. ~0.2 s on the GPU, 1.7-4 s on the CPU

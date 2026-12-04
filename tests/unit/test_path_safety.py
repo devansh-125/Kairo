@@ -130,6 +130,20 @@ def test_drive_relative_path_is_refused(tmp_path: Path, path: str) -> None:
         check_path(path, [tmp_path])
 
 
+@pytest.mark.parametrize("path", ["token.json.", "notes.txt \\x.txt", r"Docs.\a.txt", r"...\x.txt", "a /b.txt"])
+def test_name_ending_with_a_dot_or_space_is_refused(tmp_path: Path, path: str) -> None:
+    """PS-20 (D-52): Windows silently drops a dot or space at the end of a name, so 'token.json.'
+    would open token.json: Kairo would check one name while Windows uses another."""
+    with pytest.raises(PathNotAllowedError, match="ends with a dot or a space"):
+        check_path(path, [tmp_path])
+
+
+@pytest.mark.parametrize("path", ["./a.txt", "Docs/../a.txt", r"Docs\..\.\a.txt"])
+def test_dot_and_dot_dot_still_work(tmp_path: Path, path: str) -> None:
+    """PS-20: '.' (this folder) and '..' (the folder above) are not names, so they stay allowed."""
+    assert check_path(path, [tmp_path]) == tmp_path.resolve() / "a.txt"
+
+
 def test_no_allowed_folders_is_refused() -> None:
     """An empty allowed list means nothing is allowed, never everything."""
     with pytest.raises(PathNotAllowedError, match="no allowed folders"):

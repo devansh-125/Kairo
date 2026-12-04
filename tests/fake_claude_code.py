@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agent import approvals, current_question  # noqa: E402
+from agent import approvals, current_question
 
 FOLDER = Path(os.environ["KAIRO_DATA_DIR"])
 

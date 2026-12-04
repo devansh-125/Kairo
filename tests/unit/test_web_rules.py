@@ -4,8 +4,16 @@ docs/TEST_CASES.md."""
 import pytest
 
 from agent.web_rules import (
-    WebRuleError, carries_an_address, check_url, classify_click, classify_field, is_blocked, is_home_page,
-    is_trusted, login_wall, site_of,
+    WebRuleError,
+    carries_an_address,
+    check_url,
+    classify_click,
+    classify_field,
+    is_blocked,
+    is_home_page,
+    is_trusted,
+    login_wall,
+    site_of,
 )
 from tests.fakes import button, field, link
 

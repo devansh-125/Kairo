@@ -18,8 +18,8 @@ import zipfile
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
 from stat import FILE_ATTRIBUTE_SYSTEM
+from typing import Any
 from xml.etree import ElementTree
 
 from agent import approvals, journal, moves, trash, undo
@@ -449,7 +449,7 @@ def _pdf_text(path: Path) -> str:
         total_pages = len(reader.pages)
     except FileToolError:
         raise
-    except Exception as error:  # noqa: BLE001 - a broken PDF can fail in many different ways inside pypdf
+    except Exception as error:
         raise FileToolError(f"Could not read the PDF {path.name}: {error}") from error
     if total_pages > MAX_PDF_PAGES:
         pages.append(f"--- only the first {MAX_PDF_PAGES} of {total_pages} pages were read ---")
@@ -616,9 +616,7 @@ def _matches(file: Path, name_part: str, extension: str, newer_than: datetime | 
         return False
     if extension and file.suffix.lower() != extension:
         return False
-    if newer_than and datetime.fromtimestamp(file.stat().st_mtime) < newer_than:
-        return False
-    return True
+    return not newer_than or datetime.fromtimestamp(file.stat().st_mtime) >= newer_than
 
 
 def _sorted(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
