@@ -5,12 +5,14 @@ brain of a call runs a pretend Claude Code (tests/fake_claude_code.py).
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import psutil
 import pytest
@@ -21,6 +23,18 @@ from config import PROJECT_ROOT
 from servers import files_logic, files_server
 
 CALL = "0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def claude_code_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests only build Claude Code's command, never run it, so they must not need it installed.
+    GitHub's computer does not have it (D-49). test_claude_missing_gives_clear_error turns this off."""
+    real_which = shutil.which
+
+    def which(name: str, *args: Any, **kwargs: Any) -> str | None:
+        return r"C:\fake\claude.exe" if name == "claude" else real_which(name, *args, **kwargs)
+
+    monkeypatch.setattr(brain.shutil, "which", which)
 
 
 def value_after(command: list[str], flag: str) -> str:
@@ -255,7 +269,12 @@ def launches(folder: Path) -> list[str]:
 
 
 def gone(pid: int) -> bool:
-    return not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    """Has the process ended? Asks Windows only once: asking twice ("does it exist?", then "what is its
+    status?") failed on GitHub when the process ended between the two questions (a race)."""
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
 
 
 def eventually(check: Callable[[], bool], seconds: float = 10) -> bool:

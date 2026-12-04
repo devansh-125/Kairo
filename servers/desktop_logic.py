@@ -59,6 +59,11 @@ SAFE_TO_OPEN = {
 }
 OPENABLE = frozenset(ending for endings in SAFE_TO_OPEN.values() for ending in endings)
 
+# A PC with no audio device at all: Windows answers "Element not found" (0x80070490), not "no speakers".
+# Found by the first GitHub run, whose computer has no sound card (DK-37).
+NO_AUDIO_DEVICE = -2147023728
+NO_SPEAKERS = "No speakers or headphones were found."
+
 
 class DesktopToolError(ValueError):
     """An expected problem, like an app that is not on the list. The message is written for the model."""
@@ -312,6 +317,8 @@ def _with_speakers[Result](job: Callable[[Any], Result]) -> Result:
     """Run one job on the speakers' volume control. Windows' audio (COM) must be set up in the thread
     that uses it, and MCP runs tools in worker threads, so the job gets a fresh thread of its own."""
     def in_own_thread() -> Result:
+        from _ctypes import COMError  # Python's own; comtypes only passes it on
+
         import comtypes
         from pycaw.pycaw import AudioUtilities
 
@@ -319,8 +326,12 @@ def _with_speakers[Result](job: Callable[[Any], Result]) -> Result:
         try:
             speakers = AudioUtilities.GetSpeakers()
             if speakers is None:
-                raise DesktopToolError("No speakers or headphones were found.")
+                raise DesktopToolError(NO_SPEAKERS)
             return job(speakers.EndpointVolume)
+        except COMError as error:  # not an OSError, so the line below would miss it (DK-37)
+            if error.hresult == NO_AUDIO_DEVICE:
+                raise DesktopToolError(NO_SPEAKERS) from error
+            raise DesktopToolError(f"Windows could not reach the speakers' volume: {error}") from error
         finally:
             comtypes.CoUninitialize()
 

@@ -157,7 +157,11 @@ def test_access_comes_from_config() -> None:
     lines = dict(access_lines())
     assert lines["Can look in"] == "C:\\   D:\\"
     assert lines["Can delete"] == "C:\\   D:\\   (only after your OK)"  # D-27
-    # D-26. On GitHub's computer Kairo is not in my home folder, so its sandbox is shown in full (D-49).
-    sandbox = "~\\Desktop\\kairo\\sandbox" if SANDBOX == Path.home() / "Desktop" / "kairo" / "sandbox" else str(SANDBOX)
+    # D-26: inside my home folder a path is written with "~". Kairo may live anywhere: on my Desktop,
+    # in a fresh copy, or outside any home folder on GitHub's computer, where it is shown in full (D-49).
+    try:
+        sandbox = "~\\" + str(SANDBOX.relative_to(Path.home()))
+    except ValueError:
+        sandbox = str(SANDBOX)
     assert lines["Can change"] == f"{sandbox}   ~\\Desktop   (without asking)"
     assert "secrets" in lines["Always blocked"]

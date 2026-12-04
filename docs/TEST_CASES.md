@@ -344,6 +344,7 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | DK-34 | A card made earlier | The window closed, or its title changed, before I approve | "Things changed, ask again": nothing typed | | | test_typing_actions.py |
 | DK-35 | Real Windows parts (canary) | Windows' input record; UI Automation starts | The keyboard record is the size Windows expects; UI Automation opens (nothing is typed or read) | | | test_typing_actions.py |
 | DK-36 | Real brain (manual) | In a call: "type 'hello from Kairo' in Notepad"; "write a prompt in VS Code and send it" | Notepad gets the text at once; the VS Code one waits for my card | | | |
+| DK-37 | No speakers at all | A PC with no audio device: Windows answers "Element not found" (0x80070490), as on GitHub's computer (D-49); another audio error | `read_volume` and `set_volume`: "No speakers or headphones were found."; any other audio error: "Windows could not reach the speakers' volume: ..."; never "an unexpected problem" | First GitHub run (2026-12-05): a raw COMError | | test_desktop_logic.py |
 
 ## browser_server → your own Chrome, through the Kairo extension (D-36, D-37)
 

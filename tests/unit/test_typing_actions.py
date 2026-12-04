@@ -13,13 +13,16 @@ import pytest
 
 from agent import approvals, killswitch, taint, typing_actions
 from agent.typing_actions import TypingError
+from config import PROJECT_ROOT
 from servers import app_windows, chrome_window, desktop_logic, keyboard
 from servers.app_windows import AppWindow
 from servers.keyboard import DOCUMENT, EDIT, Spot
 
 NOTEPAD = AppWindow(201, "Notepad", "shopping.txt - Notepad", False, "notepad.exe", "Notepad")
-KAIRO_CODE = AppWindow(202, "Visual Studio Code", "brain.py - kairo - Visual Studio Code", False, "code.exe",
-                       "Chrome_WidgetWin_1")
+# VS Code open on Kairo's own folder, whatever that folder is called: "kairo" on my laptop, "Kairo" on GitHub,
+# anything in a fresh copy (D-49).
+KAIRO_CODE = AppWindow(202, "Visual Studio Code", f"brain.py - {PROJECT_ROOT.name} - Visual Studio Code", False,
+                       "code.exe", "Chrome_WidgetWin_1")
 CHROME = AppWindow(203, "Google Chrome", "Kesariya - YouTube - Google Chrome", False, "chrome.exe",
                    "Chrome_WidgetWin_1")
 TERMINAL = AppWindow(204, "Windows Terminal", "PowerShell", False, "windowsterminal.exe",
