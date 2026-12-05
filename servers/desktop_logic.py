@@ -13,7 +13,9 @@ list_windows is READ; switch_window only brings a window to the front, through a
 replace too. type_text (D-47) types where a window's cursor is: text at once, but Enter, a line break, private
 data in the chat, or the cursor in a code editor on Kairo's own folder make ONE card instead (agent/typing_actions.py
 has the checks).
-Tests: DK-01 to DK-36 in TEST_CASES.md.
+list_installed_apps is READ; uninstall_app (D-55) is DANGEROUS: it only makes a card, and after my OK Windows' own
+uninstaller runs (agent/uninstall_actions.py has the checks).
+Tests: DK-01 to DK-37 and UN-01 to UN-16 in TEST_CASES.md.
 """
 
 import ctypes
@@ -26,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent import approvals, killswitch, taint, typing_actions
+from agent import approvals, killswitch, taint, typing_actions, uninstall_actions
 from config import ALLOWED_ROOTS, APPROVAL_MINUTES, APPS
 from servers import app_windows, chrome_window
 from servers.path_safety import check_path
@@ -189,6 +191,24 @@ def type_text(to: str, text: str, press_enter: bool = False, dry_run: bool = Fal
                                             "why": why, "request": request}, request=request)
     return {"needs_approval": True, "ticket": ticket.id, "waiting_for": approvals.describe(ticket).title,
             "why": why, "expires_in_minutes": APPROVAL_MINUTES, "note": approvals.CARD_NOTE}
+
+
+def list_installed_apps(name_contains: str = "") -> dict[str, Any]:
+    """READ: the programs in Settings → Apps, each with whether Kairo may uninstall it (and why not)."""
+    return uninstall_actions.listing(name_contains)
+
+
+def uninstall_app(name: str, request: str = "") -> dict[str, Any]:
+    """DANGEROUS: ask me to approve uninstalling one program (D-55). Uninstalls NOTHING by itself.
+
+    Finds the program, checks every rule (never Windows' parts, drivers, runtimes, or what Kairo runs on) and
+    stores the exact plan as an approval ticket. Only my click or typed "yes" starts its uninstaller.
+    """
+    ticket = approvals.create("uninstall", {"name": name}, request=request)
+    plan = ticket.plan
+    return {"needs_approval": True, "ticket": ticket.id, "waiting_for": approvals.describe(ticket).title,
+            "program": {"name": plan["name"], "publisher": plan["publisher"], "version": plan["version"]},
+            "expires_in_minutes": APPROVAL_MINUTES, "note": approvals.CARD_NOTE}
 
 
 def app_names(apps: dict[str, str] | None = None) -> list[str]:

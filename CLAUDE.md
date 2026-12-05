@@ -70,7 +70,11 @@ So: **teach me, do not just do it for me.**
   themselves (home, Desktop, Documents, Downloads, Pictures, Music, Videos, OneDrive),
   Windows system files, links (deleting one would delete what it points to), Kairo,
   or a folder that holds part of Kairo or a folder in `EXTRA_BLOCKED`. Delete and move never touch
-  the folder an installed app runs from (D-35): I uninstall the app first.
+  the folder an installed app runs from (D-35): the app is uninstalled first.
+- `uninstall_app` (D-55) is DANGEROUS: ONE card, then the program's own uninstaller exactly as Settings → Apps
+  runs it (never the quiet one, never extra flags). Never parts of Windows, drivers, runtimes, what its maker marks
+  NoRemove, what Kairo runs on (its folder, Python, uv, Claude Code), an uninstaller that runs through cmd,
+  PowerShell or RunDll32, or a Store app. Kairo cannot undo an uninstall, and the card says so.
 - Permission levels:
   - READ (search, list, read): allowed freely
   - WRITE (move, rename, create): logged
@@ -100,9 +104,10 @@ So: **teach me, do not just do it for me.**
   also become ONE card, and may then reach `APPROVAL_ROOTS`.
   A big delete is ONE approval chosen by a rule (`delete_matching`, D-28): Kairo's code
   picks the files and the card lists every one. The AI never splits it into many approvals.
-- The kill switch (`Ctrl+Alt+K`, the panel's Stop button, Ctrl+C or `stop` in the terminal; later
-  "Kairo stop" and `/stop` on Telegram) stops everything at once and LATCHES until I press Resume
+- The kill switch (`Ctrl+Alt+K`, the panel's Stop button, Ctrl+C or `stop` in the terminal, saying "Kairo stop"
+  (D-56); later `/stop` on Telegram) stops everything at once and LATCHES until I press Resume
   (D-31). Nothing that began before the latest stop may go on. No MCP tool can stop or resume.
+  A voice can only stop, never resume: Resume needs my hand.
 - `open_app` only opens apps from the fixed `APPS` list in `config.py`, by app ID (D-33).
 - `switch_window` (D-46) only brings one of my open windows to the front; Kairo never clicks or types in other
   apps. Window titles may go to the AI (my choice), so `list_windows` and `switch_window` mark the conversation
@@ -118,9 +123,14 @@ So: **teach me, do not just do it for me.**
   `open_file` only opens the allow list `SAFE_TO_OPEN` (documents, pictures, music, video): never a
   program, script, installer, shortcut, web page or a file that can hold macros.
 - MCP servers use stdio only. Never open a network port.
+- Kairo's own loop (D-57, `.\kairo --own-loop`) is only a client of Ollama on 127.0.0.1 (nothing leaves the
+  laptop). It starts the same files, system and desktop servers (no browser), so every rule above holds; it
+  never gets safety code of its own, and the kill switch is checked before every model call and tool call.
 - "Wake up Kairo" (D-45) listens only on the laptop's BUILT-IN mic, only on the laptop, and only while Kairo is
-  free, not stopped and Windows is unlocked. A sentence without the phrase is dropped at once: never logged, kept
-  or sent. Nothing goes to Claude before the phrase. I can turn it off (K button menu, or `WAKE_WORD` in config.py).
+  free, not stopped and Windows is unlocked. While Kairo works, the same mic listens for "Kairo stop" only (D-56);
+  it is closed while a call or a Voice question has its own mic. A sentence without a phrase is dropped at once:
+  never logged, kept or sent. Nothing goes to Claude before the phrase. I can turn it off (K button menu, or
+  `WAKE_WORD` in config.py).
 - The browser (D-36 to D-40): Kairo works in MY Chrome profiles only through the Kairo extension. It reads,
   clicks and types only in tabs of its purple "Kairo" group; it may SWITCH to any of my tabs (only shows
   it, the AI never sees my tab names). Only `type_text` (D-47) may type at the cursor of any tab, like my keyboard. Every step happens on my screen, in front, so I can watch it.
@@ -182,6 +192,8 @@ So: **teach me, do not just do it for me.**
 
 ## Useful commands
 - Talk to Kairo: `.\kairo` (in PowerShell, in the kairo folder)
+- Talk to Kairo's own loop instead of Claude Code (needs the Ollama app and `ollama pull qwen3:8b`):
+  `.\kairo --own-loop`
 - Start the desktop button and panel: `.\dashboard` (also starts with Windows)
 - Download the speech model once: `uv run python -m interfaces.voice --download`
 - Test the microphone: `uv run python -m interfaces.voice --test`

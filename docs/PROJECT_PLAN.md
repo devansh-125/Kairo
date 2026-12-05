@@ -322,7 +322,7 @@ The weeks match LEARNING_PATH.md (see D-04).
 | 9 Ship it | 18–19 | Module 12 |
 | 10 Jarvis senses: screen, web, browser | (new) | Modules 6 and 9 (safety, untrusted content) |
 
-### Build order (updated 2026-11-26, D-23)
+### Build order (updated 2026-12-05, D-23, D-50, D-54)
 Phases keep their numbers (other docs refer to them). This is the order I build
 them in. The safety core moved forward because Kairo is about to change things,
 and nothing that changes or sends anything is built before it.
@@ -333,16 +333,16 @@ and nothing that changes or sends anything is built before it.
 | 2 | Phase 1, read side: path safety, files (incl. read_file and view_image, D-29), system, log, panel | ✅ done |
 | 3 | **Phase 3: safety core**: undo journal and delete/undo (✅ D-24), approval tickets with dry_run (✅ D-25), delete anywhere with my OK (✅ D-27), big deletes as one approval (✅ D-28), kill switch (✅ D-31), bulk limit for WRITE tools (✅ D-32) | ✅ done (keyring with the first secret) |
 | 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), GitHub Actions (✅ D-49: written and rehearsed, first run on the next push), ruff and pyright in CI (✅ D-51), property tests for the path gate (✅ D-52), `real_requests.md` (✅ started). No bank server (D-53) | ✅ done (GitHub's first run comes with the next push) |
-| 5 | `uninstall_app` with a card (D-50: my choice, it changes D-35) | next |
-| 6 | "Kairo stop" by voice (the kill switch, D-31) | |
-| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | |
-| 8 | Phase 7, rest: PIN approval, natural local voice (Kokoro), first sentence within 2 s. The wake word is ✅ done (D-45) | most of voice ✅ done early |
-| 9 | Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), screen, web search next | ▶ browser done |
-| 10 | Phase 4: memory and profile | |
-| 11 | Phase 5: evals | |
-| 12 | Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
-| 13 | Phase 8: frameworks | |
-| 14 | Phase 9: ship it | |
+| 5 | `uninstall_app` with a card (D-55: my choice, it changes D-35) | ✅ done (manual test UN-16 next) |
+| 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
+| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | in progress: 7a ✅ (D-57, manual test LP-16 next), 7b plan first, 7c first eval |
+| 8 | Phase 4: memory and profile (D-54: before the add-ons) | |
+| 9 | Phase 5: evals | |
+| 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
+| 11 | Add-on: Phase 7, rest: PIN approval, natural local voice (Kokoro), first sentence within 2 s. The wake word is ✅ done (D-45) | most of voice ✅ done early |
+| 12 | Add-on: Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), screen, web search | ▶ browser done |
+| 13 | Add-on: Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
+| 14 | Add-on: Phase 8: frameworks | |
 
 ### Phase 0 — Setup (Week 1)
 - Git repo, uv project, folder structure, this plan, CLAUDE.md.
@@ -371,14 +371,15 @@ and nothing that changes or sends anything is built before it.
   on every push. The dashboard shows each tool call within 2 seconds.
   I have used the tools for real for one week.
 
-### Phase 2 — My own agent core (Weeks 6–7)
-- Write the agent loop in plain Python (no framework first).
-- Connect it to my MCP servers as a client.
-- Put the model behind one small interface (`agent/model.py`), so I can
-  switch providers and use a fake model in tests.
-- Plan first, then act: for a big task, show a numbered plan and wait for my "ok".
-- Max step limit, token budget, daily cost cap, retry on tool failure,
-  step-by-step logs.
+### Phase 2 — My own agent core (Weeks 6–7) — in progress (build order step 7)
+- ✅ 7a: Write the agent loop in plain Python (no framework first): `agent/loop.py` (D-57).
+- ✅ 7a: Connect it to my MCP servers as a client (files, system, desktop over stdio; no browser).
+- ✅ 7a: Put the model behind one small interface (`agent/model.py`), so I can
+  switch providers and use a fake model in tests (OllamaModel with qwen3:8b, FakeModel).
+- ✅ 7a: `.\kairo --own-loop` (or `BRAIN` in config.py) picks the brain; Claude Code stays the default.
+- 7b: Plan first, then act: for a big task, show a numbered plan and wait for my "ok".
+- ✅ 7a: Max step limit (10), token budget (120,000), step-by-step logs ("loop_step"), the kill switch
+  between every step. 7b: a retry on tool failure; a daily cost cap waits for a paid model.
 - Run 10 requests from `evals/real_requests.md` as a first small eval.
 - **Done when:** use cases U1, U4, U9 work from the terminal (U3 was dropped, D-53).
 
@@ -392,7 +393,7 @@ and nothing that changes or sends anything is built before it.
   ticket with the dry_run plan; Kairo's own window (panel card or terminal) shows it and
   runs it after I approve, if the plan is unchanged. The approval never travels through the model.
 - ✅ Kill switch (D-31): Ctrl+Alt+K, the panel's Stop/Resume button, Ctrl+C or `stop` in the
-  terminal. It latches; stopping also cancels waiting tickets. Voice and Telegram come later.
+  terminal. It latches; stopping also cancels waiting tickets. ✅ "Kairo stop" by voice (D-56); Telegram comes later.
 - ✅ Bulk limit (D-32), and the rule that Kairo can never change its own rules (D-07, D-14).
 - Secrets move to Windows Credential Manager (`keyring`).
 - Prompt-injection tests.
@@ -438,7 +439,7 @@ and nothing that changes or sends anything is built before it.
 - ✅ Speech-to-text on my laptop (Whisper). Still to do: the "Hey Kairo" wake word.
 - A natural human voice that runs locally (Kokoro or Piper) instead of Windows' voices.
   The model download may need my phone's hotspot (Hugging Face is blocked on my network).
-- "Kairo stop" works as the kill switch.
+- ✅ "Kairo stop" works as the kill switch (D-56, built early: build order step 6).
 - Voice approval with my secret PIN: two random digits each time, locked
   after 3 wrong answers (see section 7).
 - **Done when:** U7 and U11 work. I have measured latency, false wake-ups,

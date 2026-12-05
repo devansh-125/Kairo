@@ -56,6 +56,8 @@ terminal) can, after my click or typed "yes" (D-25). The kill switch is not a to
 | `lock_screen` | Locks the laptop, only when I ask | WRITE | 1 | ✅ |
 | `show_in_explorer` | Opens File Explorer AT a folder, or at a file's folder with the file selected; never opens the file (D-34) | WRITE | 1 | ✅ |
 | `open_file` | Opens a document, picture, song or video in its usual app; only an allow list of types that cannot run code, never programs, scripts, shortcuts, web pages or macro files (D-34) | WRITE | 1 | ✅ |
+| `list_installed_apps` | The programs of Settings → Apps, each with whether Kairo may uninstall it and why not (D-55) | READ | 1 | ✅ |
+| `uninstall_app` | ONE card; after my OK, the program's own uninstaller, as Settings runs it. Never Windows' parts, drivers, runtimes, what Kairo runs on, or Store apps (D-55) | DANGEROUS | 1 | ✅ |
 
 ### bank_server: dropped (D-53)
 

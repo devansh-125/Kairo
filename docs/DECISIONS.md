@@ -181,6 +181,89 @@ One entry per important choice. These are interview answers.
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-57: Kairo's own agent loop, with a local model (qwen3:8b in Ollama), beside Claude Code (2026-12-05)
+- **Decision:** `agent/loop.py` is Kairo's own loop (Phase 2). It starts Kairo's MCP servers as their client (stdio,
+  like Claude Code does), asks each for its tools, and sends the rules, the conversation, the question and the
+  tool list to a model. If the model asks for tools, the loop calls them through MCP and sends the results back;
+  words alone are the answer. The model sits behind one small interface (`agent/model.py`:
+  `chat(messages, tools) -> Turn`). The first one is qwen3:8b in Ollama on this laptop: Kairo is only its client
+  on 127.0.0.1, so nothing leaves the laptop. The terminal picks the brain: `.\kairo --own-loop`, or
+  `BRAIN = "own_loop"` in config.py. Claude Code stays the default.
+  - Limits per question: 10 model calls and 120,000 tokens. The kill switch is checked before every model call
+    and every tool call, and a model call in progress is dropped within 0.25 s.
+  - Only the files, system and desktop servers. The browser's long, careful steps (D-36) stay with Claude Code.
+  - Safety stays in the servers: the same `check_path`, the same cards (D-25). The loop has no safety code of its
+    own, and it returns the same Reply as `brain.ask`, so the terminal shows its cards the same way.
+  - The conversation keeps questions and answers (the last 10), not each question's tool steps.
+  - qwen3's "thinking" is off (much slower) and the temperature is 0 (the same question, the same steps).
+- **Other options:** A framework (LangGraph, the OpenAI Agents SDK): Phase 8, once I know what they hide. The
+  Claude API: paid per token (D-09). Replace Claude Code with the local model: too weak for hard tasks. Give it
+  the browser too.
+- **Why:** When Claude Code runs the loop, my code never does (D-01, D-09). Writing it is the only way to really
+  learn tool calling, budgets and stopping. The Model interface lets the evals (Phase 5) ask two brains the same
+  questions, and a paid API later is one more class. A local model keeps private questions on the laptop.
+- **Trade-off:** It is slower and weaker than Claude Code. In the first real run, "What's my battery level?"
+  took 61 s (the first call also loads the model) and "free space on C:" took 24 s. Each model call sends about
+  4,900 tokens, mostly the tools' descriptions. The panel's Whisper models share my 8 GB GPU, so qwen3:8b with a
+  16k context runs 20% on the CPU. Pictures and the browser are Claude Code only.
+
+### D-56: "Kairo stop" by voice presses the kill switch; a voice can never resume (2026-12-05)
+- **Decision:** Saying "Kairo stop" (or "stop Kairo", "Kairo, please stop now"; the whole sentence) presses the
+  kill switch (D-31) as a new switch, "voice". Two places hear it:
+  - The "Wake up Kairo" listener (built-in mic, D-45) now stays open while Kairo WORKS. Only "Kairo stop" counts
+    then; "Wake up Kairo" and everything else are dropped, never logged.
+  - A call or a Voice question hears it in its own mic, and presses the switch instead of sending it to the AI.
+    The built-in mic closes while they listen, and listens while a call is thinking (its own mic is closed then),
+    never while I muted the call.
+  Plain "stop" in a call still only hangs up; "Kairo, stop the music" is a request, not the kill switch.
+  Resume stays a hand action (the panel's Resume button, or "resume" in the terminal): `resume("voice")` is refused.
+- **Other options:** Listen for "Kairo stop" only while Kairo is free (useless: there is nothing to stop then);
+  keep the call's mic open while it thinks (a bigger change to calls, D-21); plain "stop" as the kill switch (it
+  already means "hang up", and "stop the download" would kill everything); "Kairo resume" by voice too.
+- **Why:** The kill switch matters most while Kairo is DOING something on my screen (typing, clicking in Chrome,
+  a big delete), and my hands may be away from the keyboard. Before this, nothing listened while Kairo worked.
+  Stopping is always safe, so any voice may stop Kairo. Starting again is not: a voice in a video, or anyone in
+  the room, must never resume it.
+- **Trade-off:** The built-in mic is now open while Kairo works, not only while it is free (with the same rule:
+  every other sentence is dropped at once). A TV saying "Carol, stop!" can stop Kairo; I press Resume. The menu
+  switch that turns off "Wake up Kairo" turns this off too (the mic is off), so then only calls hear "Kairo stop".
+
+### D-55: Kairo can uninstall a program, only after my card, with Windows' own uninstaller (2026-12-05)
+- **Decision:** Two new tools in kairo-desktop. `list_installed_apps` (READ) lists the classic programs of
+  Settings → Apps, each with whether Kairo may uninstall it and, if not, why. `uninstall_app(name)` is
+  DANGEROUS: it only makes ONE card (D-25). After my OK, Kairo starts exactly the command Windows keeps for that
+  program (its UninstallString: what Settings' Uninstall button runs). It never uses the "quiet" command and never
+  adds flags, so the program's own window and Windows' administrator prompt can still ask me. An MSI program
+  gets only `msiexec /x {its code}`, like Windows itself. Kairo then watches Windows' list for 20 s: gone =
+  "uninstalled", else "finish it in its window". The kill switch stops the watching, never the uninstaller.
+  Refused before any card, with the reason: parts of Windows, drivers and runtimes (Edge, WebView2, Visual C++,
+  .NET, "Windows ...", chipset), what its maker marks NoRemove, what Kairo runs on (its folder, its Python, uv,
+  Claude Code), uninstallers that run through cmd, PowerShell, RunDll32 and the like, and Microsoft Store apps.
+  The code is in `agent/uninstall_actions.py`; the registry reading is in `agent/installed_apps.py`.
+- **Other options:** Keep D-35's answer ("uninstall it yourself in Settings"); open Settings → Apps and let me
+  click (Settings cannot open at one program); uninstall silently with the quiet command (no chance to say no
+  in the program's own window); also Store apps with `Remove-AppxPackage` (a PowerShell command, and silent).
+- **Why:** My choice, after a real request failed: "remove Grammarly" ended with Kairo saying it cannot uninstall
+  (evals/real_requests.md). D-35 said "an uninstaller is a program", which is the risk: so Kairo starts only the
+  uninstaller Windows itself registered for that program, after my card, exactly as Settings would. That is
+  three checks: Kairo's rules, my card, then the uninstaller's own questions. The ticket remembers the program's
+  place in Windows' list, so after my OK it is the same program (a new version = a new card). Uninstalling what
+  Kairo runs on would break Kairo, which is like changing its own rules (D-07).
+- **Trade-off:** An uninstall cannot be undone by Kairo (the card says so); I install it again. Store apps
+  and odd uninstallers (3 NVIDIA programs use RunDll32) still go through Settings. Some uninstallers finish
+  only after a restart, so "still listed" does not always mean "cancelled".
+
+### D-54: Finish the core first: memory, evals and "ship it" before the rest of voice, screen and phone (2026-12-05)
+- **Decision:** A new build order after `uninstall_app` (step 5) and "Kairo stop" (step 6): Phase 2 (my own agent
+  loop), Phase 4 (memory), Phase 5 (evals), Phase 9 (ship it: README, demo, numbers). Then, as add-ons: the rest
+  of voice (Phase 7), screen and web (Phase 10), always-on and phone (Phase 6), frameworks (Phase 8).
+- **Other options:** Keep D-50's order (voice, screen and phone before memory and evals).
+- **Why:** My choice: I want a finished project sooner. The agent loop, memory and evals are the heart of my
+  three goals (agents, testing, interview stories); a working README with real eval numbers makes Kairo
+  "done" and demo-ready. The add-ons are big, and none of them is needed for that.
+- **Trade-off:** Voice PIN approval, a natural voice, screenshots, web search, Telegram, calendar and email come
+  after "ship it".
+
 ### D-53: No bank server in Kairo (2026-12-05)
 - **Decision:** Kairo gets no `bank_server`. My existing bank MCP server stays separate and is never connected
   to Kairo. Use case U3 ("How much did I spend on food in October?") is dropped, and build step 4 no longer

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent import installed_apps, trash
+from agent import installed_apps, trash, uninstall_actions
 from servers import app_windows, browser_bridge, chrome_window, desktop_logic, keyboard
 from tests.fakes import install_fake_windows
 
@@ -50,6 +50,16 @@ def no_real_installed_apps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never depend on what is installed on my laptop (D-35). A test that needs apps gives fakes;
     test_installed_apps.py reads the real lists on purpose, by calling the readers directly."""
     monkeypatch.setattr(installed_apps, "installed_apps", list)
+    monkeypatch.setattr(installed_apps, "programs", list)
+
+
+@pytest.fixture(autouse=True)
+def no_real_uninstaller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests must never start a real uninstaller (D-55). A test that needs one gives its own fake."""
+    def refuse(*arguments: object, **options: object) -> None:
+        raise AssertionError(f"A test tried to start a real uninstaller with {arguments}")
+
+    monkeypatch.setattr(uninstall_actions, "launch", refuse)
 
 
 @pytest.fixture(autouse=True)

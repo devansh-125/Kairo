@@ -27,14 +27,14 @@ import tkinter as tk
 from collections.abc import Callable
 from typing import Any
 
-from agent import approvals
+from agent import approvals, killswitch
 from agent.activity_log import log_event
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply, ask
 from interfaces.approval_card import ApprovalCard
 from interfaces.dashboard import COLORS, FONT, ui_scale
 from interfaces.voice import VoiceSession, is_stop_phrase
-from interfaces.wake import words_after_wake
+from interfaces.wake import is_kill_phrase, words_after_wake
 
 CHECK_REPLY_MS = 150
 CHECK_VOICE_MS = 100
@@ -310,7 +310,8 @@ class ChatView(tk.Frame):
         self.call_started = time.monotonic()
         voice = self._ensure_voice()
         woke = "You said “Wake up Kairo”. " if wake_audio is not None else ""
-        self._write(f"📞  {woke}Call started. Just talk. Say \"bye\" to hang up.\n", "muted")
+        self._write(f"📞  {woke}Call started. Just talk. Say \"bye\" to hang up, or \"Kairo stop\" to stop "
+                    "everything.\n", "muted")
         self._start_live_brain()  # Claude Code starts while you say your first sentence
         self._emit("state", "connecting")
         self.listening = True
@@ -525,6 +526,11 @@ class ChatView(tk.Frame):
         self.listening = False
         self.mic_button.configure(bg=COLORS["raised"])
         if kind == "heard":
+            if is_kill_phrase(value):  # "Kairo stop" (D-56): the kill switch, never a question for the AI
+                self._emit("you", value)
+                self.voice_status.configure(text=f"🎤  Heard: \"{value}\"")
+                killswitch.stop("voice")  # the panel sees it within a second and hangs up (on_stopped)
+                return
             if self.mode == "call" and is_stop_phrase(value):
                 self._emit("you", value)
                 self.end_call()  # stops the mic and the voice first...

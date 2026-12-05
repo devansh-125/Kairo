@@ -15,4 +15,4 @@ Phase 5 turns 30 to 50 of them into tests that run 3 times each.
 
 | Date | Request (as I said it) | Where (terminal / panel / voice / call) | Tools Kairo used | Worked? | Notes |
 |---|---|---|---|---|---|
-| 2026-12-05 | (remove Grammarly from my PC; exact words not saved, filled in from a screenshot) | panel | a delete (Desktop shortcut and old installer, to the Recycle Bin) | ½ | Could not uninstall the app itself: there is no uninstall tool (D-35). Led to `uninstall_app` (planned). |
+| 2026-12-05 | (remove Grammarly from my PC; exact words not saved, filled in from a screenshot) | panel | a delete (Desktop shortcut and old installer, to the Recycle Bin) | ½ | Could not uninstall the app itself: there is no uninstall tool (D-35). Led to `uninstall_app` (built 2026-12-05, D-55). |

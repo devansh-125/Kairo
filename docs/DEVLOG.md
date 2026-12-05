@@ -786,3 +786,28 @@ What I did. What broke. What I learned. What is next.
 - **Lesson:** a test suite that only ever runs on one computer quietly depends on that computer: what
   is installed, where the folder is, what hardware exists, how fast it is. A clean CI computer is the
   cheapest way to find those hidden needs, and here it also found one real bug.
+
+## 2026-12-05 (night: Kairo's own agent loop, step 7a of D-54; D-57)
+- **Built Kairo's own loop.** `agent/model.py` talks to qwen3:8b in Ollama on my laptop; `agent/loop.py` starts
+  my MCP servers as their client, gives the model their tools, runs the tools it asks for and sends the results
+  back, until the model answers with words. `.\kairo --own-loop` uses it; Claude Code stays the default.
+- **It worked on the first real run.** "What's my battery level?" → the model picked `battery` → "59%, about
+  26 minutes left" (61 s, 2 steps, 9,902 tokens). "How much free space is on my C drive?" → `disk_space` →
+  121.6 GB (24 s). Same servers, same safety: the loop has no safety code of its own.
+- **Bug the tests found: my stop turned into a crash.** The kill-switch test expected a `BrainError`
+  ("Stopped by the kill switch"). It got an `ExceptionGroup: unhandled errors in a TaskGroup`. Any error raised
+  while a server is connected passes through the MCP library's task group, which wraps it in a group. The
+  terminal catches `BrainError`, not groups, so pressing Stop (or Ollama being closed) would have crashed
+  `.\kairo` instead of printing one calm sentence. The happy path never showed it; only the error path did.
+  Fix: one place (`loop._run`) unwraps the group and raises the real `BrainError` (Ctrl+C stays Ctrl+C).
+  A test raises a group on purpose (LP-06). The same unwrap turns "server did not start (ExceptionGroup…)"
+  into the real reason.
+- **Why the test caught it:** the loop tests use REAL MCP servers inside the test process (a small fake
+  server, plus Kairo's real system server), not a mock of the MCP client. A mock would have raised my
+  `BrainError` directly and the test would have passed.
+- **Speed is the price of local.** Each model call sends about 4,900 tokens, mostly the ~30 tools'
+  descriptions. The panel's Whisper models use about 3 GB of my 8 GB GPU, so `ollama ps` showed qwen3:8b at
+  20% CPU / 80% GPU, which makes it slower. Ideas for later (7b): fewer tools per question, a smaller context.
+- **Lesson:** a library can change the TYPE of your exception on its way out. Test the error paths through the
+  real library, not only the happy path, and not with a mock that skips the library.
+- Next: 7b (plan first, then act; budgets shown to me), then 7c (the first 10-request eval: own loop vs Claude Code).

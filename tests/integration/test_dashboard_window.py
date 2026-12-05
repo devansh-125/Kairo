@@ -824,6 +824,39 @@ def test_wake_up_is_ignored_while_kairo_is_busy_or_stopped(root: tk.Toplevel) ->
     assert chimes == [] and app.chat.mode == "chat"
 
 
+def test_kairo_stop_in_a_call_presses_the_kill_switch_and_hangs_up(root: tk.Toplevel) -> None:
+    """K-22: the call hears "Kairo stop": the switch is pressed by "voice", nothing goes to the AI, and the panel
+    (its next refresh) hangs up and says who stopped Kairo."""
+    asked: list[str] = []
+    app, fake, _ = wake_app(root, ["Kairo, stop!"], asked)
+    app.choose_mode("Call")
+    wait_until(root, killswitch.is_stopped)
+    app.refresh()
+    assert asked == [] and killswitch.state().by == "voice"
+    assert app.chat.mode == "chat" and fake.stops >= 1
+    assert 'Kairo stopped (saying "Kairo stop")' in app.chat.transcript.get("1.0", "end")
+
+
+def test_the_built_in_mic_is_free_only_when_no_call_or_voice_question_listens(root: tk.Toplevel) -> None:
+    """K-23: Chat (even while an answer comes): free. A Voice question recording: not. A call: only while it
+    thinks (its own mic is closed then), never while it listens or while I muted it."""
+    app, _, _ = wake_app(root, [], [])
+    chat = app.chat
+    assert app.mic_is_free()
+    chat.busy = True  # a typed question is being answered: "Kairo stop" must be heard now
+    assert app.mic_is_free() and not app.kairo_is_free()
+    chat.busy, chat.voice_busy = False, True
+    assert not app.mic_is_free()
+    chat.voice_busy = False
+    chat.mode, chat.listening = "call", True
+    assert not app.mic_is_free()
+    chat.listening, chat.busy = False, True  # the call is thinking
+    assert app.mic_is_free()
+    chat.muted = True
+    assert not app.mic_is_free()
+    chat.mode, chat.busy, chat.muted = "chat", False, False
+
+
 def test_the_k_button_shows_the_wake_word_and_my_switch(root: tk.Toplevel, temporary_activity_log: Path) -> None:
     """WK-13: a green dot while it listens; the menu says what it is doing; my switch turns it off."""
     app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))

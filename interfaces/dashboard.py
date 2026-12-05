@@ -134,6 +134,9 @@ def describe_event(event: dict[str, Any]) -> tuple[str, str, str, str]:
         return (when, "⚠ panel", label, f"{event.get('error', '')}  ({event.get('where', '')})")
     if kind == "wake":  # "Wake up Kairo" (D-45): never the words anyone said
         return (when, "👂 wake word", label, wake_details(event))
+    if kind == "loop_step":  # Kairo's own loop (D-57): which tools the model asked for, never what it said
+        tools = ", ".join(event.get("tools") or []) or "answered"
+        return (when, "🧠 own loop", label, f"step {event.get('step', '?')}: {tools}  ({event.get('tokens', 0):,} tokens)")
     return (when, kind, "", "")
 
 
@@ -141,6 +144,8 @@ def wake_details(event: dict[str, Any]) -> str:
     action = event.get("action", "")
     if action == "woke":
         return f"heard “Wake up Kairo”, checked in {event.get('check_ms', '?')} ms"
+    if action == "stop":  # D-56
+        return f"heard “Kairo stop”: pressed the kill switch ({event.get('check_ms', '?')} ms)"
     if action == "ready":
         return f"listening on {event.get('mic', '?')} ({event.get('model', '?')} on the {event.get('device', '?')})"
     if action == "switched":

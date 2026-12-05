@@ -1,6 +1,7 @@
 """Kairo in the terminal: you type, Kairo answers.
 
-Layer 5 (interface). It only talks to you; the thinking happens in agent/brain.py.
+Layer 5 (interface). It only talks to you; the thinking happens in agent/brain.py (Claude Code), or in Kairo's
+own loop (agent/loop.py, D-57) when BRAIN in config.py says "own_loop" or Kairo starts with: kairo --own-loop
 When an answer asks for a DANGEROUS action, the terminal shows the plan from the
 ticket and asks me. Only my typed "yes" approves (D-25).
 The kill switch (D-31): Ctrl+C while Kairo works, or typing "stop", stops everything (also what
@@ -12,10 +13,18 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 
-from agent import approvals, killswitch
+from agent import approvals, killswitch, loop
 from agent.approvals import ApprovalError, Ticket
 from agent.brain import BrainError, Reply, ask
-from config import ALLOWED_ROOTS, APPROVAL_ROOTS, BULK_LIMIT, SANDBOX, WRITE_ROOTS
+from config import (
+    ALLOWED_ROOTS,
+    APPROVAL_ROOTS,
+    BRAIN,
+    BULK_LIMIT,
+    OLLAMA_MODEL,
+    SANDBOX,
+    WRITE_ROOTS,
+)
 
 EXIT_WORDS = {"exit", "quit", "bye"}
 STOP_WORDS = {"stop"}
@@ -24,15 +33,22 @@ STOPPED_NOTE = ("Stopped. Everything Kairo was doing has ended, and waiting appr
                 "Type resume to go on.")
 YES_WORDS = {"yes", "y"}
 TERMINAL_LINES = 40  # a long plan shows this many lines first
+OWN_LOOP_FLAG = "--own-loop"
 
 
-def main() -> None:
+def uses_own_loop(arguments: list[str], setting: str = BRAIN) -> bool:
+    """Kairo's own loop (D-57) when started with --own-loop, or when config.py's BRAIN says so."""
+    return OWN_LOOP_FLAG in arguments or setting == "own_loop"
+
+
+def main(arguments: list[str] | None = None) -> None:
     """Read a question, ask the brain, print the answer. Repeat until you type exit."""
     # When the output is not a real console (a pipe, a file, some terminals), Windows uses an old
     # text encoding that has no "→" or emoji, and printing them would crash. Show "?" instead.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    print_welcome()
+    own_loop = uses_own_loop(sys.argv[1:] if arguments is None else arguments)
+    print_welcome(own_loop)
     session_id: str | None = None
     while True:
         question = read_question()
@@ -45,7 +61,7 @@ def main() -> None:
             continue
         print("Kairo is thinking... (Ctrl+C stops everything)")
         try:
-            reply: Reply = ask(question, session_id)
+            reply: Reply = loop.ask(question, session_id) if own_loop else ask(question, session_id)
         except KeyboardInterrupt:  # Ctrl+C while Kairo works = the kill switch (D-31)
             killswitch.stop("terminal")
             print(f"\nKairo: {STOPPED_NOTE}\n")
@@ -108,9 +124,13 @@ def approval_box(ticket: Ticket, every_line: bool = False) -> str:
     return "\n".join(lines)
 
 
-def print_welcome() -> None:
-    """Show who Kairo is, where it may look, where it may change things, and what is blocked."""
+def print_welcome(own_loop: bool = False) -> None:
+    """Show who Kairo is, which brain thinks, where it may look, where it may change things, and what is blocked."""
     print("Kairo is ready. Type your question, or 'exit' to stop.")
+    if own_loop:
+        print(f"  Brain:          Kairo's own loop with {OLLAMA_MODEL} on this laptop (nothing leaves the laptop)")
+    else:
+        print("  Brain:          Claude Code (your Pro plan)")
     print(f"  Can look in:    {', '.join(str(root) for root in ALLOWED_ROOTS[1:])}")
     print(f"  Can delete:     {', '.join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX)}"
           " (only after you type yes)")
