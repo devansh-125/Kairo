@@ -503,9 +503,10 @@ def refuse_installed_apps(full_path: Path, verb: str = "delete") -> None:
     name = installed_apps.readable_name(app)
     here, folder = os.path.normcase(str(full_path)).rstrip("\\"), os.path.normcase(str(app.folder)).rstrip("\\")
     relation = "is the folder of" if here == folder else "is part of" if here.startswith(folder) else "holds"
+    kairo_can = "" if app.package else " (or Kairo's uninstall_app, after the user's card)"  # not Store apps (D-55)
     raise TrashError(f"Refused: {full_path} {relation} {name}, an installed app ({app.folder}). Kairo will not "
                      f"{verb} it: the app would break, and Windows refuses while the app runs. Uninstall it "
-                     f"first: Settings → Apps → Installed apps → {name} → Uninstall. Then ask again.")
+                     f"first: Settings → Apps → Installed apps → {name} → Uninstall{kairo_can}. Then ask again.")
 
 
 def _too_general_for_apps() -> set[str]:

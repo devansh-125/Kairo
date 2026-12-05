@@ -1,4 +1,5 @@
-"""Unit tests for "Wake up Kairo" (interfaces/wake.py, D-45). Cases WK-01 to WK-14 in TEST_CASES.md.
+"""Unit tests for "Wake up Kairo" and "Kairo stop" (interfaces/wake.py, D-45, D-56). Cases WK-01 to WK-14 and
+K-17 to K-22 in TEST_CASES.md.
 
 The listener runs with a FAKE microphone, Whisper and speech gate: no test opens my real mic. Two canaries use
 real parts on purpose: the soundcard helpers that find the built-in mic (they only read the list of mics), and
@@ -33,6 +34,7 @@ from interfaces.wake import (
     WakeListener,
     after_wake,
     built_in_microphone,
+    is_kill_phrase,
     sentences,
     windows_locked,
     words_after_wake,
@@ -163,6 +165,29 @@ def test_the_first_question_is_what_followed_the_phrase() -> None:
     assert words_after_wake("वेक अप कायरो, बैटरी कितनी है?") == "वेक अप कायरो, बैटरी कितनी है?"
 
 
+# ---------- "Kairo stop" (D-56: K-17, K-18) ----------
+
+
+@pytest.mark.parametrize("heard", [
+    "Kairo stop.", "Kairo, stop!", "Stop, Kairo.", "stop kairo", "Kairo stop stop", "Stop stop Kairo!",
+    "Hey Kairo, stop now.", "Kairo, please stop.", "Kairo stop everything.", "OK Kairo, stop it right now.",
+    "Cairo, stop.", "Kiro stop", "Carol, stop!",   # how Whisper wrote Windows' voices (WK-03)
+])
+def test_kairo_stop_is_the_kill_phrase(heard: str) -> None:
+    """K-17: the name and "stop", in either order, as the whole sentence."""
+    assert is_kill_phrase(heard)
+
+
+@pytest.mark.parametrize("heard", [
+    "Kairo, stop the music.", "Stop the download, Kairo will do it later", "Don't stop Kairo.", "stop",
+    "Stop talking.", "Kairo", "Kairo stopwatch", "Wake up Kairo, stop", "Kairo is a nonstop city", "",
+])
+def test_anything_else_is_not_the_kill_phrase(heard: str) -> None:
+    """K-18: a request with "stop" in it, plain "stop" (in a call it hangs up), or a longer sentence never stops
+    everything."""
+    assert not is_kill_phrase(heard)
+
+
 # ---------- Cutting sound into sentences (WK-06) ----------
 
 
@@ -290,21 +315,60 @@ def test_what_the_room_says_is_never_kept_or_logged(temporary_activity_log: Path
     assert [line["action"] for line in log_lines(temporary_activity_log)] == ["ready"]
 
 
-def test_never_listens_while_kairo_is_busy_or_turned_off() -> None:
-    """WK-08: the mic is closed and Whisper never runs; it listens again when Kairo is free."""
-    free = {"now": False}
+def test_never_listens_while_a_call_has_the_mic_or_turned_off() -> None:
+    """WK-08 (changed by D-56): while a call or a Voice question has its own mic, this mic is closed and Whisper
+    never runs; it listens again when the mic is free. My menu switch turns it off."""
+    mic_free = {"now": False}
     microphone = FakeMicrophone()
     whisper = FakeWhisper()
-    kairo = listener(microphone, whisper, may_listen=lambda: free["now"])
+    kairo = listener(microphone, whisper, mic_is_free=lambda: mic_free["now"])
     kairo.start()
-    wait_for(lambda: "busy" in kairo.status)
+    wait_for(lambda: "has the mic" in kairo.status)
     time.sleep(0.05)
     assert microphone.opens == 0 and whisper.seconds == []
-    free["now"] = True
+    mic_free["now"] = True
     wait_for(lambda: kairo.listening and microphone.is_open)
+    assert "“Wake up Kairo” and “Kairo stop”" in kairo.status
     kairo.enabled = False  # my menu switch
     wait_for(lambda: "turned it off" in kairo.status and not microphone.is_open)
     kairo.close()
+
+
+def test_while_kairo_works_only_kairo_stop_counts(temporary_activity_log: Path) -> None:
+    """K-19: busy: "Wake up Kairo" and the room are dropped (never logged); "Kairo stop" presses the switch at
+    once, by "voice"; the log has the action, never the words; then the mic closes, like for any stop."""
+    microphone = FakeMicrophone(sound(1) + sound(1, QUIET) + sound(1) + sound(1, QUIET) + sound(1) + sound(1, QUIET))
+    whisper = FakeWhisper("Wake up Kairo, open YouTube", "my bank PIN is 4321", "Kairo, stop!")
+    woke: list[np.ndarray] = []
+    kairo = listener(microphone, whisper, woke, may_listen=lambda: False)
+    kairo.start()
+    wait_for(lambda: "only for “Kairo stop”" in kairo.status)
+    wait_for(lambda: killswitch.is_stopped() and not microphone.is_open)
+    kairo.close()
+    assert woke == [] and killswitch.state().by == "voice"
+    log = temporary_activity_log.read_text(encoding="utf-8")
+    assert "4321" not in log and "YouTube" not in log and "stop!" not in log
+    assert [line["action"] for line in log_lines(temporary_activity_log) if line["event"] == "wake"] == ["ready", "stop"]
+
+
+def test_kairo_stop_also_works_while_kairo_is_free() -> None:
+    """K-20: like the Stop button, it latches even when nothing runs; it never wakes Kairo."""
+    woke: list[np.ndarray] = []
+    microphone = FakeMicrophone(sound(1) + sound(1, QUIET))
+    kairo = listener(microphone, FakeWhisper("Stop, Kairo."), woke)
+    kairo.start()
+    wait_for(lambda: killswitch.is_stopped() and "stopped" in kairo.status)
+    kairo.close()
+    assert woke == [] and killswitch.state().by == "voice"
+
+
+def test_a_voice_can_never_resume_kairo() -> None:
+    """K-21: anyone in the room (or a video) may stop Kairo, but starting again needs my hand."""
+    killswitch.stop("voice")
+    with pytest.raises(killswitch.KillSwitchError, match="never a voice"):
+        killswitch.resume("voice")
+    assert killswitch.is_stopped()
+    assert 'saying "Kairo stop"' in killswitch.message()
 
 
 def test_the_kill_switch_closes_the_mic_until_resume() -> None:
@@ -390,3 +454,14 @@ def test_the_real_whisper_hears_the_phrase_and_the_question() -> None:
     assert after_wake(whisper.transcribe(question[:int(wake.CHECK_SECONDS * SAMPLE_RATE)])) is not None
     assert "battery" in words_after_wake(whisper.transcribe(question)).lower()
     assert after_wake(whisper.transcribe(said_by_windows("I wake up at six every day."))) is None
+
+
+@pytest.mark.skipif(not voice._cached_model(WAKE_MODEL), reason="Whisper small.en is not downloaded")
+def test_the_real_whisper_hears_kairo_stop() -> None:
+    """K-17 with the real small.en: Windows' voice saying it, the way a person would, is the kill phrase;
+    a request with "stop" in it is not."""
+    whisper = Transcriber(WAKE_MODEL)
+    for said in ("Kairo, stop!", "Stop, Kairo."):
+        heard = whisper.transcribe(said_by_windows(said)[:int(wake.CHECK_SECONDS * SAMPLE_RATE)])
+        assert is_kill_phrase(heard), f"Whisper wrote {heard!r}"
+    assert not is_kill_phrase(whisper.transcribe(said_by_windows("Kairo, stop the music.")))

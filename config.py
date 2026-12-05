@@ -60,6 +60,13 @@ KILL_SWITCH_KEY: str = "Ctrl+Alt+K"
 # Right-click the K button to pause it until the panel restarts.
 WAKE_WORD: bool = True
 
+# The brain (D-09, D-57). "claude_code": Claude Code with my Pro plan (agent/brain.py, D-15). "own_loop": Kairo's
+# own agent loop (agent/loop.py) with a model on this laptop through Ollama, so nothing leaves the laptop.
+# `.\kairo --own-loop` tries the own loop once without changing this. The terminal only, for now.
+BRAIN: str = "claude_code"
+OLLAMA_MODEL: str = "qwen3:8b"
+OLLAMA_URL: str = "http://127.0.0.1:11434"  # Ollama's own address on this laptop; Kairo only connects to it
+
 # Trusted websites (D-38). On these EXACT hosts Kairo opens pages, searches, clicks links and types into a
 # search box without a card, even after the chat touched private data, and reading them does not make the
 # chat "private". Only sites where what Kairo sends stays in my own account (a search, a video).

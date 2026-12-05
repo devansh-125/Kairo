@@ -11,7 +11,8 @@ import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
-from agent import killswitch, taint
+from agent import approvals, installed_apps, killswitch, taint
+from agent.installed_apps import Program
 from config import PROJECT_ROOT
 from servers import app_windows, chrome_window, desktop_logic, desktop_server, keyboard
 from servers.desktop_server import mcp
@@ -25,16 +26,42 @@ def anyio_backend() -> str:
 
 
 async def test_every_tool_that_changes_something_is_write() -> None:
-    """DK-08: eight WRITE tools and one READ tool (list_windows, D-46); open_app's description lists the apps
-    from config.py."""
+    """DK-08: eight WRITE tools, two READ tools (list_windows, D-46; list_installed_apps, D-55) and one DANGEROUS
+    tool (uninstall_app, D-55); open_app's description lists the apps from config.py."""
     async with Client(mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert sorted(tools) == ["list_windows", "lock_screen", "media_control", "open_app", "open_file", "set_volume",
-                             "show_in_explorer", "switch_window", "type_text"]
+    assert sorted(tools) == ["list_installed_apps", "list_windows", "lock_screen", "media_control", "open_app",
+                             "open_file", "set_volume", "show_in_explorer", "switch_window", "type_text",
+                             "uninstall_app"]
     levels = {name: tool.meta["kairo_level"] for name, tool in tools.items()}
-    assert levels == {**dict.fromkeys(tools, "WRITE"), "list_windows": "READ"}
-    assert all(tool.annotations.read_only_hint is (name == "list_windows") for name, tool in tools.items())
+    assert levels == {**dict.fromkeys(tools, "WRITE"), "list_windows": "READ", "list_installed_apps": "READ",
+                      "uninstall_app": "DANGEROUS"}
+    readers = {"list_windows", "list_installed_apps"}
+    assert all(tool.annotations.read_only_hint is (name in readers) for name, tool in tools.items())
+    assert all(tool.annotations.destructive_hint is (name == "uninstall_app") for name, tool in tools.items())
     assert "VS Code" in tools["open_app"].description and "WhatsApp" in tools["open_app"].description
+
+
+async def test_uninstall_app_through_mcp_only_makes_a_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                           temporary_activity_log: Path) -> None:
+    """UN-04 through MCP: the brain gets "needs_approval" and a ticket; the log says "waiting"; nothing starts
+    (conftest's launch() would fail the test)."""
+    exe = tmp_path / "Grammarly" / "Uninstall.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    grammarly = Program("Grammarly for Windows", "Grammarly", "1.2.3", r"HKCU\Uninstall\Grammarly", f'"{exe}"', None)
+    monkeypatch.setattr(installed_apps, "programs", lambda: [grammarly])
+    async with Client(mcp) as client:
+        listed = await client.call_tool("list_installed_apps", {"name_contains": "grammarly"})
+        asked = await client.call_tool("uninstall_app", {"name": "grammarly"})
+    assert listed.structured_content["programs"][0]["can_uninstall"] is True
+    assert asked.structured_content["needs_approval"] is True
+    assert asked.structured_content["waiting_for"] == "Uninstall Grammarly for Windows"
+    ticket = approvals.get(asked.structured_content["ticket"])
+    assert ticket is not None and ticket.status == "waiting"
+    line = json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert (line["tool"], line["level"], line["status"]) == ("uninstall_app", "DANGEROUS", "waiting")
+    assert line["summary"] == f"card {ticket.id}: Uninstall Grammarly for Windows"
 
 
 async def test_open_app_through_mcp_is_logged(monkeypatch: pytest.MonkeyPatch, temporary_activity_log: Path) -> None:

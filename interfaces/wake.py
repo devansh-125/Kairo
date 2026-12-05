@@ -1,4 +1,4 @@
-""""Wake up Kairo": Kairo listens for its name and starts a call, from any screen (D-45).
+""""Wake up Kairo" starts a call from any screen (D-45); "Kairo stop" presses the kill switch (D-56).
 
 Layer 5 (interface). A plain module; the desktop app (always on, starts with Windows) runs it in its own thread:
 - Ears: ONLY the laptop's built-in mic (the one in Windows' "computer" container), never a Bluetooth headset,
@@ -8,12 +8,16 @@ Layer 5 (interface). A plain module; the desktop app (always on, starts with Win
 - Only then Whisper (small.en, on the GPU: ~0.2 s) writes the first 3 s, and Kairo checks they START with
   "wake up Kairo" (or how Whisper spells it: Cairo, Kiro...). Anything else is dropped at once: never logged,
   kept or sent. Nothing goes to Claude before the phrase.
-- Never while Kairo is busy (a call, a Voice question, an answer), stopped (the kill switch, D-31), while Windows
-  is locked, or when I turn it off (right-click the K button). The mic is closed then.
+- "Kairo stop" (or "stop Kairo", the whole sentence) presses the kill switch at once (D-56). While Kairo WORKS
+  (an answer is coming), this mic stays open for that phrase only: "Wake up Kairo" does not count then, and
+  every other sentence is dropped the same way. A voice can only stop Kairo, never resume it.
+- The mic is closed while a call or a Voice question has its own mic (they hear "Kairo stop" themselves,
+  chat_view.py), while Kairo is stopped (the kill switch, D-31), while Windows is locked, or when I turn it off
+  (right-click the K button).
 - The panel (desktop_app.py) gets the whole sentence and starts a call in the BACKGROUND (it never covers what
   Kairo does on my screen; the K button's ring shows the call). The words after the phrase ("Wake up Kairo,
   what's my battery?") are the call's first question.
-Tests: WK-01 to WK-15 in TEST_CASES.md.
+Tests: WK-01 to WK-15 and K-17 to K-24 in TEST_CASES.md.
 """
 
 import ctypes
@@ -65,6 +69,18 @@ WAKE = re.compile(rf"^\W*(?:(?:{'|'.join(LEAD_WORDS)})\W+)*wake\W*up\W+(?:{'|'.j
                   re.IGNORECASE | re.DOTALL)
 NO_BUILT_IN_MIC = ("This PC has no built-in microphone Kairo can use, so \"Wake up Kairo\" is off "
                    "(it never listens through Bluetooth earbuds).")
+# "Kairo stop" (D-56): the name and "stop" are the whole sentence, in either order ("Kairo, stop!", "Stop, Kairo",
+# "Kairo, please stop now"). "Kairo, stop the music" is a request, not the kill switch, so it does not count.
+NAME = rf"(?:{'|'.join(KAIRO_SOUNDS)})"
+STOP_FILLERS = ("now", "please", "everything", "it", "right", "immediately", "all", "that", "stop")
+KILL = re.compile(rf"^\W*(?:(?:{'|'.join(LEAD_WORDS)})\W+)*"
+                  rf"(?:{NAME}\W+(?:please\W+)?stop|(?:stop\W+)+(?:please\W+)?{NAME})"
+                  rf"(?:\W+(?:{'|'.join(STOP_FILLERS)}))*\W*$", re.IGNORECASE)
+
+
+def is_kill_phrase(text: str) -> bool:
+    """True when the whole sentence is "Kairo stop" (D-56), the way Whisper may write it."""
+    return bool(KILL.match(text.strip()))
 
 
 def after_wake(text: str) -> str | None:
@@ -234,9 +250,12 @@ def _play_sound(sound: np.ndarray, rate: int) -> None:
 
 
 class WakeListener:
-    """Listens for "Wake up Kairo" in its own thread and calls `on_wake(sound)` with the whole sentence.
+    """Listens in its own thread: "Wake up Kairo" calls `on_wake(sound)` with the whole sentence; "Kairo stop"
+    presses the kill switch (D-56).
 
-    `may_listen()` is the panel's answer to "is Kairo free?" (no call, no Voice question, no answer coming).
+    `may_listen()` is the panel's answer to "is Kairo free?" (no call, no Voice question, no answer coming): only
+    then does "Wake up Kairo" count. `mic_is_free()`: no call or Voice question has its own mic open; if one has,
+    this mic is closed. While Kairo works (not free, mic free) it listens for "Kairo stop" only.
     `enabled` is my switch (right-click the K button). `listening` and `status` are shown on the K button.
     Tests pass a fake microphone, Whisper and speech gate.
     """
@@ -244,9 +263,10 @@ class WakeListener:
     def __init__(self, on_wake: Callable[[np.ndarray], None], may_listen: Callable[[], bool] = lambda: True,
                  microphone: Any = None, transcriber: Any = None, gate: Any = None,
                  find_microphone: Callable[[], tuple[int, str]] = built_in_microphone,
-                 locked: Callable[[], bool] = windows_locked) -> None:
+                 locked: Callable[[], bool] = windows_locked, mic_is_free: Callable[[], bool] = lambda: True) -> None:
         self.on_wake = on_wake
         self.may_listen = may_listen
+        self.mic_is_free = mic_is_free
         self.microphone = microphone  # None: the built-in mic, found when the listener starts
         self.microphone_name = "a test microphone" if microphone else ""
         self.transcriber = transcriber or Transcriber(WAKE_MODEL)
@@ -282,9 +302,15 @@ class WakeListener:
             return "Not listening: Kairo is stopped (press Resume)."
         if self.locked():
             return "Not listening: Windows is locked."
-        if not self.may_listen():
-            return "Not listening: Kairo is busy (a call, a Voice question or an answer)."
+        if not self.mic_is_free():
+            return "Not listening: a call or a Voice question has the mic (it hears “Kairo stop” too)."
         return ""
+
+    def listening_status(self) -> str:
+        """What the K button's menu says while the mic is open: both phrases, or "Kairo stop" only while Kairo works."""
+        if self.may_listen():
+            return f"Listening for “Wake up Kairo” and “Kairo stop” ({self.microphone_name})."
+        return f"Kairo is working: listening only for “Kairo stop” ({self.microphone_name})."
 
     def _run(self) -> None:
         try:
@@ -316,12 +342,12 @@ class WakeListener:
                   device=getattr(self.transcriber, "device", ""))
 
     def _listen(self) -> None:
-        """Listen until a sentence starts with the phrase, or Kairo may no longer listen."""
+        """Listen until a sentence is one of the phrases, or Kairo may no longer listen."""
         self._stop.clear()
         self.listening = True
-        self.status = f"Listening for “Wake up Kairo” ({self.microphone_name})."
+        self.status = self.listening_status()
         for sentence in sentences(self._chunks(), self.gate):
-            if self._heard_wake(sentence):
+            if self._heard(sentence):
                 return
 
     def _chunks(self) -> Iterator[np.ndarray]:
@@ -329,16 +355,20 @@ class WakeListener:
         for count, chunk in enumerate(self.microphone.chunks(self._stop), start=1):
             self._last_problem = ""  # the mic works again: a new problem is worth a log line
             yield chunk
-            if count % CHECK_EVERY_CHUNKS == 0 and self.why_not():
-                self._stop.set()
-                return
+            if count % CHECK_EVERY_CHUNKS == 0:
+                if self.why_not():
+                    self._stop.set()
+                    return
+                self.status = self.listening_status()  # Kairo started or finished working
 
-    def _heard_wake(self, sentence: np.ndarray) -> bool:
-        """Read the start of one sentence. Not the phrase: it is dropped here, never logged or kept."""
+    def _heard(self, sentence: np.ndarray) -> bool:
+        """Read the start of one sentence. Neither phrase: it is dropped here, never logged or kept."""
         began = datetime.now() - timedelta(seconds=len(sentence) / SAMPLE_RATE)
         started = time.perf_counter()
         text = self.transcriber.transcribe(sentence[:int(CHECK_SECONDS * SAMPLE_RATE)])
-        if after_wake(text) is None:
+        if is_kill_phrase(text):
+            return self._heard_stop(started)
+        if after_wake(text) is None or not self.may_listen():  # while Kairo works, only "Kairo stop" counts
             return False
         if self.why_not() or killswitch.stopped_since(began):  # a phrase from before a stop never wakes Kairo
             return False
@@ -347,6 +377,13 @@ class WakeListener:
         log_event("wake", action="woke", seconds=round(len(sentence) / SAMPLE_RATE, 1),
                   check_ms=round((time.perf_counter() - started) * 1000))  # never the words
         self.on_wake(sentence)
+        return True
+
+    def _heard_stop(self, started: float) -> bool:
+        """"Kairo stop": press the kill switch now (D-56). The mic then closes, like for any stop."""
+        if not self._closed.is_set() and self.enabled:
+            killswitch.stop("voice")  # pressing it again while stopped changes nothing
+            log_event("wake", action="stop", check_ms=round((time.perf_counter() - started) * 1000))  # never the words
         return True
 
     def _pause(self, reason: str) -> None:

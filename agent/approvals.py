@@ -10,7 +10,8 @@ Layer 3 (safety). The model can never approve, and my approval never travels thr
    waiting (each ticket works once), has not expired (APPROVAL_MINUTES), and a fresh dry
    run gives exactly the same plan. If anything changed, Kairo must ask again.
 Tickets live in %LOCALAPPDATA%\\Kairo\\approvals.db, which Kairo's tools can never open.
-A new kind of action that needs my OK (send an email; a move outside my Desktop, D-32) = one more entry in ACTIONS.
+A new kind of action that needs my OK (send an email; a move outside my Desktop, D-32; uninstalling a program,
+D-55) = one more entry in ACTIONS.
 Tests: AP-01 to AP-19 in TEST_CASES.md.
 """
 
@@ -24,7 +25,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agent import browser_actions, journal, killswitch, moves, trash, typing_actions
+from agent import (
+    browser_actions,
+    journal,
+    killswitch,
+    moves,
+    trash,
+    typing_actions,
+    uninstall_actions,
+)
 from agent.activity_log import log_event
 from config import APPROVAL_MINUTES, TRASH_KEEP_HOURS
 
@@ -473,6 +482,10 @@ ACTIONS: dict[str, Action] = {
     "type_text": Action(prepare=typing_actions.prepare, run=typing_actions.run,
                         describe=lambda plan: Description(*typing_actions.describe(plan)),
                         outcome=typing_actions.outcome),
+    # Uninstalling one program with Windows' own uninstaller (D-55): always a card.
+    "uninstall": Action(prepare=uninstall_actions.prepare, run=uninstall_actions.run,
+                        describe=lambda plan: Description(*uninstall_actions.describe(plan)),
+                        outcome=uninstall_actions.outcome),
 }
 
 

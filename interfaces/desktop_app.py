@@ -329,13 +329,24 @@ class KairoApp:
         if not WAKE_WORD:
             self.launcher.wake_on.set(False)
             return
-        self.wake = WakeListener(on_wake=self.wakes.put, may_listen=self.kairo_is_free)
+        self.wake = WakeListener(on_wake=self.wakes.put, may_listen=self.kairo_is_free, mic_is_free=self.mic_is_free)
         self.wake.start()
         self.check_wake()
 
     def kairo_is_free(self) -> bool:
         """No call, no Voice question, no answer coming. Asked from the listener's thread, so it only reads values."""
         return self.chat.mode != "call" and not self.chat.voice_busy and not self.chat.busy
+
+    def mic_is_free(self) -> bool:
+        """May the built-in mic listen (for "Kairo stop" at least, D-56)? Not while a Voice question records, and in
+        a call only while the call is thinking: its own mic is closed then, and it hears "Kairo stop" itself
+        whenever it listens. Never while I muted the call. Asked from the listener's thread: it only reads values."""
+        chat = self.chat
+        if chat.voice_busy:
+            return False
+        if chat.mode == "call":
+            return chat.busy and not chat.listening and not chat.muted
+        return True
 
     def switch_wake(self, on: bool) -> None:
         """My menu switch: listen for "Wake up Kairo" or not, until the panel restarts."""

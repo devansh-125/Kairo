@@ -88,7 +88,7 @@ def test_the_chat_loop_asks_about_each_ticket(write_sandbox: Path, fake_windows:
     monkeypatch.setattr(terminal, "read_question", lambda: next(questions))
     monkeypatch.setattr(terminal, "ask", lambda question, session_id: Reply("Approve it below.", "s1", [ticket]))
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
-    terminal.main()
+    terminal.main([])  # never sys.argv: how pytest was started must not pick the brain
     assert not (write_sandbox / "Docs" / "notes.txt").exists()
 
 
@@ -101,7 +101,7 @@ def run_terminal(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[
     typed = iter([*questions, None])
     monkeypatch.setattr(terminal, "read_question", lambda: next(typed))
     monkeypatch.setattr(terminal, "ask", ask)
-    terminal.main()
+    terminal.main([])  # never sys.argv: how pytest was started must not pick the brain
     return capsys.readouterr().out
 
 
@@ -126,3 +126,31 @@ def test_typing_stop_and_resume(monkeypatch: pytest.MonkeyPatch, capsys: pytest.
                            lambda question, session_id: pytest.fail("the brain was asked"))
     assert "Stopped." in printed and "Running again." in printed and "Kairo is not stopped." in printed
     assert killswitch.is_stopped() is False
+
+
+# ---------- Which brain thinks (LP-15, D-57) ----------
+
+
+def test_the_own_loop_is_chosen_by_the_flag_or_the_setting() -> None:
+    """LP-15: `kairo --own-loop`, or BRAIN = "own_loop" in config.py; Claude Code otherwise."""
+    assert terminal.uses_own_loop(["--own-loop"]) and terminal.uses_own_loop([], setting="own_loop")
+    assert not terminal.uses_own_loop([], setting="claude_code")
+
+
+def test_with_the_flag_questions_go_to_kairos_own_loop(monkeypatch: pytest.MonkeyPatch,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """LP-15: the welcome says which brain thinks, and Claude Code is never started."""
+    asked: list[tuple[str, str | None]] = []
+
+    def own_loop(question: str, session_id: str | None) -> Reply:
+        asked.append((question, session_id))
+        return Reply("Your battery is at 80%.", "s1")
+
+    typed = iter(["battery?", "and now?", None])
+    monkeypatch.setattr(terminal, "read_question", lambda: next(typed))
+    monkeypatch.setattr(terminal, "ask", lambda question, session_id: pytest.fail("Claude Code was asked"))
+    monkeypatch.setattr(terminal.loop, "ask", own_loop)
+    terminal.main(["--own-loop"])
+    printed = capsys.readouterr().out
+    assert asked == [("battery?", None), ("and now?", "s1")]  # the second question keeps the conversation
+    assert "Brain:          Kairo's own loop with" in printed and "Kairo: Your battery is at 80%." in printed

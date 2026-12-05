@@ -251,6 +251,14 @@ Latched, like an emergency-stop button: it stays stopped until I press Resume.
 | K-14 | Stop while another part of Kairo reads the switch | Hold `stop.json` open (like the wake listener checking it) for 0.2 s; press Stop | Stop waits a moment and works: Kairo is stopped. Before the fix: "Access is denied" and NOT stopped (found by the CI rehearsal, D-49) | | | test_killswitch.py |
 | K-15 | Read while the switch is being replaced | Reading `stop.json` fails once with "Access is denied" | Kairo reads it again and gives the right answer | | | test_killswitch.py |
 | K-16 | The switch stays locked | `stop.json` stays open longer than the retry time (1 s) | Stop raises the error: the kill switch never fails silently | | | test_killswitch.py |
+| K-17 | "Kairo stop" by voice (D-56) | "Kairo stop.", "Stop, Kairo", "Kairo, please stop now", "Cairo, stop", "Carol, stop!" | The kill phrase: the name and "stop" in either order, as the whole sentence | Real small.en, Windows' voice: "Kairo, stop!" and "Stop, Kairo." are the kill phrase; "Kairo, stop the music." is not | ✓ | test_wake.py |
+| K-18 | Not the kill phrase | "Kairo, stop the music", plain "stop", "Stop talking", "Don't stop Kairo", "Kairo stopwatch" | Never the kill switch (plain "stop" in a call still hangs up) | | | test_wake.py |
+| K-19 | While Kairo works | An answer is coming; the room says "Wake up Kairo, open YouTube", "my bank PIN is 4321", then "Kairo, stop!" | Only "Kairo stop" counts: stopped by "voice"; the other sentences dropped and never logged; the log has "stop", never the words; the mic then closes | | | test_wake.py |
+| K-20 | While Kairo is free | "Stop, Kairo." | Stopped (it latches, like the Stop button); never wakes Kairo | | | test_wake.py |
+| K-21 | A voice cannot resume | Resume by "voice" | Refused ("never a voice"); still stopped; the message names "saying "Kairo stop"" | | | test_wake.py |
+| K-22 | In a call | The call hears "Kairo, stop!" | The switch is pressed by "voice"; nothing goes to the AI; the panel hangs up and says 'Kairo stopped (saying "Kairo stop")' | | | test_dashboard_window.py |
+| K-23 | Which mic listens | Chat; Chat with an answer coming; a Voice question recording; a call listening, thinking, muted | The built-in mic listens in Chat (also while busy) and while a call thinks; never while a Voice question records, a call listens, or I muted the call | | | test_dashboard_window.py |
+| K-24 | Real voice (manual) | Ask Kairo something long (in the panel's Chat), then say "Kairo stop" from about 1 m away; then in a call | Stopped within about 2 s; the panel shows "Stopped" and why; Resume works only by click | | | (manual) |
 
 ## files_server → move_files, rename_file, create_folder (WRITE, D-32)
 
@@ -345,6 +353,27 @@ READ can look, or more than 20 items in one question (bulk limit), they make ONE
 | DK-35 | Real Windows parts (canary) | Windows' input record; UI Automation starts | The keyboard record is the size Windows expects; UI Automation opens (nothing is typed or read) | | | test_typing_actions.py |
 | DK-36 | Real brain (manual) | In a call: "type 'hello from Kairo' in Notepad"; "write a prompt in VS Code and send it" | Notepad gets the text at once; the VS Code one waits for my card | | | |
 | DK-37 | No speakers at all | A PC with no audio device: Windows answers "Element not found" (0x80070490), as on GitHub's computer (D-49); another audio error | `read_volume` and `set_volume`: "No speakers or headphones were found."; any other audio error: "Windows could not reach the speakers' volume: ..."; never "an unexpected problem" | First GitHub run (2026-12-05): a raw COMError | | test_desktop_logic.py |
+
+## desktop_server → list_installed_apps (READ), uninstall_app (DANGEROUS) (D-55)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| UN-01 | Windows' real program list | Read the classic programs on this laptop (read-only) | Each has a name, the command its Uninstall runs, and its place (HKLM/HKCU); sorted by name | 2026-12-05, this laptop: 79 programs (52 quoted commands, 18 msiexec, 9 bare paths) | ✓ | test_installed_apps.py |
+| UN-02 | Only what Settings shows | Entries that are hidden (SystemComponent), updates (ParentKeyName, ReleaseType), with no UninstallString or no name | Left out; a normal entry keeps name, publisher, version, size, folder | | | test_installed_apps.py |
+| UN-03 | Listed twice | The same program in the 64-bit and the 32-bit list | Shown once | | | test_installed_apps.py |
+| UN-04 | Happy case | `uninstall_app("grammarly")` (also through MCP) | ONE card "Uninstall Grammarly for Windows"; nothing starts; the log says "waiting"; the ticket remembers the program's place in Windows' list, not only its name | | | test_uninstall.py, test_desktop_server.py |
+| UN-05 | The card | The ticket above | Program, publisher, version, size, the exact uninstaller that will start; "Kairo cannot undo an uninstall" | | | test_uninstall.py |
+| UN-06 | Approved | Approve in the terminal | That command starts once; the program leaves Windows' list: "Grammarly for Windows is uninstalled" | | | test_uninstall.py |
+| UN-07 | The uninstaller waits for me | Still listed after 20 s | "The uninstaller ... started. Finish it in its window", never "uninstalled" | | | test_uninstall.py |
+| UN-08 | Never Windows' parts | Edge WebView2, Visual C++, .NET, a driver, "Windows ...", a chipset; NoRemove = 1 | Refused before any card, with the reason and "Settings → Apps" | Real list: Edge, 2 drivers, 2 Intel parts, 2 Visual C++, 2 Windows parts refused | ✓ | test_uninstall.py |
+| UN-09 | Never what Kairo runs on | "Python 3.12.6 (64-bit)" (Kairo's Python, by name); a program whose folder holds Kairo or sits inside Kairo's Python; uv; Claude Code | Refused: "Kairo itself needs ..."; another Python (2.7) is a normal program | Real list: "Python 3.12.6 (64-bit)" refused | ✓ | test_uninstall.py |
+| UN-10 | Odd uninstallers | Through cmd, PowerShell or RunDll32; a missing uninstaller; not a full path; not a .exe; a quote that never closes | Refused with the reason; nothing starts | Real list: 3 NVIDIA programs use RunDll32: refused | ✓ | test_uninstall.py |
+| UN-11 | Read like Windows | `MsiExec.exe /I{code} ACER=1 ...`; an unquoted path with spaces | msiexec from System32 with only `/x {code}`; the full path up to ".exe", then its arguments | | | test_uninstall.py |
+| UN-12 | Which program? | "kiro" with "Kiro" and "Kiro CLI"; "python" with two Pythons; "Spotify" (not installed); empty | The exact name wins; several: all listed, "ask the user which one"; none: "list_installed_apps", and that Store apps are not in it | | | test_uninstall.py |
+| UN-13 | Things changed | Uninstalled by hand, or updated, between the card and my OK | Nothing starts; "changed", "Ask Kairo again" | | | test_uninstall.py |
+| UN-14 | Stop and No | Kill switch while Kairo watches; No in Windows' administrator prompt | Kairo stops watching and never closes the uninstaller; "the administrator prompt was answered No, so nothing was uninstalled" | | | test_uninstall.py |
+| UN-15 | The list | `list_installed_apps()`, then with "grammarly" | Each program with can_uninstall, and why_not when refused; the filter; "Store apps are not listed" | | | test_uninstall.py |
+| UN-16 | Real uninstall (manual) | In the panel: "uninstall Grammarly" → approve the card | Windows' own uninstaller runs; Grammarly is gone from Settings → Apps; asking again: "No installed program is called ..." | | | (manual) |
 
 ## browser_server → your own Chrome, through the Kairo extension (D-36, D-37)
 
@@ -466,6 +495,36 @@ Relative paths always start inside the first allowed folder (see D-13).
 | WB-11 | The panel uses it | Start a call, ask twice, say "new chat", hang up | The call starts the brain at once, both questions use it, "new chat" starts a fresh one, hang-up closes it | | | test_dashboard_window.py |
 | WB-12 | Kairo says what it is doing | A question that uses a tool | "Let me check..." is said and shown before the answer; no "One moment" filler once Kairo has spoken | | | test_dashboard_window.py |
 | WB-13 | Kairo never cuts itself off | Its "Let me check" sentence is still playing when the answer arrives | The answer waits for that sentence to end; a filler ("One moment") may be cut; talking over Kairo still stops everything | | | test_voice.py |
+
+---
+
+## agent → Kairo's own loop and its model (Phase 2, D-57)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| LM-01 | The request to Ollama | One chat with one tool | `/api/chat` on 127.0.0.1, the model from config.py, not streamed, thinking off, temperature 0, a 16k context | as expected | ✅ | test_model.py |
+| LM-02 | Tool calls and tokens are read | Arguments as a dict, and as JSON text | Both become ToolCalls; tokens = read + written | as expected | ✅ | test_model.py |
+| LM-03 | Thinking is hidden | `<think>...</think>` before the answer | Only the answer | as expected | ✅ | test_model.py |
+| LM-04 | Unreadable answers | No message; a tool call without a name; arguments not JSON | Clear ModelError; bad arguments are marked for the loop | as expected | ✅ | test_model.py |
+| LM-05 | The usual problems | Ollama closed; model not downloaded; too slow | "Ollama is not running…", "Run: ollama pull …", "did not answer within…" | as expected | ✅ | test_model.py |
+| LM-06 | Turns as messages; the fake model | A turn with a tool call; a 2-turn script | Ollama's message form; the script plays in order and is remembered | as expected | ✅ | test_model.py |
+| LM-07 | The real qwen3:8b (canary) | "What's my battery level?" with the battery tool | It calls battery (skipped when Ollama is not running) | as expected | ✅ | test_model.py |
+| LP-01 | Think, act, repeat | Model asks for battery, then answers | The tool runs through MCP, its JSON goes back, the words are the answer; the log has the steps and tokens, never the answer | as expected | ✅ | test_loop.py |
+| LP-02 | Words only | "hello"; an empty answer | One model call, no tool; never an empty reply | as expected | ✅ | test_loop.py |
+| LP-03 | A tool problem is told, not the end | An unknown tool; arguments not JSON; a tool that fails | The model reads "Error: …" and answers; bad arguments never reach the tool | as expected | ✅ | test_loop.py |
+| LP-04 | Max steps | A model that calls tools forever (limit 3) | "I stopped after 3 steps…", 3 model calls | as expected | ✅ | test_loop.py |
+| LP-05 | Token budget | One turn over the budget | "I stopped: … tokens", its tools do not run | as expected | ✅ | test_loop.py |
+| LP-06 | Kill switch before and during a tool | Stopped before; pressed while a tool runs | Model never asked; no next tool or model call; the terminal gets the BrainError, even through MCP's exception groups | as expected | ✅ | test_loop.py |
+| LP-07 | Kill switch while the model thinks | A slow model; stop after 0.3 s | Stopped within about 0.25 s, not when the model finishes | as expected | ✅ | test_loop.py |
+| LP-08 | Model or server problems | Ollama closed; a crash in the model; a server that dies at start | A clear BrainError naming the problem or the server; logged as an error | as expected | ✅ | test_loop.py |
+| LP-09 | The conversation | Two questions in one session; another session; 3 questions with room for 2 | Q&A remembered (not tool steps), per session, only the latest | as expected | ✅ | test_loop.py |
+| LP-10 | Cards | A tool makes a card; approve; ask again | The reply carries the ticket; the next question starts with Kairo's note | as expected | ✅ | test_loop.py |
+| LP-11 | Servers and rules | The servers' start commands; the system prompt | files, system, desktop (no browser), each with `--request` and `--session`; today's date, my home folder; the spoken style in a call | as expected | ✅ | test_loop.py |
+| LP-12 | Big results and pictures | A 20,000-character result; a picture | Cut to 12,000 with a note; a picture becomes a short note | as expected | ✅ | test_loop.py |
+| LP-13 | The real system server, in this process | Model asks for disk_space | Real drives come back as JSON | as expected | ✅ | test_loop.py |
+| LP-14 | The real system server, as its own program | Model asks for cpu_memory_usage, server over stdio | Real numbers come back, the answer is the model's words | as expected | ✅ | test_loop.py |
+| LP-15 | Which brain the terminal uses | `--own-loop`; BRAIN in config.py; nothing | Own loop for the flag or the setting, else Claude Code; the welcome says which | as expected | ✅ | test_terminal.py |
+| LP-16 | The real thing (manual) | `.\kairo --own-loop`: "What's my battery level?", "How much free space is on my C drive?", "open Notepad" | Right tool, right number; Notepad opens; the panel's Activity shows "🧠 own loop" steps | | | manual |
 
 ---
 
@@ -618,7 +677,7 @@ Relative paths always start inside the first allowed folder (see D-13).
 | WK-05 | Whisper reads only the start | Someone talks for 10 s | Whisper gets the first 3 s only; the panel gets the whole sound | | | test_wake.py |
 | WK-06 | Cutting sound into sentences | Silence; a click; a sentence with a short pause; two sentences 1 s apart; 31 s of talk | Nothing; nothing (under 0.4 s of voice is never read); one sentence with the 0.5 s before it; two; cut at 30 s | | | test_wake.py |
 | WK-07 | What the room says stays private | Someone near the laptop talks, without the phrase | Never logged, kept or sent anywhere: the log has no words, and Kairo goes on listening | | | test_wake.py |
-| WK-08 | Never while Kairo is busy or turned off | In a call, a Voice question, while an answer comes, or my menu switch off | The wake mic is closed and Whisper never runs; it listens again when Kairo is free | | | test_wake.py |
+| WK-08 | Never while another mic listens, or turned off (changed by D-56) | A call or a Voice question has its own mic, or my menu switch off | The wake mic is closed and Whisper never runs; it listens again when the mic is free. While an answer comes it listens for "Kairo stop" only (K-19) | | | test_wake.py |
 | WK-09 | The kill switch | Kairo is stopped; or the phrase was said just before a stop | The mic is closed while stopped; it listens again after Resume; a phrase from before the stop never wakes Kairo | | | test_wake.py |
 | WK-10 | Windows is locked | The screen is locked, or Kairo cannot tell | The mic is closed and Kairo never wakes; it listens again after I unlock | | | test_wake.py |
 | WK-11 | Only the laptop's own mic | Bluetooth earbuds are the default mic | Kairo listens on the built-in mic (Windows' "computer" container), never the earbuds; a mic array comes before a headset jack; no built-in mic: the wake word is off and says why | | | test_wake.py |

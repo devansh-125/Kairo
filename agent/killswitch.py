@@ -10,8 +10,9 @@ the latest stop may go on, even after Resume:
 The switch is one small file in Kairo's data folder (%LOCALAPPDATA%\\Kairo\\stop.json), so every
 Kairo process sees it (the panel, the terminal, each MCP server) and it survives a restart. It
 lives in AppData, which Kairo's tools can never open, and no MCP tool can stop or resume: only
-Kairo's own windows can, after my key press or click.
-Tests: K-01 to K-13 in TEST_CASES.md.
+Kairo's own windows can, after my key press, my click, or my voice saying "Kairo stop" (D-56).
+A voice can only STOP: stopping is always safe, so any voice may do it. Resume needs my hand.
+Tests: K-01 to K-24 in TEST_CASES.md.
 """
 
 import json
@@ -26,9 +27,12 @@ from typing import Any
 from agent import journal
 from agent.activity_log import log_event
 
-# Who may press the switch. Later also "voice" ("Kairo stop") and "telegram" (/stop). Never the AI.
-SWITCHES = ("hotkey", "panel", "terminal")
-SWITCH_NAMES = {"hotkey": "the Ctrl+Alt+K key", "panel": "the Stop button", "terminal": "Ctrl+C in the terminal"}
+# Who may press the switch. Later also "telegram" (/stop). Never the AI.
+SWITCHES = ("hotkey", "panel", "terminal", "voice")
+SWITCH_NAMES = {"hotkey": "the Ctrl+Alt+K key", "panel": "the Stop button", "terminal": "Ctrl+C in the terminal",
+                "voice": 'saying "Kairo stop"'}
+# Who may press Resume: a hand on the laptop. Never a voice (anyone in the room, or a video) and never the AI.
+RESUMERS = ("hotkey", "panel", "terminal")
 # On Windows, a file that another part of Kairo is reading cannot be replaced, and a file in the middle of
 # being replaced cannot be opened: both say "Access is denied" for a few milliseconds. So try again (K-14).
 RETRY_SECONDS = 1.0
@@ -62,7 +66,8 @@ def stop(by: str, now: datetime | None = None) -> State:
 
 def resume(by: str) -> State:
     """Start again. Work from before the stop stays stopped (see stopped_since). Harmless when running."""
-    _require_switch(by)
+    if by not in RESUMERS:
+        raise KillSwitchError(f"Only a hand on the laptop can resume Kairo ({', '.join(RESUMERS)}), never a voice.")
     current = state()
     if not current.stopped:
         return current
