@@ -396,4 +396,7 @@ def test_can_recycle_reads_real_windows_settings() -> None:
     assert settings is not None and settings[0] > 0
     assert trash.user_sid().startswith("S-1-5-")
     assert trash.recycle_bin_folder("C:").exists()
-    assert can_recycle(Path(__file__))[0] is True
+    # A small file ON C: (with its size given, so it need not exist). Not Path(__file__): GitHub's computer
+    # keeps the code on D:, where Windows has no Recycle Bin settings, so the answer there is rightly False.
+    ok, why = can_recycle(Path("C:\\") / "small-file.txt", size_bytes=1)
+    assert ok is True, why
