@@ -25,5 +25,10 @@ evals/results/*.jsonl
 .claude/
 graphify-out/
 
+# My personal notes, kept on this laptop only
+CLAUDE.md
+docs/DEVLOG.md
+docs/LEARNING_PATH.md
+
 # Built packages (the Chrome Web Store zip)
 dist/
