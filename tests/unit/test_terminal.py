@@ -11,6 +11,7 @@ import pytest
 from agent import approvals, killswitch
 from agent.approvals import Ticket
 from agent.brain import Reply
+from agent.planner import PlanAnswer
 from interfaces import terminal
 
 
@@ -154,3 +155,77 @@ def test_with_the_flag_questions_go_to_kairos_own_loop(monkeypatch: pytest.Monke
     printed = capsys.readouterr().out
     assert asked == [("battery?", None), ("and now?", "s1")]  # the second question keeps the conversation
     assert "Brain:          Kairo's own loop with" in printed and "Kairo: Your battery is at 80%." in printed
+
+
+# ---------- A plan from the own loop (PL-15, D-58) ----------
+
+
+PLAN_REPLY = Reply("Here is my plan.", "s1", plan=["Make folder A", "Make folder B"])
+
+
+def run_with_plan(monkeypatch: pytest.MonkeyPatch, typed: list[str],
+                  replies: list[Reply]) -> tuple[list[tuple[str, PlanAnswer]], list[str]]:
+    """Ask the own loop one question that pauses at a plan; type these answers at the plan's question.
+    Returns what answer_plan got, and what was on the screen each time I was asked."""
+    answers: list[tuple[str, PlanAnswer]] = []
+    shown: list[str] = []
+    following, keys = iter(replies), iter(typed)
+
+    def answer_plan(session_id: str, answer: PlanAnswer) -> Reply:
+        answers.append((session_id, answer))
+        return next(following)
+
+    def type_answer(prompt: str) -> str:
+        shown.append(prompt)
+        return next(keys)
+
+    questions = iter(["make A and B", None])
+    monkeypatch.setattr(terminal, "read_question", lambda: next(questions))
+    monkeypatch.setattr(terminal.loop, "ask", lambda question, session_id: PLAN_REPLY)
+    monkeypatch.setattr(terminal.loop, "answer_plan", answer_plan)
+    monkeypatch.setattr("builtins.input", type_answer)
+    terminal.main(["--own-loop"])
+    return answers, shown
+
+
+def test_the_plan_is_shown_before_the_question_and_ok_goes_on(monkeypatch: pytest.MonkeyPatch,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """PL-15"""
+    seen_before: list[str] = []
+
+    def type_ok(read: object = None) -> PlanAnswer:
+        seen_before.append(capsys.readouterr().out)  # everything printed before I am asked
+        return PlanAnswer("ok")
+
+    monkeypatch.setattr(terminal, "plan_answer", type_ok)
+    answers, _ = run_with_plan(monkeypatch, [], [Reply("Made A and B.", "s1")])
+    assert "Kairo: Here is my plan." in seen_before[0]
+    assert "| 1. Make folder A" in seen_before[0] and "| 2. Make folder B" in seen_before[0]
+    assert "own approval card" in seen_before[0]
+    assert answers == [("s1", PlanAnswer("ok"))] and "Kairo: Made A and B." in capsys.readouterr().out
+
+
+def test_a_change_shows_the_new_plan_and_asks_again(monkeypatch: pytest.MonkeyPatch,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    """PL-15: my words go to the loop; its new plan is shown and asked about too."""
+    new_plan = Reply("New plan.", "s1", plan=["Make folder A"])
+    answers, shown = run_with_plan(monkeypatch, ["skip B", "ok"], [new_plan, Reply("Made A.", "s1")])
+    assert answers == [("s1", PlanAnswer("change", "skip B")), ("s1", PlanAnswer("ok"))]
+    assert shown == ["  Go ahead? Type ok, no, or what to change: "] * 2
+    assert "Kairo: Made A." in capsys.readouterr().out
+
+
+def test_stop_at_the_plan_presses_the_kill_switch(monkeypatch: pytest.MonkeyPatch,
+                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    """PL-15: "stop" means stop everywhere in the terminal (D-31), so the plan gets a no."""
+    answers, _ = run_with_plan(monkeypatch, ["stop"], [Reply("OK, I won't go on with that plan.", "s1")])
+    assert answers == [("s1", PlanAnswer("no"))] and killswitch.state().by == "terminal"
+    assert "Stopped. Everything Kairo was doing has ended" in capsys.readouterr().out
+
+
+def test_ctrl_c_at_the_plan_is_a_no(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PL-15: like at a card (AP-31), Ctrl+C at the question refuses; it does not stop Kairo."""
+    def interrupted(prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    assert terminal.plan_answer(read=interrupted) == PlanAnswer("no") and not killswitch.is_stopped()

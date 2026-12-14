@@ -150,8 +150,9 @@ kairo/
 │   └── tray.py            # (Phase 6) tray icon
 ├── evals/                 # Layer 4
 │   ├── real_requests.md   # real requests I give Kairo (from Phase 1)
-│   ├── tasks.yaml         # (from Phase 5)
-│   └── run_evals.py
+│   ├── tasks.toml         # ✅ the eval tasks (D-59; TOML, which Python reads itself)
+│   ├── checks.py          # ✅ automatic checks: tools, answer, files, cards, plans
+│   └── run_evals.py       # ✅ runs the tasks with a brain, writes a results table
 ├── tests/
 │   ├── unit/
 │   └── integration/
@@ -319,7 +320,7 @@ The weeks follow my learning plan (see D-04).
 | 9 Ship it | 18–19 | Module 12 |
 | 10 Jarvis senses: screen, web, browser | (new) | Modules 6 and 9 (safety, untrusted content) |
 
-### Build order (updated 2026-12-05, D-23, D-50, D-54)
+### Build order (updated 2026-12-05, D-23, D-50, D-54, D-58, D-59)
 Phases keep their numbers (other docs refer to them). This is the order I build
 them in. The safety core moved forward because Kairo is about to change things,
 and nothing that changes or sends anything is built before it.
@@ -332,7 +333,7 @@ and nothing that changes or sends anything is built before it.
 | 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), GitHub Actions (✅ D-49: written and rehearsed, first run on the next push), ruff and pyright in CI (✅ D-51), property tests for the path gate (✅ D-52), `real_requests.md` (✅ started). No bank server (D-53) | ✅ done (GitHub's first run comes with the next push) |
 | 5 | `uninstall_app` with a card (D-55: my choice, it changes D-35) | ✅ done (manual test UN-16 next) |
 | 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
-| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | in progress: 7a ✅ (D-57, manual test LP-16 next), 7b plan first, 7c first eval |
+| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | in progress: 7a ✅ (D-57, manual test LP-16 next), 7b ✅ plan first and retry once (D-58, manual test PL-17 next), 7c ✅ first eval built (D-59), its first real run (EV-14) next |
 | 8 | Phase 4: memory and profile (D-54: before the add-ons) | |
 | 9 | Phase 5: evals | |
 | 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
@@ -374,10 +375,13 @@ and nothing that changes or sends anything is built before it.
 - ✅ 7a: Put the model behind one small interface (`agent/model.py`), so I can
   switch providers and use a fake model in tests (OllamaModel with qwen3:8b, FakeModel).
 - ✅ 7a: `.\kairo --own-loop` (or `BRAIN` in config.py) picks the brain; Claude Code stays the default.
-- 7b: Plan first, then act: for a big task, show a numbered plan and wait for my "ok".
+- ✅ 7b: Plan first, then act (D-58, `agent/planner.py`): a task with 2+ changes shows a numbered plan and waits
+  for my "ok". Kairo's code holds the second change until then (each tool's READ/WRITE/DANGEROUS tag).
 - ✅ 7a: Max step limit (10), token budget (120,000), step-by-step logs ("loop_step"), the kill switch
-  between every step. 7b: a retry on tool failure; a daily cost cap waits for a paid model.
-- Run 10 requests from `evals/real_requests.md` as a first small eval.
+  between every step. ✅ 7b: retry once, then report clearly (a passing Ollama problem is asked again; the same
+  tool call failing twice ends the question). A daily cost cap waits for a paid model.
+- ✅ 7c: A first small eval of 10 tasks (D-59): `uv run python -m evals.run_evals` (`--brain claude_code` to compare).
+  Only one real request was saved, so the tasks come from the use cases for now. First real run: EV-14.
 - **Done when:** use cases U1, U4, U9 work from the terminal (U3 was dropped, D-53).
 
 ### Phase 3 — Safety (Week 8) — in progress (build order step 3)

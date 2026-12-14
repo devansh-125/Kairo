@@ -181,6 +181,74 @@ One entry per important choice: what I chose, the other options, why, and the tr
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-59: The first eval: 10 tasks from the plan, automatic checks, real Kairo, cards always refused (2026-12-05)
+- **Decision:** Step 7c. `evals/tasks.toml` holds 10 tasks, `evals/checks.py` the automatic checks,
+  `evals/run_evals.py` runs them: `uv run python -m evals.run_evals` (own loop) or `--brain claude_code`.
+  - **The tasks come from the plan, not from me (my choice).** Only one real request was saved, so the 10 are
+    written from the use cases, including U1, U4 and U9 (Phase 2's "done when"), each marked `source = "plan"`.
+    Real requests replace them as they come. The one real request (remove Grammarly) is left out: its card would
+    uninstall a real program.
+  - **Real Kairo, on purpose.** The same servers, rules and data folder as the terminal. The kill switch lives in
+    that data folder (`stop.json`), so Ctrl+Alt+K, the panel's Stop or Ctrl+C stop the eval, and no later task starts.
+  - **Changes only in practice folders.** A task with files gets a NEW folder `sandbox/evals/<run>/<task>-<n>`
+    (inside a WRITE root, so no card is needed). It is never reused, and the runner never deletes anything (D-24).
+    The one exception is U9, which really opens VS Code and plays music; the runner says so before it starts.
+  - **An eval never approves anything.** Every card a task makes is refused right after ("by terminal": the runner
+    is a terminal program I start), so it can never run, not even from the panel. Plans get "ok" from the runner,
+    which is allowed because a plan's ok is only "this is what I meant" (D-58), never an approval.
+  - **Automatic checks, no AI judge.** Which tools ran (read from the activity log, so it works for both brains),
+    what the answer says (a pattern), which files are where afterwards, cards, plans. Numbers per task: seconds,
+    model calls and tokens (from the own loop's step lines; Claude Code does not log them), tools, plans, cards.
+  - **Results:** a table in `evals/results/<run>-<brain>.md` (no answers, home folder as ~, fine to commit) and
+    every detail with the answers in a `.jsonl` that git ignores.
+  - TOML, not the YAML the plan named: Python reads TOML itself (`tomllib`), so no new package.
+- **Other options:** Wait until I have 10 real requests (honest data, but Phase 2 stays open); a separate data folder
+  for evals (the kill switch would no longer reach them); my real Downloads and Desktop (not repeatable, and moves
+  outside the sandbox become cards); an AI judge (Phase 5: costs calls and can be wrong itself); recording tool calls
+  inside the own loop (would not work for Claude Code); deleting old practice folders automatically.
+- **Why:** One good demo proves nothing about an agent. A fixed set of tasks with automatic checks gives the same
+  verdict every time, so I can compare two brains, or Kairo before and after a change (a regression).
+- **Trade-off (what I gave up):** The tasks are my guesses at what I will ask, not my real words. Automatic checks
+  only see what I thought of checking (an answer can match the pattern and still be wrong). Tool lines are read
+  from the shared activity log, so using Kairo during an eval mixes in other lines. Practice folders pile up in
+  sandbox/evals until I delete them by hand.
+
+### D-58: Plan first when a task makes 2+ changes, held by Kairo's code; retry once, then report clearly (2026-12-05)
+- **Decision:** Step 7b of the own loop (`agent/planner.py`, `agent/loop.py`). My choice: a plan for 2+ changes.
+  - The model gets one extra tool that only the loop knows, `propose_plan(steps)`. It never reaches a server.
+  - **Kairo's code decides when a plan is needed, not only the model.** Each server already tags its tools READ,
+    WRITE or DANGEROUS (`kairo_level`). Without my ok on a plan, a question may make ONE change; a second change
+    (in the same turn or later) is held, and the model is told "plan first". A tool with no tag counts as a change.
+    Looking around (READ) never needs a plan, so "open Notepad" or "how much space?" stay quick.
+  - **The question pauses at the plan.** `loop.ask` returns the steps in `Reply.plan`; the terminal shows them
+    numbered and asks "ok, no, or what to change"; `loop.answer_plan` goes on in the same conversation (the
+    servers start again, everything the model saw is kept). ok runs it, no ends it, other words make the model
+    plan again. Nothing changes while a plan waits. The step limit and token budget cover the whole task.
+  - A plan dropped by the kill switch (even after a quick Resume) or older than `APPROVAL_MINUTES` never goes on.
+  - My ok only says "this is what I meant". It is NOT an approval: a DANGEROUS step still makes its own card from
+    the ticket (D-25), and every tool still checks its own rules. So the plan may be the AI's words.
+  - **Retry once, then report clearly.** A passing problem in Ollama (its error 5xx, like "llama runner process has
+    terminated" when the GPU is full, or a connection that broke mid-answer) is asked once more after 2 s, with the
+    kill switch still checked; a second one is a clear error. Ollama closed, a missing model or a 3-minute timeout
+    are told at once. The loop never repeats a TOOL by itself (a WRITE could happen twice, a DANGEROUS tool could
+    make two cards); the model may try a call again once, and the same call (tool and arguments) failing twice
+    ends the question with the reason.
+- **Other options:** A plan for every change (about 20 s more with the local model, even for "open Notepad");
+  only when I type "plan:" (a big task I forget to mark gets none); the model alone decides (a small model
+  forgets, and a rule only in the prompt is not a rule). Asking "ok?" inside the running loop, with the servers
+  still connected: the terminal would read my answer inside `asyncio.run`, where Ctrl+C first cancels the task
+  instead of raising, and a reading thread could not be stopped and would steal my next line. Pausing and
+  returning keeps the terminal's input simple, and the loop already starts its servers for each question.
+  Retrying tools automatically; an error limit across all tools (the step limit already covers it).
+- **Why:** "Plan, then act" is a standard agent pattern, and the plan is where I can say "no, not like that"
+  before anything changes. Putting the trigger in code means it holds even when qwen3 forgets the rule, the same
+  idea as every safety rule in Kairo (rules in code, the prompt only explains). Retrying only what is safe to
+  repeat (a model call) is the honest version of "retry once".
+- **Trade-off (what I gave up):** The first change of a task can happen before the plan if the model does not plan
+  on its own (it is a WRITE, so journaled and undoable, or a DANGEROUS card). A plan costs one more model call.
+  The plan is free text, so Kairo cannot check that the model only does what the plan says (the tools' own rules
+  still hold). The plan lives only in the terminal's memory: closing the terminal drops it.
+
 ### D-57: Kairo's own agent loop, with a local model (qwen3:8b in Ollama), beside Claude Code (2026-12-05)
 - **Decision:** `agent/loop.py` is Kairo's own loop (Phase 2). It starts Kairo's MCP servers as their client (stdio,
   like Claude Code does), asks each for its tools, and sends the rules, the conversation, the question and the

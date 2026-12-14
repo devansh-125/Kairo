@@ -86,6 +86,33 @@ def test_the_usual_problems_say_what_to_do(problem: Exception, words: str, monke
         OllamaModel().chat([], [])
 
 
+def http_error(code: int, body: bytes) -> urllib.error.HTTPError:
+    error = urllib.error.HTTPError(OLLAMA_URL, code, "Error", None, None)  # type: ignore[arg-type]
+    error.read = lambda *args: body  # type: ignore[method-assign]
+    return error
+
+
+@pytest.mark.parametrize(("problem", "passing"), [
+    (http_error(500, b'{"error":"llama runner process has terminated"}'), True),
+    (http_error(503, b'{"error":"server busy"}'), True),
+    (ConnectionResetError(10054, "An existing connection was forcibly closed"), True),
+    (http_error(404, b'{"error":"model \\"qwen3:8b\\" not found, try pulling it first"}'), False),
+    (http_error(400, b'{"error":"invalid request"}'), False),
+    (urllib.error.URLError(ConnectionRefusedError(10061, "refused")), False),
+    (TimeoutError("timed out"), False),
+])
+def test_which_problems_may_pass(problem: Exception, passing: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """RT-01 (D-58): only a problem inside Ollama (5xx) or a connection that broke mid-answer is worth asking
+    once more. Ollama closed, a missing model, a bad request or a 3-minute wait would only fail again."""
+    def fail(*args: object, **options: object) -> None:
+        raise problem
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    with pytest.raises(ModelError) as caught:
+        OllamaModel().chat([], [])
+    assert caught.value.passing is passing
+
+
 def test_a_turn_becomes_the_message_the_model_sees_next_time() -> None:
     """LM-06: the model must see the tools it asked for, in Ollama's form."""
     assert Turn("ok").as_message() == {"role": "assistant", "content": "ok"}

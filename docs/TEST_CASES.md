@@ -526,6 +526,66 @@ Relative paths always start inside the first allowed folder (see D-13).
 | LP-15 | Which brain the terminal uses | `--own-loop`; BRAIN in config.py; nothing | Own loop for the flag or the setting, else Claude Code; the welcome says which | as expected | ✅ | test_terminal.py |
 | LP-16 | The real thing (manual) | `.\kairo --own-loop`: "What's my battery level?", "How much free space is on my C drive?", "open Notepad" | Right tool, right number; Notepad opens; the panel's Activity shows "🧠 own loop" steps | | | manual |
 
+### Plan first, then act (step 7b, D-58)
+
+My ok on a plan only says "this is what I meant". It never approves a DANGEROUS action (that keeps its own card).
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| PL-01 | The plan tool and the rule | Any question | The model is offered `propose_plan` after the servers' tools; the rules say "more than one change: plan first" | as expected | ✅ | test_loop.py |
+| PL-02 | One change, and looking around, need no plan | 3 READ tools in one turn, then 2 more; then ONE WRITE tool | All run at once, no plan | as expected | ✅ | test_loop.py |
+| PL-03 | Two changes at once are held | One turn asks for 2 WRITE tools, no plan; a tool with no level beside a WRITE tool | Neither runs; each answer says "Not done: … plan first"; a tool without a level counts as a change | as expected | ✅ | test_loop.py |
+| PL-04 | A second change later is held | One WRITE runs; the next turn asks for another WRITE | The first ran, the second is held; a failed change does not use up the one free change | as expected | ✅ | test_loop.py |
+| PL-05 | The plan pauses the question | The model calls `propose_plan` with 3 steps after a READ tool | The reply carries the 3 steps and the model's words; nothing more runs; the log says "waiting" and the number of steps, never their words; no "answer" line yet | as expected | ✅ | test_loop.py |
+| PL-06 | ok goes on in the same conversation | answer_plan(ok) | The model sees the earlier READ result and "The user said ok"; both changes run; the final answer comes; the conversation remembers my first question and the final answer | as expected | ✅ | test_loop.py |
+| PL-07 | no ends it | answer_plan(no) | The model is not asked again, nothing runs: "OK, I won't go on with that plan." | as expected | ✅ | test_loop.py |
+| PL-08 | A change makes a new plan | answer_plan(change, "skip the pictures") | The model reads my words and plans again; the reply carries the new plan; still nothing changed | as expected | ✅ | test_loop.py |
+| PL-09 | Plans the terminal cannot show | No steps; steps not a list; 16 steps; a step of 500 characters; "1. Make…" numbering; steps as one text | A clear "Error: …" for the model and no pause; a long step is cut; the model's own numbers are removed; one text is split into lines | as expected | ✅ | test_planner.py |
+| PL-10 | Nothing changes while a plan waits | One turn: a WRITE tool and `propose_plan` (in either order) | The WRITE is held until I say ok | as expected | ✅ | test_loop.py |
+| PL-11 | The kill switch beats a waiting plan | The switch is pressed while the plan waits, then I say ok | "Stopped by the kill switch", nothing runs, the plan is gone | as expected | ✅ | test_loop.py |
+| PL-12 | Old, missing and replaced plans | ok after 11 minutes; ok with no plan waiting; a new question while a plan waits | "waited more than 10 minutes"; "No plan is waiting"; the new question drops the old plan | as expected | ✅ | test_loop.py |
+| PL-13 | The limits cover the whole task | MAX_STEPS 3: a plan, ok, then tools forever | It stops after 3 model calls in all, not 3 after the ok | as expected | ✅ | test_loop.py |
+| PL-14 | My answer | "ok", "OK.", "yes", "go ahead"; "no", "", "cancel"; "skip the pictures" | ok; no; a change with my exact words | as expected | ✅ | test_planner.py |
+| PL-15 | The terminal shows the plan and asks | A reply with a plan; I type ok / stop / Ctrl+C | The numbered plan is printed before the question, then the final answer; "stop" presses the kill switch and drops the plan; Ctrl+C means no | as expected | ✅ | test_terminal.py |
+| PL-16 | The panel's rows | loop_plan and loop_retry lines | "plan of 3 steps: waits for your ok", "you said ok"; "Ollama had a problem: asked once more" | as expected | ✅ | test_dashboard.py |
+| PL-17 | The real thing (manual) | `.\kairo --own-loop`: "On my Desktop make a folder Plans with two folders inside, A and B" → ok; ask again → no | A numbered plan first; after ok the 3 folders exist (undo works); after no nothing is made | | | manual |
+
+### Retry once, then report clearly (step 7b, D-58)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| RT-01 | Which Ollama problems pass | Error 500 or 503; the connection dropped mid-answer; 404; Ollama closed; too slow | Passing: 5xx and a dropped connection. Lasting: the rest | as expected | ✅ | test_model.py |
+| RT-02 | A passing problem is asked once more | Error 500, then an answer | The answer comes after 2 model calls; the log has one "loop_retry" | as expected | ✅ | test_loop.py |
+| RT-03 | Twice is enough | Error 500 twice | BrainError "… Kairo tried twice." after 2 calls, never 3 | as expected | ✅ | test_loop.py |
+| RT-04 | A lasting problem is not retried | Ollama closed | 1 call, the clear error at once | as expected | ✅ | test_loop.py |
+| RT-05 | The kill switch during the wait | Stop pressed during the retry wait | Stopped; no second call | as expected | ✅ | test_loop.py |
+| RT-06 | The same tool call failing twice ends the question | `broken` fails, the model calls it again the same way | "I stopped: broken failed twice. …"; the model is not asked a third time | as expected | ✅ | test_loop.py |
+| RT-07 | Another try is not a retry | read a.txt fails, read b.txt fails, then the model answers | No stop: the arguments differ; the model's answer comes | as expected | ✅ | test_loop.py |
+
+---
+
+## evals → the first small eval (step 7c, D-59)
+
+The eval runs REAL Kairo (real servers, real rules, the real kill switch). Its tests below use a fake brain and
+temporary folders; only EV-14 runs a real model.
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| EV-01 | The task file | evals/tasks.toml | 10 tasks, unique ids, only known keys, `{folder}` exactly when a task has files, every answer pattern is valid; U1, U4 and U9 are there; each says where it came from | as expected | ✅ | test_evals.py |
+| EV-02 | Practice folders | A task with files, run twice | A NEW folder `<eval folder>/<task>-<run>` with exactly those files; the request names it; an existing folder is never reused, nothing is deleted | as expected | ✅ | test_evals.py |
+| EV-03 | Which tools ran | Tool lines: ok, waiting, refused, error | `tools_all` / `tools_any` count ok and waiting (a card is that tool's job), not refused or error; `tools_never_ok` fails when that tool succeeded | as expected | ✅ | test_evals.py |
+| EV-04 | The answer | A pattern | Matched without caring about capitals; a miss names the pattern | as expected | ✅ | test_evals.py |
+| EV-05 | Files after the task | `exists`, `missing` | Checked inside the task's folder | as expected | ✅ | test_evals.py |
+| EV-06 | Organized by type | Files moved into folders | Passes when no file is left loose, none is gone, and files of one type share a folder; each failure says which | as expected | ✅ | test_evals.py |
+| EV-07 | Cards | An expected delete card; a card nobody expected | Passes with the right action; an unexpected card fails; EVERY card is refused right after the task (never approved), so the panel can never run it later | as expected | ✅ | test_evals.py |
+| EV-08 | Plans | The own loop pauses at a plan | The runner says ok (its stand-in for me: "this is what I meant", never an approval), at most 3 times, then says no; `plan = true/false` is checked; Claude Code never plans, so the check is skipped | as expected | ✅ | test_evals.py |
+| EV-09 | Numbers per task | One task | Seconds, model calls and tokens (from the own loop's step lines), the tools in order, plans and cards | as expected | ✅ | test_evals.py |
+| EV-10 | A task with a problem | The brain raises a BrainError | That task fails with Kairo's sentence; the next task runs | as expected | ✅ | test_evals.py |
+| EV-11 | The kill switch | Stopped during a task; Ctrl+C; stopped before starting | No later task starts and the results so far are kept; Ctrl+C presses the switch like the terminal; a stopped Kairo does not start an eval | as expected | ✅ | test_evals.py |
+| EV-12 | Results | Two tasks | A table on screen and in `evals/results/<run>-<brain>.md` (pass rate, medians, no answers, home folder as ~); every detail with the answers in a `.jsonl` that git ignores | as expected | ✅ | test_evals.py |
+| EV-13 | Which tasks and which brain | `--only battery,disk`; an unknown id; `--runs 9` | Only those tasks; a clear error naming the unknown id; runs limited to 1-5 | as expected | ✅ | test_evals.py |
+| EV-14 | The real run (manual) | Ollama running: `uv run python -m evals.run_evals` | 10 tasks run, VS Code opens and music plays (U9), the table appears; the numbers go into DEVLOG | | | manual |
+
 ---
 
 ## agent → activity log (logs/activity.jsonl)

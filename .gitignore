@@ -18,6 +18,8 @@ __pycache__/
 *.db
 *.sqlite
 logs/
+# Eval details hold Kairo's answers, which may be private (the .md tables beside them are safe to commit, D-59)
+evals/results/*.jsonl
 
 # Claude Code settings, and the graphify map of the project (rebuilt locally)
 .claude/

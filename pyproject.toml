@@ -47,7 +47,7 @@ pythonpath = ["."]
 # pyright (the type checker, the same one VS Code's Pylance uses). Folders join "include" one at a
 # time, once their errors are fixed: interfaces/ next, then tests/ (D-51). The list only grows.
 [tool.pyright]
-include = ["agent", "servers", "config.py"]
+include = ["agent", "servers", "evals", "config.py"]
 pythonVersion = "3.12"
 pythonPlatform = "Windows"
 venvPath = "."

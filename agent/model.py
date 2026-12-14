@@ -6,7 +6,8 @@ the model's words, the tools it wants to call, and how many tokens that took.
   client of it; nothing leaves the laptop.
 - FakeModel: plays a script of Turns, for tests: no model needed, the same answer every time.
 A paid API later (Claude, D-09) = one more class with the same chat(), plus a daily cost cap.
-Tests: LM-01 to LM-07 in TEST_CASES.md.
+Each ModelError says whether it may pass (D-58), so the loop knows when asking once more makes sense.
+Tests: LM-01 to LM-07 and RT-01 in TEST_CASES.md.
 """
 
 import json
@@ -26,7 +27,15 @@ THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)  # some models still wri
 
 
 class ModelError(RuntimeError):
-    """The model could not answer (Ollama not running, the model missing, a broken reply). Written for me."""
+    """The model could not answer (Ollama not running, the model missing, a broken reply). Written for me.
+
+    `passing` (D-58): a problem that may be gone a moment later (Ollama's own error 5xx, a dropped connection), so
+    the loop asks once more. A lasting one (Ollama closed, the model missing, too slow) is told at once.
+    """
+
+    def __init__(self, message: str, passing: bool = False) -> None:
+        super().__init__(message)
+        self.passing = passing
 
 
 @dataclass(frozen=True)
@@ -128,10 +137,14 @@ def _post_json(url: str, body: dict[str, Any], timeout: float) -> dict[str, Any]
         detail = error.read().decode("utf-8", errors="replace")[:300]
         if error.code == 404 and "not found" in detail:
             raise ModelError(f"The model {body.get('model')} is not in Ollama. Run: ollama pull {body.get('model')}") from error
-        raise ModelError(f"Ollama answered with an error ({error.code}): {detail}") from error
-    except (urllib.error.URLError, ConnectionError) as error:
+        # 5xx: a problem inside Ollama (like "llama runner process has terminated" when the GPU is full): passing
+        raise ModelError(f"Ollama answered with an error ({error.code}): {detail}", passing=error.code >= 500) from error
+    except urllib.error.URLError as error:  # nobody answered at OLLAMA_URL (it wraps "connection refused")
         raise ModelError("Ollama is not running, so Kairo's own loop cannot think. Start the Ollama app and "
                          "ask again.") from error
+    except ConnectionError as error:  # Ollama answered, then the connection broke mid-answer: passing
+        raise ModelError(f"The connection to Ollama broke during the answer ({type(error).__name__}).",
+                         passing=True) from error
     except TimeoutError as error:
         raise ModelError(f"The model did not answer within {timeout:g} seconds.") from error
     except json.JSONDecodeError as error:

@@ -4,6 +4,9 @@ Layer 5 (interface). It only talks to you; the thinking happens in agent/brain.p
 own loop (agent/loop.py, D-57) when BRAIN in config.py says "own_loop" or Kairo starts with: kairo --own-loop
 When an answer asks for a DANGEROUS action, the terminal shows the plan from the
 ticket and asks me. Only my typed "yes" approves (D-25).
+When the own loop pauses with a plan for a task that changes more than one thing (D-58), the terminal shows the
+numbered steps and asks me: ok goes on, no stops there, other words ask for a different plan. That ok is only
+"this is what I meant": a DANGEROUS step still gets its own card.
 The kill switch (D-31): Ctrl+C while Kairo works, or typing "stop", stops everything (also what
 the panel is doing); typing "resume" goes on.
 Run from the kairo folder:   uv run python -m interfaces.terminal   (or just: kairo)
@@ -12,10 +15,12 @@ Run from the kairo folder:   uv run python -m interfaces.terminal   (or just: ka
 import sys
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 from agent import approvals, killswitch, loop
 from agent.approvals import ApprovalError, Ticket
 from agent.brain import BrainError, Reply, ask
+from agent.planner import PlanAnswer, read_answer
 from config import (
     ALLOWED_ROOTS,
     APPROVAL_ROOTS,
@@ -60,20 +65,70 @@ def main(arguments: list[str] | None = None) -> None:
             print(f"Kairo: {press_switch(question.lower())}\n")
             continue
         print("Kairo is thinking... (Ctrl+C stops everything)")
-        try:
-            reply: Reply = loop.ask(question, session_id) if own_loop else ask(question, session_id)
-        except KeyboardInterrupt:  # Ctrl+C while Kairo works = the kill switch (D-31)
-            killswitch.stop("terminal")
-            print(f"\nKairo: {STOPPED_NOTE}\n")
-            continue
-        except BrainError as error:
-            print(f"Kairo: {error}\n" if "kill switch" in str(error) else f"Kairo: Sorry, something went wrong. {error}\n")
+        reply = think(loop.ask if own_loop else ask, question, session_id)
+        if reply is None:
             continue
         session_id = reply.session_id  # remember the conversation for the next question
-        print(f"Kairo: {reply.text}\n")
-        for ticket in reply.tickets:  # DANGEROUS actions waiting for my OK (D-25)
-            decide(ticket)
+        show(reply)
+        answer_plans(reply)
     print("Kairo: Bye!")
+
+
+def think(brain: Callable[..., Reply], *arguments: Any) -> Reply | None:
+    """Ask the brain. Ctrl+C while Kairo works is the kill switch (D-31); a problem is printed. None: no reply."""
+    try:
+        return brain(*arguments)
+    except KeyboardInterrupt:
+        killswitch.stop("terminal")
+        print(f"\nKairo: {STOPPED_NOTE}\n")
+    except BrainError as error:
+        print(f"Kairo: {error}\n" if "kill switch" in str(error) else f"Kairo: Sorry, something went wrong. {error}\n")
+    return None
+
+
+def show(reply: Reply) -> None:
+    """Print the answer, then ask me about each DANGEROUS action it brought (D-25)."""
+    print(f"Kairo: {reply.text}\n")
+    for ticket in reply.tickets:
+        decide(ticket)
+
+
+def answer_plans(reply: Reply, read: Callable[[str], str] | None = None) -> None:
+    """While the own loop waits with a plan (D-58): show it, ask me, and go on with my answer. A new plan
+    (I asked for a change) is shown and asked again."""
+    while reply.plan:
+        print(plan_box(reply.plan))
+        answer = plan_answer(read)
+        if answer.decision != "no":
+            print("Kairo is working... (Ctrl+C stops everything)")
+        following = think(loop.answer_plan, reply.session_id, answer)
+        if following is None:
+            return
+        reply = following
+        show(reply)
+
+
+def plan_answer(read: Callable[[str], str] | None = None) -> PlanAnswer:
+    """Ask me about the plan. "stop" presses the kill switch (and so is a no); Ctrl+C is a no, as at a card."""
+    try:
+        text = (read or input)("  Go ahead? Type ok, no, or what to change: ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return PlanAnswer("no")
+    if text.strip().lower() in STOP_WORDS:
+        killswitch.stop("terminal")
+        print(f"Kairo: {STOPPED_NOTE}\n")
+        return PlanAnswer("no")
+    return read_answer(text)
+
+
+def plan_box(steps: list[str]) -> str:
+    """The plan as numbered steps. These are the AI's words, and that is fine: my ok only says "this is what I
+    meant". A DANGEROUS step still gets its own card, which shows the ticket's plan (D-25)."""
+    lines = ["  +-- Kairo's plan " + "-" * 44]
+    lines += [f"  | {number}. {step}" for number, step in enumerate(steps, 1)]
+    lines += ["  | Deletes and other big actions still get their own approval card.", "  +" + "-" * 60]
+    return "\n".join(lines)
 
 
 def press_switch(word: str) -> str:
@@ -129,6 +184,7 @@ def print_welcome(own_loop: bool = False) -> None:
     print("Kairo is ready. Type your question, or 'exit' to stop.")
     if own_loop:
         print(f"  Brain:          Kairo's own loop with {OLLAMA_MODEL} on this laptop (nothing leaves the laptop)")
+        print("  Plans:          a task that changes more than one thing shows its steps first; type ok to go on")
     else:
         print("  Brain:          Claude Code (your Pro plan)")
     print(f"  Can look in:    {', '.join(str(root) for root in ALLOWED_ROOTS[1:])}")

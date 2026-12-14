@@ -1,4 +1,5 @@
-"""Unit tests for agent/loop.py, Kairo's own agent loop (Phase 2, D-57). Cases LP-01 to LP-14 in docs/TEST_CASES.md.
+"""Unit tests for agent/loop.py, Kairo's own agent loop (Phase 2, D-57 and D-58).
+Cases LP-01 to LP-14, PL-01 to PL-13 and RT-02 to RT-07 in docs/TEST_CASES.md.
 
 The model is a FakeModel (a script of turns), and the tools are small MCP servers in this process, so every test
 gives the same result and needs no Ollama. Two tests use the REAL system server: once in this process, once
@@ -9,7 +10,7 @@ import json
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,12 +20,16 @@ from mcp.client.stdio import StdioServerParameters
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agent import approvals, killswitch, loop
-from agent.brain import SERVERS, SPOKEN_STYLE, STOPPED_ANSWER, BrainError
+from agent import approvals, killswitch, loop, planner
+from agent.brain import SERVERS, SPOKEN_STYLE, STOPPED_ANSWER, BrainError, Reply
 from agent.model import FakeModel, ModelError, ToolCall, Turn
+from agent.planner import PlanAnswer
 from servers import system_server
 
 BATTERY = ToolCall("battery", {})
+PLAN = ToolCall("propose_plan", {"steps": ["Make folder A", "Make folder B"]})
+READ, WRITE, DANGEROUS = ({"kairo_level": level} for level in ("READ", "WRITE", "DANGEROUS"))
+FAKE_TOOLS = ["battery", "broken", "press_stop", "ask_me_in_chrome", "make_folder", "locked", "read_note", "mystery"]
 
 
 @pytest.fixture(autouse=True)
@@ -41,34 +46,59 @@ def ran() -> list[str]:
 
 @pytest.fixture
 def tools(ran: list[str]) -> dict[str, Any]:
-    """A small fake MCP server in this process: a battery, a broken tool, the kill switch, and a card."""
+    """A small fake MCP server in this process. Each tool declares its level like Kairo's real servers do
+    (servers/tool_runner.py), because the plan gate reads it (D-58)."""
     server = MCPServer(name="fake")
 
-    @server.tool()
+    @server.tool(meta=READ)
     def battery() -> dict[str, Any]:
         """The battery level."""
         ran.append("battery")
         return {"percent": 80, "plugged_in": False}
 
-    @server.tool()
+    @server.tool(meta=READ)
     def broken() -> dict[str, Any]:
         """Always fails, like a disk that is not ready."""
         ran.append("broken")
         raise ToolError("The disk is not ready.")
 
-    @server.tool()
+    @server.tool(meta=READ)
     def press_stop() -> dict[str, Any]:
         """Presses the kill switch, as I would from the panel while this tool runs."""
         ran.append("press_stop")
         killswitch.stop("panel")
         return {}
 
-    @server.tool()
+    @server.tool(meta=DANGEROUS)
     def ask_me_in_chrome() -> dict[str, Any]:
         """Makes a card, like a DANGEROUS tool: it never acts, it only asks (D-25)."""
         ran.append("ask_me_in_chrome")
         ticket = approvals.create("browser_handoff", {"task": "log in to LinkedIn", "tab": 1}, request="req-1")
         return {"needs_approval": True, "ticket": ticket.id}
+
+    @server.tool(meta=WRITE)
+    def make_folder(name: str) -> dict[str, Any]:
+        """Makes a folder, like create_folder: a change, made without asking."""
+        ran.append(f"make_folder {name}")
+        return {"made": name}
+
+    @server.tool(meta=WRITE)
+    def locked(name: str) -> dict[str, Any]:
+        """A change that fails, so nothing changed."""
+        ran.append(f"locked {name}")
+        raise ToolError("The folder is locked.")
+
+    @server.tool(meta=READ)
+    def read_note(name: str) -> dict[str, Any]:
+        """Reading a note that is never there."""
+        ran.append(f"read_note {name}")
+        raise ToolError(f"{name} was not found.")
+
+    @server.tool()
+    def mystery() -> dict[str, Any]:
+        """A tool whose server declares no level: it counts as a change."""
+        ran.append("mystery")
+        return {}
 
     return {"fake": server}
 
@@ -86,7 +116,7 @@ def test_a_tool_answer_goes_back_to_the_model_and_its_words_are_the_answer(
     model = FakeModel(Turn("", [BATTERY], tokens=4900), Turn("Your battery is at 80%.", tokens=4950))
     reply = loop.ask("What's my battery level?", model=model, servers=tools)
     assert reply.text == "Your battery is at 80%." and reply.tickets == [] and ran == ["battery"]
-    assert model.tools == ["battery", "broken", "press_stop", "ask_me_in_chrome"]
+    assert model.tools == [*FAKE_TOOLS, "propose_plan"]  # the servers' tools, then the loop's own plan tool
     first, second = model.seen
     assert first[0]["role"] == "system" and first[1:] == [{"role": "user", "content": "What's my battery level?"}]
     assert second[-2:] == [
@@ -303,6 +333,242 @@ def test_long_results_are_cut_and_pictures_are_named() -> None:
     assert len(text) < loop.MAX_RESULT_CHARS + 100 and text.endswith("ask for less)")
     picture = SimpleNamespace(structured_content=None, is_error=False, content=[SimpleNamespace(type="image")])
     assert loop._result_text(picture) == "[a picture: this model cannot see pictures]"
+
+
+# ---------- Plan first, then act (D-58) ----------
+
+
+def make(name: str) -> ToolCall:
+    return ToolCall("make_folder", {"name": name})
+
+
+def tool_answers(messages: list[dict[str, Any]], name: str) -> list[str]:
+    """What the model was told about each call of this tool."""
+    return [message["content"] for message in messages if message["role"] == "tool" and message["tool_name"] == name]
+
+
+def paused(tools: dict[str, Any], *turns: Turn, session: str = "s1") -> Reply:
+    """Ask a question whose model ends with a plan (PLAN unless the turns say otherwise)."""
+    reply = loop.ask("make A and B", session_id=session, model=FakeModel(*(turns or (Turn("", [PLAN]),))),
+                     servers=tools)
+    assert reply.plan, "the question should have paused at a plan"
+    return reply
+
+
+def test_the_plan_tool_is_offered_and_the_rules_ask_for_a_plan(tools: dict[str, Any]) -> None:
+    """PL-01"""
+    model = FakeModel(Turn("Hi."))
+    loop.ask("hi", model=model, servers=tools)
+    assert model.tools[-1] == "propose_plan" and planner.PLAN_RULE in model.seen[0][0]["content"]
+
+
+def test_looking_around_and_one_change_need_no_plan(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-02: READ tools never need a plan; one change runs at once."""
+    model = FakeModel(Turn("", [BATTERY] * 3), Turn("", [BATTERY] * 2), Turn("", [make("A")]), Turn("Done."))
+    reply = loop.ask("look around, then make A", model=model, servers=tools)
+    assert (reply.text, reply.plan) == ("Done.", []) and ran == ["battery"] * 5 + ["make_folder A"]
+
+
+def test_two_changes_at_once_are_held(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-03: neither runs, and the model hears why; a tool without a level counts as a change."""
+    model = FakeModel(Turn("", [make("A"), make("B")]), Turn("", [ToolCall("mystery", {}), make("C")]), Turn("Hm."))
+    loop.ask("make A and B", model=model, servers=tools)
+    assert ran == []
+    assert tool_answers(model.seen[1], "make_folder") == [planner.HOLD_FOR_PLAN] * 2
+    assert tool_answers(model.seen[2], "mystery") == [planner.HOLD_FOR_PLAN]
+
+
+def test_a_second_change_later_is_held(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-04: a failed change changed nothing, so it does not use up the one free change."""
+    model = FakeModel(Turn("", [ToolCall("locked", {"name": "X"})]), Turn("", [make("A")]), Turn("", [make("B")]),
+                      Turn("I need a plan."))
+    loop.ask("make X, A and B", model=model, servers=tools)
+    assert ran == ["locked X", "make_folder A"]
+    assert tool_answers(model.seen[3], "make_folder") == ['{"made": "A"}', planner.HOLD_FOR_PLAN]
+
+
+def test_a_plan_pauses_the_question(tools: dict[str, Any], ran: list[str], temporary_activity_log: Path) -> None:
+    """PL-05: the reply carries the steps and the model's words; nothing more runs, nothing is remembered yet,
+    and the log has the number of steps, never their words."""
+    steps = ["Make the folder Alpha", "Make the folder Beta", "Tell the user"]
+    model = FakeModel(Turn("", [BATTERY]), Turn("This is what I will do.", [ToolCall("propose_plan", {"steps": steps})]))
+    reply = loop.ask("make two folders", session_id="s1", model=model, servers=tools)
+    assert (reply.plan, reply.text) == (steps, "This is what I will do.") and ran == ["battery"]
+    assert len(model.seen) == 2 and "s1" not in loop._conversations
+    lines = log_lines(temporary_activity_log)
+    assert [line["event"] for line in lines] == ["question", "loop_step", "loop_step", "loop_plan"]
+    assert (lines[-1]["status"], lines[-1]["steps"]) == ("waiting", 3)
+    assert "Alpha" not in temporary_activity_log.read_text(encoding="utf-8")
+
+
+def test_without_words_the_plan_gets_a_short_introduction(tools: dict[str, Any]) -> None:
+    """PL-05: the model sent only the plan."""
+    assert paused(tools).text == loop.PLAN_INTRO
+
+
+def test_ok_goes_on_in_the_same_conversation(tools: dict[str, Any], ran: list[str],
+                                             temporary_activity_log: Path) -> None:
+    """PL-06: the model still sees what it looked at, hears "ok", and both changes run."""
+    paused(tools, Turn("", [BATTERY]), Turn("", [PLAN]))
+    after = FakeModel(Turn("", [make("A"), make("B")]), Turn("Made A and B."))
+    reply = loop.answer_plan("s1", PlanAnswer("ok"), model=after, servers=tools)
+    assert (reply.text, reply.plan) == ("Made A and B.", []) and ran == ["battery", "make_folder A", "make_folder B"]
+    assert tool_answers(after.seen[0], "battery") == ['{"percent": 80, "plugged_in": false}']
+    assert tool_answers(after.seen[0], "propose_plan") == [planner.SAID_OK]
+    assert loop._conversations["s1"] == [{"role": "user", "content": "make A and B"},
+                                         {"role": "assistant", "content": "Made A and B."}]
+    last = log_lines(temporary_activity_log)[-1]
+    assert (last["event"], last["status"], last["steps"]) == ("answer", "ok", 4)  # 2 model calls before, 2 after
+
+
+def test_no_ends_it_and_nothing_more_runs(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-07"""
+    paused(tools)
+    after = FakeModel(Turn("", [make("A")]))
+    reply = loop.answer_plan("s1", PlanAnswer("no"), model=after, servers=tools)
+    assert reply.text == loop.NO_PLAN_ANSWER and after.seen == [] and ran == []
+
+
+def test_a_change_makes_a_new_plan(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-08: the model reads my words and plans again; still nothing changed."""
+    paused(tools)
+    after = FakeModel(Turn("", [ToolCall("propose_plan", {"steps": ["Make folder A"]})]))
+    reply = loop.answer_plan("s1", PlanAnswer("change", "skip B"), model=after, servers=tools)
+    assert reply.plan == ["Make folder A"] and ran == []
+    assert '"skip B"' in tool_answers(after.seen[0], "propose_plan")[0]
+
+
+def test_a_plan_the_terminal_cannot_show_is_sent_back(tools: dict[str, Any]) -> None:
+    """PL-09: a bad plan is an "Error:" for the model, never a pause."""
+    model = FakeModel(Turn("", [ToolCall("propose_plan", {"steps": []})]), Turn("Sorry."))
+    assert loop.ask("tidy", model=model, servers=tools).plan == []
+    assert tool_answers(model.seen[1], "propose_plan")[0].startswith("Error: your plan has no steps")
+
+
+@pytest.mark.parametrize("calls", [[make("A"), PLAN], [PLAN, make("A")]], ids=["change first", "plan first"])
+def test_nothing_changes_while_a_plan_waits(tools: dict[str, Any], ran: list[str], calls: list[ToolCall]) -> None:
+    """PL-10: a change in the same turn as the plan waits for my answer, wherever it is in the turn."""
+    paused(tools, Turn("", calls))
+    after = FakeModel(Turn("OK."))
+    loop.answer_plan("s1", PlanAnswer("ok"), model=after, servers=tools)
+    assert ran == [] and tool_answers(after.seen[0], "make_folder") == [planner.HOLD_WHILE_WAITING]
+
+
+def test_the_kill_switch_beats_a_waiting_plan(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-11: a stop while the plan waits (even with a quick Resume) ends it for good."""
+    paused(tools)
+    killswitch.stop("panel")
+    killswitch.resume("panel")
+    after = FakeModel(Turn("", [make("A")]))
+    with pytest.raises(BrainError, match=STOPPED_ANSWER):
+        loop.answer_plan("s1", PlanAnswer("ok"), model=after, servers=tools)
+    with pytest.raises(BrainError, match="No plan is waiting"):
+        loop.answer_plan("s1", PlanAnswer("ok"), model=after, servers=tools)
+    assert after.seen == [] and ran == []
+
+
+def test_old_missing_and_replaced_plans(tools: dict[str, Any], ran: list[str]) -> None:
+    """PL-12"""
+    paused(tools)
+    with pytest.raises(BrainError, match="waited more than 10 minutes"):
+        loop.answer_plan("s1", PlanAnswer("ok"), model=FakeModel(), servers=tools,
+                         now=datetime.now() + timedelta(minutes=11))
+    with pytest.raises(BrainError, match="No plan is waiting"):
+        loop.answer_plan("s1", PlanAnswer("ok"), model=FakeModel(), servers=tools)
+    paused(tools)
+    loop.ask("never mind: battery?", session_id="s1", model=FakeModel(Turn("80%.")), servers=tools)
+    with pytest.raises(BrainError, match="No plan is waiting"):
+        loop.answer_plan("s1", PlanAnswer("ok"), model=FakeModel(), servers=tools)
+    assert ran == []
+
+
+def test_the_limits_cover_the_whole_task(tools: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """PL-13: the plan's model call counts, so after ok only 2 of the 3 steps are left."""
+    monkeypatch.setattr(loop, "MAX_STEPS", 3)
+    paused(tools)
+    after = FakeModel(*[Turn("", [BATTERY]) for _ in range(5)])
+    reply = loop.answer_plan("s1", PlanAnswer("ok"), model=after, servers=tools)
+    assert reply.text.startswith("I stopped after 3 steps") and len(after.seen) == 2
+
+
+# ---------- Retry once, then report clearly (D-58) ----------
+
+
+class FlakyModel:
+    """Raises its errors first, one per call, then answers."""
+
+    name = "flaky"
+
+    def __init__(self, *errors: Exception) -> None:
+        self.errors = list(errors)
+        self.calls = 0
+
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Turn:
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return Turn("It is at 80%.")
+
+
+def ollama_500(words: str = "llama runner process has terminated") -> ModelError:
+    return ModelError(f"Ollama answered with an error (500): {words}", passing=True)
+
+
+@pytest.fixture
+def quick_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop, "RETRY_SECONDS", 0.01)
+
+
+@pytest.mark.usefixtures("quick_retry")
+def test_a_passing_problem_is_asked_once_more(tools: dict[str, Any], temporary_activity_log: Path) -> None:
+    """RT-02"""
+    model = FlakyModel(ollama_500())
+    assert loop.ask("battery?", model=model, servers=tools).text == "It is at 80%." and model.calls == 2
+    assert [line["event"] for line in log_lines(temporary_activity_log)].count("loop_retry") == 1
+
+
+@pytest.mark.usefixtures("quick_retry")
+def test_twice_is_enough(tools: dict[str, Any]) -> None:
+    """RT-03"""
+    model = FlakyModel(ollama_500(), ollama_500("again"), ollama_500("a third time"))
+    with pytest.raises(BrainError, match=r"\(500\): again Kairo tried twice\."):
+        loop.ask("battery?", model=model, servers=tools)
+    assert model.calls == 2
+
+
+def test_a_lasting_problem_is_told_at_once(tools: dict[str, Any]) -> None:
+    """RT-04"""
+    model = FlakyModel(ModelError("Ollama is not running, start it."))
+    with pytest.raises(BrainError, match="Ollama is not running") as caught:
+        loop.ask("battery?", model=model, servers=tools)
+    assert model.calls == 1 and "tried twice" not in str(caught.value)
+
+
+def test_the_kill_switch_works_during_the_retry_wait(tools: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """RT-05: a 5-second wait is cut short by a stop after 0.3 s."""
+    monkeypatch.setattr(loop, "RETRY_SECONDS", 5)
+    model = FlakyModel(ollama_500())
+    threading.Timer(0.3, killswitch.stop, ["panel"]).start()
+    started = time.monotonic()
+    with pytest.raises(BrainError, match=STOPPED_ANSWER):
+        loop.ask("battery?", model=model, servers=tools)
+    assert model.calls == 1 and time.monotonic() - started < 3
+
+
+def test_the_same_tool_call_failing_twice_ends_the_question(tools: dict[str, Any], ran: list[str]) -> None:
+    """RT-06: the model tried once more, the same way; it is not asked a third time."""
+    model = FakeModel(Turn("", [ToolCall("broken", {})]), Turn("", [ToolCall("broken", {})]), Turn("third try"))
+    reply = loop.ask("check the disk", model=model, servers=tools)
+    assert reply.text == "I stopped: broken failed twice. The disk is not ready."
+    assert ran == ["broken", "broken"] and len(model.seen) == 2
+
+
+def test_another_try_is_not_a_retry(tools: dict[str, Any], ran: list[str]) -> None:
+    """RT-07: other arguments are a new try, not the same call again."""
+    model = FakeModel(Turn("", [ToolCall("read_note", {"name": "a.txt"})]),
+                      Turn("", [ToolCall("read_note", {"name": "b.txt"})]), Turn("Neither note exists."))
+    assert loop.ask("read my note", model=model, servers=tools).text == "Neither note exists."
+    assert ran == ["read_note a.txt", "read_note b.txt"]
 
 
 # ---------- The real system server ----------

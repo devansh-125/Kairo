@@ -35,6 +35,9 @@ STATUS_LABELS = {"ok": "✓ ok", "refused": "✗ refused", "error": "! error",
                  "changed": "! changed", "failed": "! failed",
                  # the kill switch (D-31): a refused tool, a cancelled card, the switch itself
                  "stopped": "■ stopped", "stop": "■ STOP", "resume": "▶ resume"}
+# A plan of Kairo's own loop (D-58): what I said about it.
+PLAN_WORDS = {"waiting": "waits for your ok", "ok": "you said ok", "no": "you said no",
+              "change": "you asked for a change"}
 # Row colors in the Activity table. Anything not listed is the normal text color.
 ROW_COLORS = {"refused": "refused", "error": "error", "question": "question", "waiting": "error",
               "changed": "error", "failed": "error", "denied": "muted", "expired": "muted",
@@ -137,6 +140,12 @@ def describe_event(event: dict[str, Any]) -> tuple[str, str, str, str]:
     if kind == "loop_step":  # Kairo's own loop (D-57): which tools the model asked for, never what it said
         tools = ", ".join(event.get("tools") or []) or "answered"
         return (when, "🧠 own loop", label, f"step {event.get('step', '?')}: {tools}  ({event.get('tokens', 0):,} tokens)")
+    if kind == "loop_plan":  # D-58: how many steps and what I said, never the steps' words
+        said = PLAN_WORDS.get(status, status)
+        return (when, "🧠 own loop", "⏳ waiting" if status == "waiting" else "",
+                f"plan of {event.get('steps', '?')} steps: {said}")
+    if kind == "loop_retry":  # D-58: a passing problem in Ollama, asked once more
+        return (when, "🧠 own loop", "", "Ollama had a problem: asked once more")
     return (when, kind, "", "")
 
 

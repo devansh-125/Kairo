@@ -157,11 +157,13 @@ class BrainError(RuntimeError):
 @dataclass
 class Reply:
     """What the brain says back, the id to continue the same conversation, and the
-    DANGEROUS actions this question asked for, each waiting for my approval (D-25)."""
+    DANGEROUS actions this question asked for, each waiting for my approval (D-25).
+    `plan`: the steps Kairo's own loop waits to hear my ok on (D-58); Claude Code never sets it."""
 
     text: str
     session_id: str
     tickets: list[Ticket] = field(default_factory=list)
+    plan: list[str] = field(default_factory=list)
 
 
 def ask(question: str, session_id: str | None = None, spoken: bool = False) -> Reply:

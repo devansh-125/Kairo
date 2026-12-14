@@ -138,6 +138,16 @@ def test_approval_rows_say_what_happened_and_who_decided() -> None:
     assert expired[1:] == ("approval 4", "⌛ expired", "Not decided...")
 
 
+def test_plan_and_retry_rows_of_the_own_loop() -> None:
+    """PL-16 (D-58): how many steps and what I said, never the steps' words; a retry is visible."""
+    waiting = describe_event(event("loop_plan", status="waiting", steps=3))
+    assert waiting[1:] == ("🧠 own loop", "⏳ waiting", "plan of 3 steps: waits for your ok")
+    assert describe_event(event("loop_plan", status="ok", steps=3))[2:] == ("", "plan of 3 steps: you said ok")
+    assert describe_event(event("loop_plan", status="change", steps=2))[3] == "plan of 2 steps: you asked for a change"
+    retry = describe_event(event("loop_retry", reason="Ollama answered with an error (500): ..."))
+    assert retry[1:] == ("🧠 own loop", "", "Ollama had a problem: asked once more")
+
+
 def test_panel_error_rows_say_what_and_where() -> None:
     """A-08: an error inside the panel gets its own row, never just a blank 'panel_error'."""
     row = describe_event(event("panel_error", status="error", error="KeyError: 'move'", where="approval card 15"))
