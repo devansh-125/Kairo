@@ -52,9 +52,9 @@ def test_only_kairo_servers() -> None:
     command = build_command("hi")
     assert "--strict-mcp-config" in command
     servers = json.loads(value_after(command, "--mcp-config"))["mcpServers"]
-    assert set(servers) == {"kairo-files", "kairo-system", "kairo-desktop", "kairo-browser"}
+    assert set(servers) == {"kairo-files", "kairo-system", "kairo-desktop", "kairo-browser", "kairo-memory"}
     assert value_after(command, "--allowedTools") == ("mcp__kairo-files,mcp__kairo-system,mcp__kairo-desktop,"
-                                                      "mcp__kairo-browser")
+                                                      "mcp__kairo-browser,mcp__kairo-memory")  # memory: D-61
 
 
 def test_unknown_tools_are_denied_and_settings_ignored() -> None:

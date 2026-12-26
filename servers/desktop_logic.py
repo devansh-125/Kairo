@@ -43,7 +43,7 @@ NO_CONSOLE_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BACK_WORDS = {"previous", "back", "go back"}
 FRONT_WORDS = {"front", "this", "this one", "current", "here"}
 # The private-data marks of the window tools: they do not make typing ask (D-47), a file, picture or page does
-SAW_TITLES, SAW_A_TITLE = "saw the titles of my windows", "saw the title of one of my windows"
+SAW_TITLES, SAW_A_TITLE = taint.SAW_TITLES, taint.SAW_A_TITLE  # the mark names live in agent/taint.py (D-61)
 WINDOW_TITLE_MARKS = (SAW_TITLES, SAW_A_TITLE)
 WINDOW_NOISE = {"the", "my", "an", "to", "of", "in", "on", "with", "where", "and", "window", "windows", "app",
                 "one", "other", "switch", "go", "open", "show"}

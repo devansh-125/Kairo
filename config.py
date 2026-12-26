@@ -67,6 +67,15 @@ BRAIN: str = "claude_code"
 OLLAMA_MODEL: str = "qwen3:8b"
 OLLAMA_URL: str = "http://127.0.0.1:11434"  # Ollama's own address on this laptop; Kairo only connects to it
 
+# Memory (D-61): facts I asked Kairo to remember, searched by meaning with a small embedding model in Ollama
+# (`ollama pull nomic-embed-text`). Without Ollama, search falls back to words. Stored in %LOCALAPPDATA%\Kairo.
+EMBED_MODEL: str = "nomic-embed-text"
+MEMORY_FACT_CHARS: int = 500        # the longest fact Kairo remembers
+# A meaning-search hit below this similarity is not shown. Measured with nomic-embed-text (2026-12-26): unrelated
+# facts score 0.36-0.60 (median about 0.48), clear matches 0.65-0.80. So this only drops the clearly unrelated half;
+# the best few go to the model, which judges them (scores are only meaningful compared with each other).
+MEMORY_MIN_SCORE: float = 0.50
+
 # Trusted websites (D-38). On these EXACT hosts Kairo opens pages, searches, clicks links and types into a
 # search box without a card, even after the chat touched private data, and reading them does not make the
 # chat "private". Only sites where what Kairo sends stays in my own account (a search, a video).

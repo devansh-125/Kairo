@@ -17,6 +17,11 @@ from pathlib import Path
 
 from agent import journal
 
+# Marks that are not untrusted content: titles of my own windows (desktop_logic, D-46) and Kairo's own memory
+# (D-61). Typing ignores titles (D-47); remembering ignores both (an AI that read them cannot be "poisoned" by them).
+SAW_TITLES, SAW_A_TITLE = "saw the titles of my windows", "saw the title of one of my windows"
+READ_MEMORY = "read Kairo's memory of me"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS marks (
     request TEXT NOT NULL,   -- the question that made the mark

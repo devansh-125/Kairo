@@ -41,6 +41,7 @@ SERVERS: dict[str, Path] = {
     "kairo-system": PROJECT_ROOT / "servers" / "system_server.py",
     "kairo-desktop": PROJECT_ROOT / "servers" / "desktop_server.py",
     "kairo-browser": PROJECT_ROOT / "servers" / "browser_server.py",
+    "kairo-memory": PROJECT_ROOT / "servers" / "memory_server.py",  # what I asked Kairo to remember (D-61)
 }
 
 # Claude Code runs from here: outside kairo, so it finds no CLAUDE.md and no code.

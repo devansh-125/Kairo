@@ -181,6 +181,35 @@ One entry per important choice: what I chose, the other options, why, and the tr
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-61: Memory: its own MCP server, search by meaning with Ollama, saved only when I ask (2026-12-26)
+- **Decision:** Phase 4 (my four choices):
+  - **Its own MCP server, `servers/memory_server.py` ("kairo-memory")**, with `remember` (WRITE), `search_memory`
+    (READ), `show_profile` (READ) and `forget` (WRITE). The logic is plain Python in `agent/memory.py`; the server
+    is a thin wrapper. Both brains get it: Claude Code is locked to Kairo's MCP servers (D-15), so memory inside
+    the own loop only (TOOLS.md's first plan) would leave my default brain without memory.
+  - **Search by meaning with a local embedding model** (`nomic-embed-text` in Ollama, `EMBED_MODEL` in config.py),
+    vectors stored in SQLite (`%LOCALAPPDATA%\Kairo\memory.db`, which Kairo's tools can never open). If Ollama is
+    off, search falls back to keywords (SQLite FTS5), and a fact saved meanwhile is embedded at the next search.
+    Each vector remembers its model, so a new model never compares with old vectors. Nothing leaves the laptop.
+  - **Saved only when I ask** ("remember that…"). Memory poisoning: a file or a web page could tell the AI to
+    "remember" something false that steers Kairo later. So once the conversation touched private data (a file, a
+    picture, a page: the D-37 mark), `remember` makes a card that shows the exact fact. Window titles and Kairo's
+    own memory do not count. A fact that looks like a secret is refused: secrets live only in Credential Manager.
+  - **`forget` really deletes** (by number, like undo, never by words). No undo journal for memory: forgetting is
+    the point. Reading memory marks the conversation private (it IS my private data), so the lethal-trifecta rules
+    (D-37) apply after it. Facts and queries are never logged, only their length.
+  - File memory for U2 (what a file is about, saved when Kairo reads it) comes next, in step 4b.
+- **Other options:** Memory inside the own loop only (no memory for Claude Code); keyword search only (no meaning:
+  "money" never finds "salary"); a Python embedding library (sentence-transformers needs PyTorch, ~2 GB); Kairo
+  saving facts by itself (smarter, but poisoning and private things saved without my knowing); indexing my folders
+  in the background (much bigger, reads many private files); forget with undo (a forgotten fact would still exist).
+- **Why:** Memory is private data about me, so it follows the same rules as my files: on the laptop, shown to me,
+  deleted when I say so, and never changed by text the AI read somewhere. Ollama is already here, so meaning-search
+  costs no new package. One server means one set of rules for every brain.
+- **Trade-off (what I gave up):** One more server starts with every question (about a second). Meaning-search needs
+  Ollama running; without it only words match. Kairo forgets nothing on its own and learns nothing I do not tell
+  it. Comparing every vector in Python is fine for hundreds of facts, not for millions (then a vector index).
+
 ### D-60: The nudge: words that promise a step or ask in words do not end the task, once per question (2026-12-26)
 - **Decision:** Found by the first real eval run (EV-14, 8 of 10). The own loop ends a question when the model answers
   with words and no tool call. qwen3:8b sometimes stops too early: on a promise ("Let me check if there is a file

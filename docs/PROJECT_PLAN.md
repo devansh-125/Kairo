@@ -334,7 +334,7 @@ and nothing that changes or sends anything is built before it.
 | 5 | `uninstall_app` with a card (D-55: my choice, it changes D-35) | ✅ done (manual test UN-16 next) |
 | 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
 | 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | ✅ done: 7a (D-57), 7b plan first and retry once (D-58), 7c first eval (D-59); first real run EV-14 8/10, the nudge (D-60) made U1 pass, so U1, U4, U9 pass. Manual tests LP-16 and PL-17 still to do |
-| 8 | Phase 4: memory and profile (D-54: before the add-ons) | |
+| 8 | Phase 4: memory and profile (D-54: before the add-ons) | in progress: 4a ✅ memory server (D-61: remember, search by meaning, show_profile, forget; a card after private data), 4b file memory for U2 next, then 4c the profile in every answer |
 | 9 | Phase 5: evals | |
 | 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
 | 11 | Add-on: Phase 7, rest: PIN approval, natural local voice (Kokoro), first sentence within 2 s. The wake word is ✅ done (D-45) | most of voice ✅ done early |
@@ -403,7 +403,12 @@ and nothing that changes or sends anything is built before it.
 - Prompt-injection tests.
 - **Done when:** all safety test cases pass.
 
-### Phase 4 — Memory and profile (Weeks 9–10)
+### Phase 4 — Memory and profile (Weeks 9–10) — in progress (build order step 8)
+- ✅ 4a (D-61): `memory_server` for both brains: `remember` (only when I ask; a card after a file, picture or
+  page in the chat), `search_memory` (by meaning with Ollama's nomic-embed-text, by words without it),
+  `show_profile`, `forget`. In `%LOCALAPPDATA%\Kairo\memory.db`; never a secret; never logged.
+- 4b: file memory: what a file is about, saved when Kairo reads it, so U2 finds `unit3.pdf` as "the DBMS PDF".
+- 4c: the profile in every answer, so Kairo uses what it knows without me repeating myself.
 - SQLite store for facts and file summaries, with embeddings for search.
 - My personal profile: name, routines, favourite folders and apps, habits.
   I can say "show my profile", edit it, and say "forget that".

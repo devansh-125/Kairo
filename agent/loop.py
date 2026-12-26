@@ -58,7 +58,7 @@ from agent.planner import PLAN_TOOL, PLAN_TOOL_NAME, PlanAnswer, PlanError, Plan
 from config import APPROVAL_MINUTES
 
 # The servers a small local model gets. The browser's tools need long, careful steps (D-36): Claude Code only.
-LOOP_SERVERS = ("kairo-files", "kairo-system", "kairo-desktop")
+LOOP_SERVERS = ("kairo-files", "kairo-system", "kairo-desktop", "kairo-memory")
 MAX_STEPS = 10             # model calls per question (PROJECT_PLAN: "max 10 steps")
 TOKEN_BUDGET = 120_000     # tokens per question, all steps together
 MAX_RESULT_CHARS = 12_000  # a longer tool result is cut, so it never fills the model's memory

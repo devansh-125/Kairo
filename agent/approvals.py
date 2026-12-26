@@ -29,6 +29,7 @@ from agent import (
     browser_actions,
     journal,
     killswitch,
+    memory,
     moves,
     trash,
     typing_actions,
@@ -486,6 +487,9 @@ ACTIONS: dict[str, Action] = {
     "uninstall": Action(prepare=uninstall_actions.prepare, run=uninstall_actions.run,
                         describe=lambda plan: Description(*uninstall_actions.describe(plan)),
                         outcome=uninstall_actions.outcome),
+    # Remembering a fact after the chat read a file or a page (D-61): memory poisoning.
+    "remember": Action(prepare=memory.prepare, run=memory.run,
+                       describe=lambda plan: Description(*memory.describe(plan)), outcome=memory.outcome),
 }
 
 

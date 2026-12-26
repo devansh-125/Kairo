@@ -26,6 +26,13 @@ def temporary_data_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: py
 
 
 @pytest.fixture(autouse=True)
+def no_real_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Memory never asks the real Ollama for embeddings (D-61), also in servers started as their own program.
+    A test that wants search by meaning passes a FakeEmbedder."""
+    monkeypatch.setenv("KAIRO_EMBEDDINGS", "off")
+
+
+@pytest.fixture(autouse=True)
 def no_real_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests must never put anything in my real Recycle Bin. A test that needs one uses a fake."""
     def refuse(paths: list[Path]) -> None:

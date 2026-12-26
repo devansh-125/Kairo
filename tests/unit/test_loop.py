@@ -310,9 +310,10 @@ def test_a_card_comes_back_with_the_reply_and_its_result_is_told_next_time(
 
 
 def test_each_server_is_told_the_question_and_the_conversation() -> None:
-    """LP-11: files, system and desktop (no browser: D-57), started like brain.py starts them, with my settings."""
+    """LP-11: files, system, desktop and memory (no browser: D-57; memory: D-61), started like brain.py starts them,
+    with my settings."""
     specs = loop.server_specs("req-1", "sess-1")
-    assert tuple(specs) == loop.LOOP_SERVERS == ("kairo-files", "kairo-system", "kairo-desktop")
+    assert tuple(specs) == loop.LOOP_SERVERS == ("kairo-files", "kairo-system", "kairo-desktop", "kairo-memory")
     for name, spec in specs.items():
         assert spec.command == sys.executable
         assert spec.args == [str(SERVERS[name]), "--request", "req-1", "--session", "sess-1"]

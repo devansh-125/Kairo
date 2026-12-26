@@ -102,13 +102,14 @@ Windows Credential Manager, never in code and never on my servers.
 | `browser_close` | Closes one of Kairo's tabs | WRITE | 10 | ✅ |
 | `browser_hand_over` | "Your turn in Chrome": a card for a login, 2FA, captcha or verification; Approve = done, and Kairo goes on (D-37) | DANGEROUS | 10 | ✅ |
 
-### Memory tools (inside the agent core, Layer 3, not an MCP server)
+### memory_server ("kairo-memory", Layer 2, D-61): both brains use it
 
 | Tool | What it does | Level | Phase | v1? |
 |---|---|---|---|---|
-| `remember_fact` | Saves a fact about me or my files | WRITE | 4 | Wait |
-| `search_memory` | Finds facts by meaning (U2) | READ | 4 | Wait |
-| `show_profile` / `forget` | Shows or removes what Kairo knows about me | READ / WRITE | 4 | Wait |
+| `remember` | Saves one fact the user asked to remember. After a file, picture or page in the chat: a card first (memory poisoning). Never a secret | WRITE | 4 | ✅ |
+| `search_memory` | Finds facts by meaning (Ollama embeddings), or by words if Ollama is off. Marks the chat private | READ | 4 | ✅ |
+| `show_profile` | Every fact, newest first, with its number. Marks the chat private | READ | 4 | ✅ |
+| `forget` | Deletes one fact for good, by number | WRITE | 4 | ✅ |
 
 **First version: 14 tools** (5 files, 4 system, 3 desktop, 2 bank; the 2 bank tools were dropped later, D-53).
 All are READ or WRITE. None is DANGEROUS.

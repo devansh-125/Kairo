@@ -87,7 +87,10 @@ BLOCKED_FOLDERS = [
 
 
 @settings(max_examples=500, deadline=None)
-@given(folder=st.sampled_from(BLOCKED_FOLDERS), names=st.lists(NAME.filter(lambda name: name != ".."), max_size=4))
+# rstrip(): check_path strips the spaces around the whole path first, so a LAST name ".. " is ".." (Hypothesis found
+# "kairo\.. ", 2026-12-26: it means Desktop to Kairo and to Windows alike, and Desktop is allowed).
+@given(folder=st.sampled_from(BLOCKED_FOLDERS), names=st.lists(NAME.filter(lambda name: name.rstrip() != ".."),
+                                                                 max_size=4))
 def test_blocked_folders_stay_blocked_whatever_follows(folder: Path, names: list[str]) -> None:
     """PS-22: a blocked folder followed by any names (with dots, spaces, ~ or $) is refused, even
     with the whole PC allowed. Only '..' may leave a folder, so it is not used here."""

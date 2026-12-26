@@ -33,8 +33,9 @@ WRITE_LEVEL = {"kairo_level": "WRITE"}
 DANGEROUS = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
 DANGEROUS_LEVEL = {"kairo_level": "DANGEROUS"}
 
-# Arguments the log never shows, only their length: text typed into a web page may be private (D-37).
-PRIVATE_ARGUMENTS = {"text"}
+# Arguments the log never shows, only their length: text typed into a web page may be private (D-37), and so are
+# a fact Kairo remembers about me and what I look for in that memory (D-61).
+PRIVATE_ARGUMENTS = {"text", "fact", "query"}
 
 
 def run_tool(server: str, function: Callable[..., dict[str, Any]], level: str,

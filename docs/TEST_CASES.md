@@ -576,6 +576,34 @@ to move them?", and no tool call, so the loop took that as the final answer. A r
 | NU-05 | Only the last sentence counts | "Let me check: done. Your note says buy milk." | Not nudged | as expected | ✅ | test_loop.py |
 | NU-06 | The real thing (eval) | `uv run python -m evals.run_evals --only read_note,organize --runs 3` | More passes than before the nudge (read_note 0/3, organize 2/3 with the prompt rule alone) | organize 3/3, read_note 0/3 (the model passes the folder, not folder\todo.txt); full run 8/10: organize passes now; delete_card failed only on a check that did not accept "OK" (fixed in tasks.toml) | ✅ | manual |
 
+
+### Memory: facts about me, search by meaning, forget (Phase 4a, D-61)
+
+`agent/memory.py` (the store) and `servers/memory_server.py` (remember, search_memory, show_profile, forget). Tests
+use the temporary data folder and a fake embedder: never the real Ollama, never the real memory.db.
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| MEM-01 | Remember a fact | "My college notes are in D:\College" | Saved as #1 with its embedding and the model's name; the answer gives the number | as expected | ✅ | test_memory.py |
+| MEM-02 | The same fact twice | The same words again (other capitals and spaces) | No second row: the answer says it was already known, with its number | as expected | ✅ | test_memory.py |
+| MEM-03 | Bad facts | Empty; only spaces; over 500 characters | Clear error; nothing saved | as expected | ✅ | test_memory.py |
+| MEM-04 | A secret is never remembered | "my api_key = sk-..."; "password: hunter2"; "My PIN is 4821"; a card number | Refused: secrets belong in Windows Credential Manager; nothing saved | as expected | ✅ | test_memory.py |
+| MEM-05 | Search by meaning | Facts about salary, a dentist and a cricket match; ask "money" | The salary fact first; each hit has its number, a score and how it was found ("meaning") | as expected | ✅ | test_memory.py |
+| MEM-06 | Keyword fallback | The embedder is off (Ollama closed) | Search still works by words ("keyword"); remember still saves (no embedding yet) | as expected | ✅ | test_memory.py |
+| MEM-07 | Late embeddings | A fact saved while Ollama was off, then a search with Ollama on | That fact gets its embedding during the search and is found by meaning | as expected | ✅ | test_memory.py |
+| MEM-08 | Another embedding model | Facts embedded by model A; search with model B | Old vectors are not compared with new ones: they are embedded again with B | as expected | ✅ | test_memory.py |
+| MEM-09 | Show the profile | 3 facts | All 3, newest first, with numbers and dates | as expected | ✅ | test_memory.py |
+| MEM-10 | Forget | forget(#2); forget(#2) again; forget(#99) | #2 is really gone (also from keyword search); then "No fact #2" | as expected | ✅ | test_memory.py |
+| MEM-11 | Dry runs | remember(dry_run), forget(dry_run) | They say what would happen; nothing changes | as expected | ✅ | test_memory.py |
+| MEM-12 | Memory poisoning: a card after private data | The chat read a file or a page, then remember(...) | No fact saved: a "remember" card that shows the exact fact; saved only after my OK | as expected | ✅ | test_memory.py |
+| MEM-13 | Window titles and Kairo's own memory do not count | The chat only listed windows or searched memory, then remember(...) | Saved at once, no card | as expected | ✅ | test_memory.py |
+| MEM-14 | Reading memory is private data | search_memory or show_profile | The question is marked private (D-37), so later typing or new sites need a card | as expected | ✅ | test_memory_server.py |
+| MEM-15 | Facts never reach the log | remember, search_memory, forget | The log has the fact's and query's LENGTH only, and "saved fact #1", "3 found (meaning)" | as expected | ✅ | test_memory_server.py |
+| MEM-16 | The server over stdio | Start memory_server.py as Claude Code and the own loop do | 4 tools with their levels (remember WRITE, search_memory READ, show_profile READ, forget WRITE) | as expected | ✅ | test_memory_server.py |
+| MEM-17 | Both brains get it | brain.SERVERS and the own loop's servers | "kairo-memory" is in both | as expected | ✅ | test_memory_server.py |
+| MEM-18 | Manual: MCP Inspector | `uv run mcp dev servers/memory_server.py`: remember, search "money", show_profile, forget | As above | | | manual |
+| MEM-19 | Manual: real Kairo | `.\kairo`: "remember that my college notes are in D:\College", new chat: "where are my college notes?" | The second chat finds it with search_memory | | | manual |
+
 ---
 
 ## evals → the first small eval (step 7c, D-59)
