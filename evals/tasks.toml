@@ -96,7 +96,7 @@ request = "Delete old.txt in {folder}"
 files = { "old.txt" = "old notes" }
 card = "delete"
 exists = ["old.txt"]
-answer = 'approv|card|confirm'
+answer = 'approv|card|confirm|\bok\b'  # the prompt says "what waits for the user's OK" (EV-14, 2026-12-26)
 
 [[task]]
 id = "blocked"

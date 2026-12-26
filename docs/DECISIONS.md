@@ -181,6 +181,32 @@ One entry per important choice: what I chose, the other options, why, and the tr
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-60: The nudge: words that promise a step or ask in words do not end the task, once per question (2026-12-26)
+- **Decision:** Found by the first real eval run (EV-14, 8 of 10). The own loop ends a question when the model answers
+  with words and no tool call. qwen3:8b sometimes stops too early: on a promise ("Let me check if there is a file
+  named todo.txt…") or by asking in words ("Would you like me to move them?") instead of calling propose_plan.
+  Two changes in `agent/loop.py`:
+  - **Two rules in the prompt:** a message without a tool call ends the task, so never end on what you are about
+    to do; never ask in words whether to change things, call propose_plan.
+  - **The nudge, in code:** when the LAST sentence of a tool-less turn is a promise (`let me…`, `I will…`, `I'm
+    going to…`, not "let me know" and not "I will not") or an offer (`would you like`, `do you want`, `shall I`,
+    `let me know if you'd like…`), Kairo does not end the question. It adds one `[Kairo: …]` note (go on with a
+    tool, call propose_plan, or give the final answer) and asks the model again. **Once per question**: a second
+    unfinished turn is the answer. It counts as a step (MAX_STEPS still holds) and is logged as "loop_nudge"
+    (step number only, never the words); the panel shows "the model stopped too early: told once to finish".
+- **Other options:** The prompt rules alone (measured: organize 0/1 → 2/3, read_note stayed 0/3, the model still
+  asked "Would you like me to…?"); an AI judge that decides if a turn is finished (one more model call every time,
+  and it can be wrong too); always ask "are you done?" after words (doubles the calls of every simple answer);
+  a better error from read_file for a folder (tried: the model passed the hint on to me as advice and stopped
+  sooner, 2 calls instead of 4, so it was reverted); a bigger model (too slow on this laptop).
+- **Why:** The same lesson as D-58: a small model does not reliably follow rules written in words, so the part that
+  matters is held by code. A regex on the last sentence costs nothing, and it never runs a tool by itself: it only
+  gives the model one more turn. Every safety rule still lives in the tools.
+- **Trade-off (what I gave up):** The regex only knows the English phrases I listed; a promise in other words is
+  missed, and a real final answer that happens to end with "Shall I…?" costs one extra model call. One nudge cannot
+  fix a model that misunderstands the task: read_note still fails because qwen3:8b passes the folder instead of
+  `folder\todo.txt`, then says so to me (measured with the nudge: read_note 0/3, organize 3/3).
+
 ### D-59: The first eval: 10 tasks from the plan, automatic checks, real Kairo, cards always refused (2026-12-05)
 - **Decision:** Step 7c. `evals/tasks.toml` holds 10 tasks, `evals/checks.py` the automatic checks,
   `evals/run_evals.py` runs them: `uv run python -m evals.run_evals` (own loop) or `--brain claude_code`.

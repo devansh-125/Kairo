@@ -146,6 +146,8 @@ def describe_event(event: dict[str, Any]) -> tuple[str, str, str, str]:
                 f"plan of {event.get('steps', '?')} steps: {said}")
     if kind == "loop_retry":  # D-58: a passing problem in Ollama, asked once more
         return (when, "🧠 own loop", "", "Ollama had a problem: asked once more")
+    if kind == "loop_nudge":  # D-60: the model stopped on a promise or a question in words, told once to go on
+        return (when, "🧠 own loop", "", "the model stopped too early: told once to finish")
     return (when, kind, "", "")
 
 

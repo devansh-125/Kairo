@@ -146,6 +146,8 @@ def test_plan_and_retry_rows_of_the_own_loop() -> None:
     assert describe_event(event("loop_plan", status="change", steps=2))[3] == "plan of 2 steps: you asked for a change"
     retry = describe_event(event("loop_retry", reason="Ollama answered with an error (500): ..."))
     assert retry[1:] == ("🧠 own loop", "", "Ollama had a problem: asked once more")
+    nudge = describe_event(event("loop_nudge", step=3))  # D-60
+    assert nudge[1:] == ("🧠 own loop", "", "the model stopped too early: told once to finish")
 
 
 def test_panel_error_rows_say_what_and_where() -> None:

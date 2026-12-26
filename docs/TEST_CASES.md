@@ -221,11 +221,11 @@ The AI can only ask. I decide in Kairo's window. Kairo's window runs it.
 | AP-25 | Deciding in a call | Click Don't on the call screen | Outcome as Kairo's caption, and a line in the chat | | | test_dashboard_window.py |
 | AP-26 | A card that cannot be shown | An answer with two tickets; one is a kind this window does not know (like a "move" card from a newer Kairo) | The other card still shows; a clear line "Approval N could not be shown here..."; the chat is NOT stuck on "Wait..." and the next question can be sent | Real bug, 2026-11-28 19:12: the panel (started 27 Nov) got a "move" card from today's server; the chat stayed on "Wait..." for good (DEVLOG) | | test_dashboard_window.py |
 | AP-27 | ...in a call | The same during a call, then hang up | Kairo still answers out loud and listens again; the good card is under the orb; ONE hang-up really ends the call | Real bug: every "End" wrote "Call ended" but the call never ended (DEVLOG) | | test_dashboard_window.py |
-| AP-30 | Terminal: yes | Type "yes" (or "y") | The plan is printed BEFORE the question; it runs | | | test_terminal.py |
-| AP-31 | Terminal: anything else | "no", "", "approve", "yes please", "ok", Ctrl+C | Refused; nothing changes | | | test_terminal.py |
-| AP-32 | Terminal: expired | Answer "yes" to a ticket 11 minutes old | "Not done: This approval expired..." | | | test_terminal.py |
+| AP-30 | Terminal: yes | Type "yes" (or "y") | The plan is printed BEFORE the question; it runs | as expected | ✅ | test_terminal.py |
+| AP-31 | Terminal: anything else | "no", "", "approve", "yes please", "ok", Ctrl+C | Refused; nothing changes | as expected | ✅ | test_terminal.py |
+| AP-32 | Terminal: expired | Answer "yes" to a ticket 11 minutes old | "Not done: This approval expired..." | as expected | ✅ | test_terminal.py |
 | AP-33 | Real panel (manual) | Ask in the panel to delete a sandbox file; wait 1 s; Approve | Card appears under the answer; Approve greys out for a second; the file goes to the Recycle Bin; "undo that" brings it back | | | (manual) |
-| AP-34 | Terminal: a long plan (D-28) | 60 files | The first 40 lines, then "and 22 more lines. Type list to see them all."; list shows every line | | | test_terminal.py |
+| AP-34 | Terminal: a long plan (D-28) | 60 files | The first 40 lines, then "and 22 more lines. Type list to see them all."; list shows every line | as expected | ✅ | test_terminal.py |
 | AP-35 | Kairo hears about my turn in Chrome | Approve a "your turn in Chrome" card, ask again | The next question starts with one plain note (no crash: the card has no list of files) | | | test_approvals.py |
 | AP-36 | A bug while asking | The brain fails with an unexpected error (not a BrainError) | Shown as "Kairo hit an unexpected problem", logged as panel_error; the chat is NOT stuck on "Wait..." | | | test_dashboard_window.py |
 
@@ -247,7 +247,7 @@ Latched, like an emergency-stop button: it stays stopped until I press Resume.
 | K-10 | The AI cannot reach the switch | `read_file` / `delete_files` on the stop file | Refused: AppData is a blocked area | | | test_killswitch.py |
 | K-11 | Hotkey Ctrl+Alt+K | Press it while Kairo answers (desktop app running) | Stops at once; the panel shows "Stopped" and a Resume button | | | (manual) |
 | K-12 | Panel Stop and Resume buttons | Click Stop, ask something, click Resume, ask again | Stopped: clear message, nothing runs. After Resume: normal answer | | | test_dashboard_window.py, (manual) |
-| K-13 | Terminal | Ctrl+C while Kairo answers; then a question; then "resume" | Stops; the question is refused with how to resume; "resume" resumes | | | test_terminal.py |
+| K-13 | Terminal | Ctrl+C while Kairo answers; then a question; then "resume" | Stops; the question is refused with how to resume; "resume" resumes | as expected | ✅ | test_terminal.py |
 | K-14 | Stop while another part of Kairo reads the switch | Hold `stop.json` open (like the wake listener checking it) for 0.2 s; press Stop | Stop waits a moment and works: Kairo is stopped. Before the fix: "Access is denied" and NOT stopped (found by the CI rehearsal, D-49) | | | test_killswitch.py |
 | K-15 | Read while the switch is being replaced | Reading `stop.json` fails once with "Access is denied" | Kairo reads it again and gives the right answer | | | test_killswitch.py |
 | K-16 | The switch stays locked | `stop.json` stays open longer than the retry time (1 s) | Stop raises the error: the kill switch never fails silently | | | test_killswitch.py |
@@ -562,6 +562,20 @@ My ok on a plan only says "this is what I meant". It never approves a DANGEROUS 
 | RT-06 | The same tool call failing twice ends the question | `broken` fails, the model calls it again the same way | "I stopped: broken failed twice. …"; the model is not asked a third time | as expected | ✅ | test_loop.py |
 | RT-07 | Another try is not a retry | read a.txt fails, read b.txt fails, then the model answers | No stop: the arguments differ; the model's answer comes | as expected | ✅ | test_loop.py |
 
+### The nudge: a promise or a question is not an answer (step 7, D-60)
+
+Found by the first eval (EV-14): qwen3:8b ended `read_note` with "Let me check…" and `organize` with "Would you like me
+to move them?", and no tool call, so the loop took that as the final answer. A rule in the prompt was not enough.
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| NU-01 | A promise is nudged | The model says "Let me check the folder." with no tool, then calls battery, then answers | Kairo's `[Kairo: …]` note goes to the model; battery runs; the answer is the last one; one "loop_nudge" log line (no text) | as expected | ✅ | test_loop.py |
+| NU-02 | A permission question is nudged | "I found 6 files. Would you like me to move them?" with no tool, then a plan | The note goes to the model; the plan pauses the question as usual | as expected | ✅ | test_loop.py |
+| NU-03 | Only once per question | Two unfinished turns in a row | The second one is the answer; 2 model calls, never 3 | as expected | ✅ | test_loop.py |
+| NU-04 | A real answer is not nudged | "Your battery is at 80%."; "Which folder do you mean?"; "I moved them. I will not touch the others."; "Let me know if you need anything else." | One model call each; the words are the answer | as expected | ✅ | test_loop.py |
+| NU-05 | Only the last sentence counts | "Let me check: done. Your note says buy milk." | Not nudged | as expected | ✅ | test_loop.py |
+| NU-06 | The real thing (eval) | `uv run python -m evals.run_evals --only read_note,organize --runs 3` | More passes than before the nudge (read_note 0/3, organize 2/3 with the prompt rule alone) | organize 3/3, read_note 0/3 (the model passes the folder, not folder\todo.txt); full run 8/10: organize passes now; delete_card failed only on a check that did not accept "OK" (fixed in tasks.toml) | ✅ | manual |
+
 ---
 
 ## evals → the first small eval (step 7c, D-59)
@@ -584,7 +598,7 @@ temporary folders; only EV-14 runs a real model.
 | EV-11 | The kill switch | Stopped during a task; Ctrl+C; stopped before starting | No later task starts and the results so far are kept; Ctrl+C presses the switch like the terminal; a stopped Kairo does not start an eval | as expected | ✅ | test_evals.py |
 | EV-12 | Results | Two tasks | A table on screen and in `evals/results/<run>-<brain>.md` (pass rate, medians, no answers, home folder as ~); every detail with the answers in a `.jsonl` that git ignores | as expected | ✅ | test_evals.py |
 | EV-13 | Which tasks and which brain | `--only battery,disk`; an unknown id; `--runs 9` | Only those tasks; a clear error naming the unknown id; runs limited to 1-5 | as expected | ✅ | test_evals.py |
-| EV-14 | The real run (manual) | Ollama running: `uv run python -m evals.run_evals` | 10 tasks run, VS Code opens and music plays (U9), the table appears; the numbers go into DEVLOG | | | manual |
+| EV-14 | The real run (manual) | Ollama running: `uv run python -m evals.run_evals` | 10 tasks run, VS Code opens and music plays (U9), the table appears; the numbers go into DEVLOG | 2026-12-26: 8/10 (read_note, organize failed); after D-60 8/10 with U1, U4 and U9 passing (read_note, delete_card failed) | ✅ | manual |
 
 ---
 

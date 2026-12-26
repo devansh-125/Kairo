@@ -333,7 +333,7 @@ and nothing that changes or sends anything is built before it.
 | 4 | Phase 1, rest: WRITE file tools (✅ D-32), `desktop_server` (✅ D-33, D-34), never break an installed app (✅ D-35), GitHub Actions (✅ D-49: written and rehearsed, first run on the next push), ruff and pyright in CI (✅ D-51), property tests for the path gate (✅ D-52), `real_requests.md` (✅ started). No bank server (D-53) | ✅ done (GitHub's first run comes with the next push) |
 | 5 | `uninstall_app` with a card (D-55: my choice, it changes D-35) | ✅ done (manual test UN-16 next) |
 | 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
-| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | in progress: 7a ✅ (D-57, manual test LP-16 next), 7b ✅ plan first and retry once (D-58, manual test PL-17 next), 7c ✅ first eval built (D-59), its first real run (EV-14) next |
+| 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | ✅ done: 7a (D-57), 7b plan first and retry once (D-58), 7c first eval (D-59); first real run EV-14 8/10, the nudge (D-60) made U1 pass, so U1, U4, U9 pass. Manual tests LP-16 and PL-17 still to do |
 | 8 | Phase 4: memory and profile (D-54: before the add-ons) | |
 | 9 | Phase 5: evals | |
 | 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
@@ -369,7 +369,7 @@ and nothing that changes or sends anything is built before it.
   on every push. The dashboard shows each tool call within 2 seconds.
   I have used the tools for real for one week.
 
-### Phase 2 — My own agent core (Weeks 6–7) — in progress (build order step 7)
+### Phase 2 — My own agent core (Weeks 6–7) — ✅ done (build order step 7)
 - ✅ 7a: Write the agent loop in plain Python (no framework first): `agent/loop.py` (D-57).
 - ✅ 7a: Connect it to my MCP servers as a client (files, system, desktop over stdio; no browser).
 - ✅ 7a: Put the model behind one small interface (`agent/model.py`), so I can
@@ -382,6 +382,9 @@ and nothing that changes or sends anything is built before it.
   tool call failing twice ends the question). A daily cost cap waits for a paid model.
 - ✅ 7c: A first small eval of 10 tasks (D-59): `uv run python -m evals.run_evals` (`--brain claude_code` to compare).
   Only one real request was saved, so the tasks come from the use cases for now. First real run: EV-14.
+- ✅ The nudge (D-60): the first run showed qwen3:8b stopping on "Let me check…" or "Would you like me to…?".
+  Words like that now get one `[Kairo: …]` note instead of ending the task. U1 (organize) went from fail to 3/3.
+  Known gap: read_note fails (qwen3:8b passes the folder instead of `folder\todo.txt`), a model limit, not the loop.
 - **Done when:** use cases U1, U4, U9 work from the terminal (U3 was dropped, D-53).
 
 ### Phase 3 — Safety (Week 8) — in progress (build order step 3)

@@ -1,5 +1,5 @@
 """Unit tests for agent/loop.py, Kairo's own agent loop (Phase 2, D-57 and D-58).
-Cases LP-01 to LP-14, PL-01 to PL-13 and RT-02 to RT-07 in docs/TEST_CASES.md.
+Cases LP-01 to LP-14, PL-01 to PL-13, RT-02 to RT-07 and NU-01 to NU-05 in docs/TEST_CASES.md.
 
 The model is a FakeModel (a script of turns), and the tools are small MCP servers in this process, so every test
 gives the same result and needs no Ollama. Two tests use the REAL system server: once in this process, once
@@ -569,6 +569,63 @@ def test_another_try_is_not_a_retry(tools: dict[str, Any], ran: list[str]) -> No
                       Turn("", [ToolCall("read_note", {"name": "b.txt"})]), Turn("Neither note exists."))
     assert loop.ask("read my note", model=model, servers=tools).text == "Neither note exists."
     assert ran == ["read_note a.txt", "read_note b.txt"]
+
+
+# ---------- The nudge (D-60) ----------
+
+
+def test_a_promise_is_nudged_once_and_the_task_goes_on(
+        tools: dict[str, Any], ran: list[str], temporary_activity_log: Path) -> None:
+    """NU-01: "Let me check..." with no tool does not end the question: Kairo's note goes back, the tool runs."""
+    model = FakeModel(Turn("The folder is there. Let me check the battery."), Turn("", [BATTERY]),
+                      Turn("Your battery is at 80%."))
+    reply = loop.ask("battery?", model=model, servers=tools)
+    assert reply.text == "Your battery is at 80%." and ran == ["battery"] and len(model.seen) == 3
+    assert model.seen[1][-1] == {"role": "user", "content": loop.NUDGE}
+    lines = log_lines(temporary_activity_log)
+    assert [line["event"] for line in lines].count("loop_nudge") == 1
+    assert "Let me check" not in temporary_activity_log.read_text(encoding="utf-8")  # never the words
+
+
+def test_a_question_in_words_is_nudged_to_a_plan(tools: dict[str, Any], ran: list[str]) -> None:
+    """NU-02: asking in words is turned into propose_plan, which pauses the question as usual."""
+    model = FakeModel(Turn("I found 6 files. Would you like me to move them?"), Turn("", [PLAN]))
+    reply = loop.ask("organize my folder", session_id="s1", model=model, servers=tools)
+    assert reply.plan == ["Make folder A", "Make folder B"] and ran == []
+    assert model.seen[1][-1]["content"] == loop.NUDGE
+
+
+def test_only_one_nudge_per_question(tools: dict[str, Any]) -> None:
+    """NU-03: a second unfinished turn is the answer; the model is never asked a third time."""
+    model = FakeModel(Turn("Let me look."), Turn("Shall I look again?"), Turn("never asked"))
+    assert loop.ask("look", model=model, servers=tools).text == "Shall I look again?" and len(model.seen) == 2
+
+
+@pytest.mark.parametrize("words", [
+    "Your battery is at 80%.",
+    "Which folder do you mean?",
+    "I moved them. I will not touch the others.",
+    "Done. Let me know if you need anything else.",
+    "Let me check: done. Your note says buy milk.",  # NU-05: only the last sentence counts
+])
+def test_a_real_answer_is_not_nudged(tools: dict[str, Any], words: str) -> None:
+    """NU-04 and NU-05: one model call, and the words are the answer."""
+    model = FakeModel(Turn(words))
+    assert loop.ask("hi", model=model, servers=tools).text == words and len(model.seen) == 1
+
+
+@pytest.mark.parametrize(("words", "nudged"), [
+    ("Let me check if there is a file named todo.txt inside it.", True),
+    ("I'll move them now.", True),
+    ("Let me know if you'd like to explore its contents or need further assistance.", True),
+    ("Would you like me to show you its contents?", True),
+    ("I'm going to read it", True),
+    ("", False),
+    ("It says: buy milk.", False),
+])
+def test_unfinished_reads_the_last_sentence(words: str, nudged: bool) -> None:
+    """NU-01 to NU-05: the words from EV-14 that ended tasks too early are caught; real answers are not."""
+    assert loop.unfinished(words) is nudged
 
 
 # ---------- The real system server ----------
