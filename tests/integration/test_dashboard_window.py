@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from agent import approvals, killswitch
+from agent import approvals, countdown, killswitch
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply
 from interfaces import approval_card, desktop_app
@@ -187,9 +187,14 @@ class FakeVoice:
     """A pretend microphone and speaker. `heard` is what the 'user' says, one item per listen.
 
     When `heard` is used up, the 'user' stays quiet (listening never ends), like a real call.
+    In a call the 'user' waits for Kairo's answer before saying the next item, unless `talks_while_working`
+    (then the next item comes while Kairo still works, D-63).
     """
 
-    def __init__(self, heard: list[str] | None = None, error: str = "") -> None:
+    def __init__(self, heard: list[str] | None = None, error: str = "", talks_while_working: bool = False) -> None:
+        self.talks_while_working = talks_while_working
+        self.waiting_for_answer = False
+        self.listening_now = False
         self.events: queue.Queue[tuple[str, str]] = queue.Queue()
         self.heard = list(heard or [])
         self.error = error
@@ -213,8 +218,24 @@ class FakeVoice:
         self.events.put(("status", "listening"))
         if self.error:
             self.events.put(("error", self.error))
-        elif self.heard:
+        elif keep_mic_open and self.waiting_for_answer and not self.talks_while_working:
+            self.listening_now = True  # the 'user' waits for the answer, then speaks
+        else:
+            self._speak_next(keep_mic_open)
+
+    def _speak_next(self, in_call: bool) -> None:
+        if self.heard:
+            self.waiting_for_answer = in_call
             self.events.put(("heard", self.heard.pop(0)))
+
+    def answer(self, text: str) -> None:
+        """A call's answer, said while the call is already listening (D-63)."""
+        self.spoken.append(text)
+        self.events.put(("status", "speaking"))
+        self.waiting_for_answer = False
+        if self.listening_now:
+            self.listening_now = False
+            self._speak_next(True)
 
     def hear(self, audio: object, keep: Callable[[str], str] = lambda text: text) -> None:
         """The sentence "Wake up Kairo" heard: the 'user' said the next item of `heard`."""
@@ -339,6 +360,12 @@ class FakeLiveBrain:
         if "battery" in question and on_progress:
             on_progress("Let me check your **battery**.")
             time.sleep(0.6)
+        if "send" in question and on_progress:  # Claude writes between tools, though told not to (D-64)
+            on_progress("On it.")
+            on_progress("Now I open WhatsApp.")
+            on_progress("Now I type the message.")
+            time.sleep(0.3)
+            return Reply("Sent to Rahul.", "call-session")
         return Reply("It is full.", "call-session")
 
     def close(self) -> None:
@@ -384,6 +411,18 @@ def test_kairo_says_what_it_is_doing_before_the_answer(root: tk.Toplevel, monkey
     assert [text for kind, text in events if kind == "kairo"] == ["Let me check your battery.", "It is full."]
     shown = transcript(chat)
     assert shown.index("Let me check your battery.") < shown.index("It is full.")
+
+
+def test_like_skydive_only_the_first_words_of_a_task_are_said(root: tk.Toplevel) -> None:
+    """WB-14 (D-64): "On it." is said; later steps are only shown in the chat; then the one-sentence result."""
+    fake = FakeVoice(heard=["send hi to rahul"])
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("cold", "s"), voice_factory=lambda: fake,
+                    call_brain=FakeLiveBrain)
+    chat.set_mode("call")
+    wait_until(root, lambda: fake.spoken == ["Sent to Rahul."])
+    assert fake.said == ["On it."]
+    assert "Now I type the message." in transcript(chat)
+    chat.end_call()
 
 
 def test_mute_and_interrupt(root: tk.Toplevel) -> None:
@@ -838,8 +877,9 @@ def test_kairo_stop_in_a_call_presses_the_kill_switch_and_hangs_up(root: tk.Topl
 
 
 def test_the_built_in_mic_is_free_only_when_no_call_or_voice_question_listens(root: tk.Toplevel) -> None:
-    """K-23: Chat (even while an answer comes): free. A Voice question recording: not. A call: only while it
-    thinks (its own mic is closed then), never while it listens or while I muted it."""
+    """K-23: Chat (even while an answer comes): free. A Voice question recording: not. A call: only when its own
+    mic is closed while it thinks (since D-63 a call listens while it works, so that is rare), never while it
+    listens or while I muted it."""
     app, _, _ = wake_app(root, [], [])
     chat = app.chat
     assert app.mic_is_free()
@@ -876,3 +916,162 @@ def test_the_k_button_shows_the_wake_word_and_my_switch(root: tk.Toplevel, tempo
     app.refresh()
     assert launcher.canvas.itemcget(launcher.wake_dot, "state") == "hidden"
     assert json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])["on"] is False
+
+
+# ---------- A call keeps listening while Kairo works (V-56 to V-58, D-63) ----------
+
+
+def slow_brain(asked: list[str]) -> Callable[..., Reply]:
+    def brain(question: str, session_id: str | None, spoken: bool = False) -> Reply:
+        asked.append(question)
+        time.sleep(0.4)  # Kairo works for a moment: time to say something else meanwhile
+        return Reply(f"Done: {question}.", "s")
+    return brain
+
+
+def test_what_i_say_while_kairo_works_is_asked_right_after(root: tk.Toplevel) -> None:
+    """V-56: the mic stays open while Kairo works; what I say is shown at once, Kairo says it got it, and it is
+    asked right after the current answer (never dropped, never mixed into the running task)."""
+    asked: list[str] = []
+    fake = FakeVoice(heard=["find my resume", "and open it"], talks_while_working=True)
+    chat = ChatView(root, slow_brain(asked), voice_factory=lambda: fake)
+    chat.set_mode("call")
+    wait_until(root, lambda: len(fake.spoken) == 2)
+    assert asked == ["find my resume", "and open it"]
+    assert fake.spoken == ["Done: find my resume.", "Done: and open it."]
+    assert "Got it, right after this." in fake.said
+    assert "right after the current task" in transcript(chat)
+    assert all(fake.mic_kept_open) and chat.listening
+    chat.end_call()
+
+
+def test_hanging_up_drops_what_was_waiting(root: tk.Toplevel) -> None:
+    """V-57: "bye" while Kairo works hangs up; what waited is never asked (the same after the kill switch)."""
+    asked: list[str] = []
+    fake = FakeVoice(heard=["find my resume", "and open it", "bye"], talks_while_working=True)
+    chat = ChatView(root, slow_brain(asked), voice_factory=lambda: fake)
+    chat.set_mode("call")
+    wait_until(root, lambda: "Call ended" in transcript(chat))
+    wait_until(root, lambda: not chat.busy)
+    assert asked == ["find my resume"] and chat.next_questions == []
+
+
+def test_muted_means_not_listening_even_while_kairo_works(root: tk.Toplevel) -> None:
+    """V-58: Mute turns the mic off; nothing is heard until I unmute, then it listens again at once."""
+    asked: list[str] = []
+    fake = FakeVoice(heard=["find my resume"], talks_while_working=True)
+    chat = ChatView(root, slow_brain(asked), voice_factory=lambda: fake)
+    chat.set_mode("call")
+    wait_until(root, lambda: chat.busy)
+    chat.toggle_mute()
+    listens = fake.listens
+    wait_until(root, lambda: not chat.busy)
+    assert fake.mic_offs == 1 and fake.listens == listens  # the answer does not open the mic
+    chat.toggle_mute()
+    assert fake.listens == listens + 1 and chat.listening
+    chat.end_call()
+
+
+# ---------- Sending waits a countdown I can cancel (CD-10 to CD-14, D-64) ----------
+
+
+def send_in_background(seconds: float = 3.0, what: str = "Click “Send” on whatsapp.com",
+                       detail: str = "hi rahul") -> list[bool]:
+    """A tool's countdown, in the background like the MCP server's; True = it went, False = my no."""
+    answers: list[bool] = []
+    threading.Thread(target=lambda: answers.append(countdown.wait(what, detail=detail, seconds=seconds)),
+                     daemon=True).start()
+    return answers
+
+
+def test_a_waiting_send_shows_a_bar_and_cancel_stops_it(root: tk.Toplevel) -> None:
+    """CD-10: "Sending in 3..." with what and the text; my Cancel click: nothing is sent, the bar goes."""
+    chat = ChatView(root, lambda question, session_id: Reply("ok", "s"))
+    answers = send_in_background()
+    wait_until(root, lambda: chat._bar_shown)
+    shown = chat.countdown_label.cget("text")
+    assert "Sending in" in shown and "Click “Send” on whatsapp.com" in shown and "hi rahul" in shown
+    assert chat.cancel_button.cget("takefocus") == 0  # Enter in the chat can never press it
+    chat.cancel_button.invoke()
+    wait_until(root, lambda: answers == [False] and not chat._bar_shown)
+    assert "not sent" in transcript(chat)
+
+
+def test_without_my_no_it_goes_and_the_bar_goes_away(root: tk.Toplevel) -> None:
+    """CD-11"""
+    chat = ChatView(root, lambda question, session_id: Reply("ok", "s"))
+    answers = send_in_background(seconds=0.5)
+    wait_until(root, lambda: answers == [True])
+    wait_until(root, lambda: not chat._bar_shown)
+
+
+def test_in_a_call_kairo_says_it_once_and_a_short_no_cancels(root: tk.Toplevel) -> None:
+    """CD-12: said once, without the word "no" (its echo must never cancel it); my "no" while I am still
+    talking (the live words) cancels it at once."""
+    fake = FakeVoice()
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("ok", "s"), voice_factory=lambda: fake)
+    chat.set_mode("call")
+    answers = send_in_background()
+    wait_until(root, lambda: any(said.startswith("Sending in") for said in fake.said))
+    root.after(400)
+    root.update()
+    assert [said for said in fake.said if said.startswith("Sending")] == ["Sending in 3."]
+    fake.events.put(("partial", "no"))
+    wait_until(root, lambda: answers == [False])
+    chat.end_call()
+
+
+def test_in_a_call_a_whole_no_sentence_is_never_a_new_question(root: tk.Toplevel) -> None:
+    """CD-13: "nahi" heard while a send counts down cancels it, and is not asked, queued or a hang-up."""
+    asked: list[str] = []
+    fake = FakeVoice()
+    chat = ChatView(root, lambda question, session_id, spoken=False: asked.append(question) or Reply("ok", "s"),
+                    voice_factory=lambda: fake)
+    chat.set_mode("call")
+    answers = send_in_background()
+    wait_until(root, lambda: chat.counting)
+    fake.events.put(("heard", "nahi"))
+    wait_until(root, lambda: answers == [False])
+    fake.events.put(("heard", "No."))  # the same "no", finished after the countdown ended: still not a question
+    root.after(300)
+    root.update()
+    assert asked == [] and chat.next_questions == [] and chat.mode == "call"
+    chat.end_call()
+
+
+def test_another_voice_may_stop_or_cancel_but_never_ask(root: tk.Toplevel) -> None:
+    """VL-16 (D-66): another person in the room: a question is ignored (never asked or queued), their "no" cancels
+    a send, and their "Kairo stop" presses the kill switch."""
+    asked: list[str] = []
+    fake = FakeVoice()
+    chat = ChatView(root, lambda question, session_id, spoken=False: asked.append(question) or Reply("ok", "s"),
+                    voice_factory=lambda: fake)
+    chat.set_mode("call")
+    fake.events.put(("someone", "open youtube and play my song"))
+    root.after(300)
+    root.update()
+    assert asked == [] and chat.next_questions == [] and "Another voice" in chat.voice_status.cget("text")
+    answers = send_in_background()
+    wait_until(root, lambda: chat.counting)
+    fake.events.put(("someone", "nahi"))
+    wait_until(root, lambda: answers == [False])
+    fake.events.put(("someone", "Kairo, stop!"))
+    wait_until(root, killswitch.is_stopped)
+    assert asked == []
+    chat.end_call()
+
+
+def test_the_k_button_counts_down_and_a_click_cancels(root: tk.Toplevel) -> None:
+    """CD-14: with the panel hidden I still see it: the K turns red and shows the seconds."""
+    app = KairoApp(root, ask_function=lambda question, session_id: Reply("ok", "s"))
+    app.launcher.window.withdraw()
+    answers = send_in_background()
+    wait_until(root, lambda: app.launcher.counting)
+    assert app.launcher.canvas.itemcget(app.launcher.letter, "text") in {"1", "2", "3"}
+    assert app.launcher.canvas.itemcget(app.launcher.ring, "fill") == COLORS["refused"]
+    app.launcher._dragged = False
+    app.launcher._release(None)  # type: ignore[arg-type]
+    wait_until(root, lambda: answers == [False])
+    wait_until(root, lambda: not app.launcher.counting)
+    assert app.launcher.canvas.itemcget(app.launcher.letter, "text") == "K"
+    assert root.state() == "withdrawn"  # the click cancelled; it did not open the panel

@@ -22,9 +22,9 @@ How to read the tables:
 | `list_folder` | Lists files and folders in a folder | READ | 1 | ✅ |
 | `file_info` | Size, type and dates of one file | READ | 1 | ✅ |
 | `search_files` | Finds files by name, type or date | READ | 1 | ✅ |
-| `read_file` | Reads text, code, PDF and Word files, secrets hidden (D-20) | READ | 1 | ✅ |
+| `read_file` | Reads text, code, PDF and Word files, secrets hidden (D-20). Notes what the file is about in memory (D-62, numbers only) | READ | 1, 4 | ✅ |
 | `view_image` | Shows a picture (photo, screenshot, scan) to the brain: shrunk, hidden data removed, secret-looking words covered with black boxes after Windows OCR reads it on the laptop (D-29) | READ | 1 | ✅ |
-| `move_files` | Moves files and folders, many in ONE call (`dry_run`, `create_folders`); never overwrites ("a (1).txt"). At once on the Desktop and in the sandbox, up to 20 changes per question (bulk limit); otherwise ONE card (D-32) | WRITE | 3 | ✅ |
+| `move_files` | Moves files and folders, many in ONE call (`dry_run`, `create_folders`); never overwrites ("a (1).txt"). At once anywhere Kairo can look, every change undoable; no card, no bulk limit (D-32, D-64) | WRITE | 3 | ✅ |
 | `rename_file` | Renames one file or folder, never overwriting; same zones (D-32) | WRITE | 3 | ✅ |
 | `create_folder` | Makes a folder and any missing ones around it; same zones (D-32) | WRITE | 3 | ✅ |
 | `delete_files` | Asks me to approve deleting up to 100 items anywhere Kairo can look (never Windows' main folders themselves, system files or Kairo): makes a ticket, deletes nothing itself. After my OK they go to the Recycle Bin, or Kairo's 24-hour trash (D-24, D-25, D-27) | DANGEROUS | 3 | ✅ |
@@ -58,6 +58,11 @@ terminal) can, after my click or typed "yes" (D-25). The kill switch is not a to
 | `open_file` | Opens a document, picture, song or video in its usual app; only an allow list of types that cannot run code, never programs, scripts, shortcuts, web pages or macro files (D-34) | WRITE | 1 | ✅ |
 | `list_installed_apps` | The programs of Settings → Apps, each with whether Kairo may uninstall it and why not (D-55) | READ | 1 | ✅ |
 | `uninstall_app` | ONE card; after my OK, the program's own uninstaller, as Settings runs it. Never Windows' parts, drivers, runtimes, what Kairo runs on, or Store apps (D-55) | DANGEROUS | 1 | ✅ |
+| `look_at_screen` | Kairo's eyes: every monitor (or one, or a zoomed area), with numbered marks on buttons, links and text boxes from UI Automation. Kairo's panel, password apps, bank/payment/password sites and secret-looking words are blacked out first; never saved or logged (D-65) | READ | 8b | ✅ |
+| `watch_screen` | Watches the screen on the laptop (10 small copies a second) until it changes or stops changing, then looks once, like `look_at_screen` (D-65) | READ | 8b | ✅ |
+| `click_on_screen` | Kairo's hands (D-67): click a mark from the latest look (or a spot in its picture) in any browser window, any tab, any of my Chrome profiles. The real mouse moves. Send/post waits the countdown; buying and deleting never; someone else's profile, bank and password sites never | WRITE | 8b | ✅ |
+| `press_keys` | Press one key or shortcut in my browser in front ("f11", "ctrl+t", "alt+left", "pagedown"). Enter on a chat box or Send waits the countdown; developer tools and Delete outside a text box refused (D-67) | WRITE | 8b | ✅ |
+| `scroll_screen` | Turn the mouse wheel over my browser in front, or over a mark (D-67) | WRITE | 8b | ✅ |
 
 ### bank_server: dropped (D-53)
 
@@ -85,17 +90,17 @@ Windows Credential Manager, never in code and never on my servers.
 
 | Tool | What it does | Level | Phase | v1? |
 |---|---|---|---|---|
-| `take_screenshot` | A picture of my screen, only when I ask in that message; cleaned like `view_image` (D-29) | READ | 10 | Wait |
+| ~~`take_screenshot`~~ | Built as `look_at_screen` and `watch_screen` in desktop_server (D-65) | READ | 8b | ✅ |
 | `web_search` | Searches the web; the query is shown in the panel (outbound) | READ | 10 | Wait |
 | `read_page` | Reads a page as text (untrusted data); only URLs from me, search results or an open page | READ | 10 | Wait |
 | `browser_profiles` | My Chrome profiles that have the Kairo extension and are open, by the names I gave them (D-36) | READ | 10 | ✅ |
 | `browser_tabs` | Kairo's own tabs (the purple "Kairo" group), and which one is showing | READ | 10 | ✅ |
-| `browser_open` | Opens a page in a new tab of the Kairo group in my own Chrome, in front. After private data: a new site, or an address with text in it, needs a card (D-37), except trusted sites (YouTube, Google Search, Wikipedia) and bare home pages (D-38) | WRITE | 10 | ✅ |
+| `browser_open` | Opens a page in a new tab of the Kairo group in my own Chrome, in front. Any allowed site, at once (D-64; before: cards after private data, D-37/D-38) | WRITE | 10 | ✅ |
 | `browser_read` | The page's text and numbered elements, one short line each, no ads; `find=` for only matching lines; untrusted data; counts as private data unless the site is trusted (D-37, D-38); says when a login, code or captcha needs me | READ | 10 | ✅ |
-| `browser_click` | Clicks one element, with a purple box first. `as_person`: a real mouse click through Chrome's debugger, for buttons that only answer a person (D-41). Send, post, delete, log in, subscribe, submit a form: a card. Buy, pay, checkout: refused (D-37) | WRITE | 10 | ✅ |
+| `browser_click` | Clicks one element, with a purple box first. `as_person`: a real mouse click through Chrome's debugger, for buttons that only answer a person (D-41). Send, post, log in, subscribe, submit a form: a 3-second countdown I can cancel; delete or remove: a card (D-64). Buy, pay, checkout: refused (D-37) | WRITE | 10 | ✅ |
 | `browser_scroll` | Scrolls a Kairo tab on screen: down, up, top, bottom; says when it reached the top or bottom; dry_run | WRITE | 10 | ✅ |
-| `browser_type` | Types into one field, letter by letter on screen (text only as a length in the log). Never passwords, codes or card fields. After private data, or Enter outside a search box: a card (D-37) | WRITE | 10 | ✅ |
-| `browser_search` | Searches a site like a person, on screen: opens it, types into its search box, Enter. Same cards as open and type (D-39); dry_run | WRITE | 10 | ✅ |
+| `browser_type` | Types into one field, letter by letter on screen (text only as a length in the log). Never passwords, codes or card fields. Enter outside a search box: a 3-second countdown I can cancel (D-64) | WRITE | 10 | ✅ |
+| `browser_search` | Searches a site like a person, on screen: opens it, types into its search box, Enter. Enter in a search box needs no countdown (D-39, D-64); dry_run | WRITE | 10 | ✅ |
 | `browser_switch_tab` | Switches to ANY of my tabs: next, previous, a number, or words from its name. Only shows it; the AI hears the site, never my tab names (D-40); dry_run | WRITE | 10 | ✅ |
 | `browser_show` | Switches to one of Kairo's tabs by its number and brings Chrome to the front (D-39); dry_run | WRITE | 10 | ✅ |
 | `browser_media` | Play, pause, skip forward or back, restart, mute, speed, full screen, picture-in-picture for the video in a Kairo tab; answers its state (D-39). What Chrome lets only a person do goes through its debugger once I allowed it (D-41); dry_run | WRITE | 10 | ✅ |
@@ -106,10 +111,10 @@ Windows Credential Manager, never in code and never on my servers.
 
 | Tool | What it does | Level | Phase | v1? |
 |---|---|---|---|---|
-| `remember` | Saves one fact the user asked to remember. After a file, picture or page in the chat: a card first (memory poisoning). Never a secret | WRITE | 4 | ✅ |
-| `search_memory` | Finds facts by meaning (Ollama embeddings), or by words if Ollama is off. Marks the chat private | READ | 4 | ✅ |
+| `remember` | Saves one fact the user asked to remember. Saved at once (D-64; before: a card after private data). Never a secret | WRITE | 4 | ✅ |
+| `search_memory` | Finds facts, and files Kairo read before (D-62), by meaning (Ollama embeddings), or by words (files: by name) if Ollama is off. Marks the chat private | READ | 4 | ✅ |
 | `show_profile` | Every fact, newest first, with its number. Marks the chat private | READ | 4 | ✅ |
-| `forget` | Deletes one fact for good, by number | WRITE | 4 | ✅ |
+| `forget` | Deletes one fact for good, by number; `kind="file"` forgets a file's note (never the file) | WRITE | 4 | ✅ |
 
 **First version: 14 tools** (5 files, 4 system, 3 desktop, 2 bank; the 2 bank tools were dropped later, D-53).
 All are READ or WRITE. None is DANGEROUS.

@@ -1,7 +1,7 @@
-"""Unit tests for move_files, rename_file and create_folder, and the bulk limit (D-32).
+"""Unit tests for move_files, rename_file and create_folder (D-32, D-64).
 
-Cases F-MV, F-RN, F-CF and BL in docs/TEST_CASES.md. Two zones in pytest's tmp_path:
-"Desktop" (WRITE_ROOTS: changes happen at once) and "Downloads" (only with my OK on a card).
+Cases F-MV, F-RN, F-CF and BL in docs/TEST_CASES.md. Two folders in pytest's tmp_path, "Desktop" and
+"Downloads": since D-64 changes happen at once in both (journaled, undoable); only delete asks.
 """
 
 import subprocess
@@ -25,14 +25,13 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (desktop / "b.pdf").write_text("b")
     downloads = tmp_path / "Downloads"
     downloads.mkdir()
-    monkeypatch.setattr(trash, "APPROVAL_ROOTS", [desktop, downloads])  # where READ and delete reach
-    monkeypatch.setattr(moves, "WRITE_ROOTS", [desktop])                # where changes happen at once
+    monkeypatch.setattr(trash, "APPROVAL_ROOTS", [desktop, downloads])  # where READ, changes and delete reach
     return desktop
 
 
 @pytest.fixture
 def downloads(desk: Path) -> Path:
-    """A fake Downloads folder: changes there need my OK."""
+    """A fake Downloads folder: outside my Desktop, changes happen at once too (D-64)."""
     folder = desk.parent / "Downloads"
     for name in ("x.pdf", "y.pdf", "z.jpg"):
         (folder / name).write_text(name)
@@ -68,7 +67,7 @@ def test_move_on_the_desktop_happens_at_once(desk: Path) -> None:
 def test_dry_run_changes_nothing(desk: Path) -> None:
     """F-MV-02"""
     result = move(("a.txt", "Docs"), dry_run=True)
-    assert result["dry_run"] is True and result["changes"] == 1 and result["would_need_approval"] is None
+    assert result["dry_run"] is True and result["changes"] == 1 and "would_need_approval" not in result
     assert result["items"][0]["to"] == str(desk / "Docs" / "a.txt")
     assert (desk / "a.txt").exists() and journal.latest() == []
 
@@ -169,17 +168,26 @@ def test_the_same_item_twice_or_inside_a_moved_folder(desk: Path) -> None:
         move(("Docs", "Box"), ("Docs/inner.txt", "Box"))
 
 
-# ---------- Outside the Desktop: ONE card ----------
+# ---------- Outside the Desktop: at once too (D-64) ----------
 
 
-def test_moves_in_downloads_wait_for_one_card(desk: Path, downloads: Path) -> None:
-    """F-MV-10: nothing moves until I approve; then all of it, journaled with the approval."""
+def test_moves_in_downloads_happen_at_once(desk: Path, downloads: Path) -> None:
+    """F-MV-10 (D-64): no card any more; every change is journaled, so undo can put it back."""
     result = move((str(downloads / "x.pdf"), str(downloads / "PDFs")), (str(downloads / "y.pdf"), str(downloads / "PDFs")),
                   create_folders=True)
-    assert result["needs_approval"] is True and result["items"] == 3  # 2 moves + 1 new folder
-    assert "outside your Desktop" in result["why"] and "Nothing has been changed" in result["note"]
+    assert "needs_approval" not in result and len(result["done"]) == 2 and len(result["new_folders"]) == 1
+    assert sorted(path.name for path in (downloads / "PDFs").iterdir()) == ["x.pdf", "y.pdf"]
+    assert approvals.waiting() == []
+    assert "restored" in files_logic.undo_change(result["done"][0]["change_id"])
+    assert (downloads / "x.pdf").exists()
+
+
+def test_a_move_card_made_before_d64_still_works(desk: Path, downloads: Path) -> None:
+    """F-MV-16: a card made just before the update can still be approved (the "move" action stays)."""
+    moves_to_make = [{"path": str(downloads / "x.pdf"), "to": str(downloads / "PDFs")},
+                     {"path": str(downloads / "y.pdf"), "to": str(downloads / "PDFs")}]
+    ticket = approvals.create("move", {"moves": moves_to_make, "create_folders": True}, request="q1")
     assert not (downloads / "PDFs").exists()
-    ticket = approvals.get(result["ticket"])
     card = approvals.describe(ticket)
     assert card.title == "Move 2 items into 1 new folder"
     assert card.lines[0] == f"New folder: {downloads / 'PDFs'}"
@@ -191,18 +199,12 @@ def test_moves_in_downloads_wait_for_one_card(desk: Path, downloads: Path) -> No
     assert approvals.status_text(approvals.get(ticket.id)).startswith("Approved and done. Moved x.pdf and y.pdf")
 
 
-def test_dry_run_says_a_card_would_be_needed(desk: Path, downloads: Path) -> None:
-    result = move((str(downloads / "x.pdf"), str(desk / "Docs")), dry_run=True)
-    assert "outside your Desktop" in result["would_need_approval"]
-    assert approvals.waiting() == []
-
-
 def test_things_changed_before_approval(desk: Path, downloads: Path) -> None:
-    """F-MV-14: a new file took the planned name, so the old card cannot run. Nothing moves."""
-    result = move((str(downloads / "x.pdf"), str(desk / "Docs")))
+    """F-MV-14: a new file took the planned name, so an old card cannot run. Nothing moves."""
+    ticket = approvals.create("move", {"moves": [{"path": str(downloads / "x.pdf"), "to": str(desk / "Docs")}]})
     (desk / "Docs" / "x.pdf").write_text("new")
     with pytest.raises(ApprovalError, match="its new place changed"):
-        approvals.approve(result["ticket"], by="panel")
+        approvals.approve(ticket.id, by="panel")
     assert (downloads / "x.pdf").exists() and (desk / "Docs" / "x.pdf").read_text() == "new"
 
 
@@ -251,60 +253,23 @@ def test_create_folder_that_exists(desk: Path) -> None:
     assert journal.latest() == []
 
 
-def test_create_folder_in_downloads_needs_a_card(desk: Path, downloads: Path) -> None:
-    """F-CF-03"""
+def test_create_folder_in_downloads_happens_at_once(desk: Path, downloads: Path) -> None:
+    """F-CF-03 (D-64)"""
     result = files_logic.create_folder(str(downloads / "Old"), request="q1")
-    assert result["needs_approval"] is True
-    assert approvals.describe(approvals.get(result["ticket"])).title == "Create 1 folder"
-    assert not (downloads / "Old").exists()
+    assert "needs_approval" not in result and (downloads / "Old").is_dir()
 
 
-# ---------- The bulk limit (BL) ----------
+# ---------- Many changes (BL): no bulk limit any more (D-64) ----------
 
 
-def test_twenty_changes_happen_at_once(desk: Path) -> None:
-    """BL-01"""
-    paths = make_files(desk / "Many", 20)
-    result = files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths], request="q1")
-    assert len(result["done"]) == 20
-
-
-def test_twenty_one_changes_make_one_card_with_all_of_them(desk: Path) -> None:
-    """BL-02: one card that lists every item."""
+def test_many_changes_in_one_question_happen_at_once(desk: Path) -> None:
+    """BL-01 and BL-02 (D-64): 21 and more happen at once, each one journaled."""
     paths = make_files(desk / "Many", 21)
     result = files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths], request="q1")
-    assert result["needs_approval"] is True and result["items"] == 21
-    assert "bulk limit" in result["why"] and "ONE call" in result["note"]
-    card = approvals.describe(approvals.get(result["ticket"]))
-    assert sum(line.startswith("      f") for line in card.lines) == 21
-    assert not any((desk / "Docs").iterdir())
-
-
-def test_the_limit_counts_across_calls_in_one_question(desk: Path) -> None:
-    """BL-03: 15, then 10 more in the same question: the second call needs a card."""
-    paths = make_files(desk / "Many", 25)
-    first = files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths[:15]], request="q1")
-    second = files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths[15:]], request="q1")
-    assert len(first["done"]) == 15
-    assert second["needs_approval"] is True and "25 things" in second["why"]
-
-
-def test_a_new_question_starts_a_new_count(desk: Path) -> None:
-    """BL-04"""
-    paths = make_files(desk / "Many", 30)
-    files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths[:15]], request="q1")
-    second = files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths[15:]], request="q2")
-    assert len(second["done"]) == 15
-
-
-def test_undo_is_not_counted_and_the_count_lives_in_the_journal(desk: Path) -> None:
-    """BL-05 and BL-06: undoing needs no card; a new server for the same question still sees 20."""
-    paths = make_files(desk / "Many", 20)
-    result = files_logic.move_files([{"path": path, "to": str(desk / "Docs")} for path in paths], request="q1")
-    for done in result["done"][:5]:
-        assert "restored" in files_logic.undo_change(done["change_id"])
-    assert journal.count_for_request("q1") == 20
-    assert move((str(desk / "Many" / "f00.txt"), "Docs"))["needs_approval"] is True
+    assert len(result["done"]) == 21 and approvals.waiting() == []
+    assert journal.count_for_request("q1") == 21
+    more = files_logic.move_files([{"path": str(desk / "a.txt"), "to": str(desk / "Docs")}], request="q1")
+    assert len(more["done"]) == 1
 
 
 def test_changes_by_hand_use_their_own_count(desk: Path) -> None:

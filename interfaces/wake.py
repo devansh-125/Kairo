@@ -8,6 +8,8 @@ Layer 5 (interface). A plain module; the desktop app (always on, starts with Win
 - Only then Whisper (small.en, on the GPU: ~0.2 s) writes the first 3 s, and Kairo checks they START with
   "wake up Kairo" (or how Whisper spells it: Cairo, Kiro...). Anything else is dropped at once: never logged,
   kept or sent. Nothing goes to Claude before the phrase.
+- The voice lock (D-66): once my voiceprint exists, only MY voice wakes Kairo. "Kairo stop" works for anyone in
+  the room, but not for a voice from the laptop's own speakers (a video): Kairo compares it with what they played.
 - "Kairo stop" (or "stop Kairo", the whole sentence) presses the kill switch at once (D-56). While Kairo WORKS
   (an answer is coming), this mic stays open for that phrase only: "Wake up Kairo" does not count then, and
   every other sentence is dropped the same way. A voice can only stop Kairo, never resume it.
@@ -39,6 +41,7 @@ from interfaces.voice import (
     CHUNK_SECONDS,
     CPU_MODEL,
     MAX_RECORD_SECONDS,
+    PLAYED_SLACK_SECONDS,
     PRE_ROLL_CHUNKS,
     QUICK_END_SILENCE_SECONDS,
     SAMPLE_RATE,
@@ -47,7 +50,9 @@ from interfaces.voice import (
     Transcriber,
     VoiceError,
     com_in_this_thread,
+    default_voice_lock,
 )
+from interfaces.voice_lock import from_the_speakers
 
 WAKE_MODEL = CPU_MODEL           # small.en: English is enough for three words. ~0.2 s on the GPU, 1.7-4 s on the CPU
 CHECK_SECONDS = 3.0              # Whisper reads only the first 3 s of each sentence
@@ -263,7 +268,8 @@ class WakeListener:
     def __init__(self, on_wake: Callable[[np.ndarray], None], may_listen: Callable[[], bool] = lambda: True,
                  microphone: Any = None, transcriber: Any = None, gate: Any = None,
                  find_microphone: Callable[[], tuple[int, str]] = built_in_microphone,
-                 locked: Callable[[], bool] = windows_locked, mic_is_free: Callable[[], bool] = lambda: True) -> None:
+                 locked: Callable[[], bool] = windows_locked, mic_is_free: Callable[[], bool] = lambda: True,
+                 voice_lock: Any = None) -> None:
         self.on_wake = on_wake
         self.may_listen = may_listen
         self.mic_is_free = mic_is_free
@@ -273,6 +279,7 @@ class WakeListener:
         self.gate = gate or SpeechGate()
         self.find_microphone = find_microphone
         self.locked = locked
+        self.voice_lock = voice_lock if voice_lock is not None else default_voice_lock()
         self.enabled = True
         self.listening = False
         self.status = "Getting ready to listen for “Wake up Kairo”…"
@@ -367,10 +374,16 @@ class WakeListener:
         started = time.perf_counter()
         text = self.transcriber.transcribe(sentence[:int(CHECK_SECONDS * SAMPLE_RATE)])
         if is_kill_phrase(text):
+            if self._mine(sentence) is not True and self._from_speakers(text, sentence):
+                log_event("wake", action="ignored", why="the speakers said it")  # a video said "Kairo stop" (D-66)
+                return False
             return self._heard_stop(started)
         if after_wake(text) is None or not self.may_listen():  # while Kairo works, only "Kairo stop" counts
             return False
         if self.why_not() or killswitch.stopped_since(began):  # a phrase from before a stop never wakes Kairo
+            return False
+        if self._mine(sentence) is False:  # only my voice wakes Kairo (D-66)
+            log_event("wake", action="ignored", why="not your voice")  # never the words
             return False
         self._quiet_until = time.monotonic() + AFTER_WAKE_SECONDS
         self._stop.set()  # the call takes the mic
@@ -378,6 +391,22 @@ class WakeListener:
                   check_ms=round((time.perf_counter() - started) * 1000))  # never the words
         self.on_wake(sentence)
         return True
+
+    def _mine(self, sentence: np.ndarray) -> bool | None:
+        """True: my voice. False: another voice, or the lock could not check it. None: no voiceprint (no lock)."""
+        if self.voice_lock is None:
+            return None
+        try:
+            return self.voice_lock.is_me(sentence)
+        except Exception as error:  # noqa: BLE001 - the lock cannot check: never wake for an unchecked voice
+            self._log_problem(f"The voice lock could not check a voice ({error}).")
+            return False
+
+    def _from_speakers(self, text: str, sentence: np.ndarray) -> bool:
+        """Did the laptop's own speakers say it (a video), and not a person in the room? (D-66)"""
+        played = getattr(self.microphone, "played", None)
+        return played is not None and from_the_speakers(
+            text, played(len(sentence) / SAMPLE_RATE + PLAYED_SLACK_SECONDS), self.transcriber.transcribe)
 
     def _heard_stop(self, started: float) -> bool:
         """"Kairo stop": press the kill switch now (D-56). The mic then closes, like for any stop."""

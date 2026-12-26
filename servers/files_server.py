@@ -5,7 +5,8 @@ files_logic.py through run_tool() (tool_runner.py), which logs the call and turn
 expected errors into clear messages. Talks over stdio only, never a network port.
 delete_files is DANGEROUS: it only makes an approval ticket, and deletes nothing (D-25).
 view_image returns two things: the facts as text, then the picture itself (D-29).
-move_files, rename_file and create_folder are WRITE: at once on my Desktop, else ONE card (D-32).
+move_files, rename_file and create_folder are WRITE: at once, journaled and undoable (D-64).
+read_file also notes the file in Kairo's memory (D-62): its name at once, what it is about in the background.
 
 Try it by hand:   uv run mcp dev servers/files_server.py
 Used by Claude Code through .mcp.json in the kairo folder.
@@ -13,7 +14,9 @@ Used by Claude Code through .mcp.json in the kairo folder.
 
 import json
 import sys
+import threading
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -24,7 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mcp.server.mcpserver import Image, MCPServer
 from mcp_types import TextContent
 
-from agent import taint
+from agent import killswitch, memory, taint
+from agent.activity_log import log_event
+from agent.embeddings import OffEmbedder
 from servers import files_logic
 from servers.tool_runner import (
     DANGEROUS,
@@ -169,7 +174,36 @@ def read_file(path: str, start_line: int = 1) -> dict[str, Any]:
     request = QUESTION()  # first: in a call, a missing board refuses before anything is read (D-43)
     result = _safely(files_logic.read_file, "READ", path=path, start_line=start_line)
     taint.mark_private(request, "read a file")  # from now on, the browser asks before new sites (D-37)
+    if start_line == 1 and "content" in result:
+        _note_in_memory(path, result)
     return result
+
+
+def _note_in_memory(path: str, result: dict[str, Any]) -> None:
+    """File memory (D-62): the file's name now (fast), then what it is about (an embedding, numbers only) in the
+    background, so read_file never waits for Ollama (loading the model can take 15 s). Memory must never break
+    read_file: any problem is only logged, never the text."""
+    try:
+        full, kind, started = files_logic.full_path(path), result["kind"], datetime.now()
+        memory.note_file(full, kind, "", use=OffEmbedder())
+    except Exception as error:  # noqa: BLE001 - a broken memory must never break reading a file
+        log_event("file_memory", status="skipped", reason=type(error).__name__)
+        return
+    text = result["content"]  # kept only in this program's memory until the embedding is made, never on disk
+    _later(lambda: _embed_note(full, kind, text, started))
+
+
+def _embed_note(full: Path, kind: str, text: str, started: datetime) -> None:
+    """The background part: the embedding, saved only if Stop was not pressed meanwhile (D-31)."""
+    try:
+        memory.note_file(full, kind, text, go_on=lambda: not killswitch.stopped_since(started))
+    except Exception as error:  # noqa: BLE001 - the same: logged, never raised
+        log_event("file_memory", status="skipped", reason=type(error).__name__)
+
+
+def _later(work: Callable[[], None]) -> None:
+    """Run work in a background thread (tests replace this to run it at once)."""
+    threading.Thread(target=work, name="kairo-file-memory", daemon=True).start()
 
 
 @mcp.tool(annotations=READ, meta=READ_LEVEL)
@@ -255,10 +289,7 @@ def move_files(moves: list[Move], create_folders: bool = False, dry_run: bool = 
       Each item keeps its name. If the name is taken, it becomes "a (1).pdf": nothing is overwritten.
     create_folders: make missing "to" folders. Without it, a missing folder is an error.
     dry_run: only show the plan; nothing changes.
-    On the Desktop and in the sandbox, up to 20 changes per question, it happens at once and the
-    answer gives each change's undo number. Anywhere else (Downloads, Documents...), or more than
-    20 changes, the user gets ONE card with the full list to approve in Kairo's window ("needs_approval"),
-    and nothing moves until they do. You cannot approve it. Never split a task into many calls.
+    It happens at once, anywhere you can look, and the answer gives each change's undo number.
     Links, whole drives, Windows' main folders themselves, system files and blocked areas are refused.
     """
     return _safely(files_logic.move_files, "WRITE", moves_to_make=[dict(move) for move in moves],
@@ -272,8 +303,7 @@ def rename_file(path: str, new_name: str, dry_run: bool = False) -> dict[str, An
     path: a full path like "C:\\Users\\Acer\\Desktop\\notes.txt".
     new_name: only the new name, like "notes 2026.txt" (no folder). A name already taken is refused:
       Kairo never overwrites. Names Windows does not allow are refused with the reason.
-    dry_run: only show the plan. On the Desktop and in the sandbox it happens at once (undoable);
-    elsewhere the user approves it on a card in Kairo's window.
+    dry_run: only show the plan. Otherwise it happens at once, and can be undone.
     """
     return _safely(files_logic.rename_file, "WRITE", path=path, new_name=new_name, dry_run=dry_run, request=QUESTION())
 
@@ -283,9 +313,8 @@ def create_folder(path: str, dry_run: bool = False) -> dict[str, Any]:
     """Make a new folder, and any missing folders around it.
 
     path: a full path like "C:\\Users\\Acer\\Desktop\\Projects\\2026".
-    dry_run: only show the plan. On the Desktop and in the sandbox it happens at once (undoable);
-    elsewhere the user approves it on a card. To move files into new folders, use move_files with
-    create_folders=true instead: one call, one card.
+    dry_run: only show the plan. Otherwise it happens at once, and can be undone. To move files into
+    new folders, use move_files with create_folders=true instead: one call.
     """
     return _safely(files_logic.create_folder, "WRITE", path=path, dry_run=dry_run, request=QUESTION())
 

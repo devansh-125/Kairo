@@ -6,7 +6,7 @@ ways more. I talk to it by voice ("Hey Kairo", or a hands-free call), from its
 desktop panel, the terminal or Telegram, and it does real tasks: finding and
 reading my documents, organizing files, opening apps, checking system health,
 my calendar and email, tracking expenses, and sending me daily summaries.
-Like Jarvis, it can also **see my screen** when I ask, **look things up on the
+Like Jarvis, it can also **see my screen** when a task needs it (D-65), **look things up on the
 web**, and **act on websites** for me, and it talks in a natural human voice.
 It speaks up on its own when something needs my attention, remembers my habits,
 and I can approve risky actions by voice with my secret PIN.
@@ -115,7 +115,8 @@ kairo/
 │   ├── system_logic.py    # ✅ + system_server.py (battery, CPU/memory, top, disk)
 │   ├── desktop_logic.py   # ✅ + desktop_server.py (open apps from a fixed list, volume, media keys, lock; D-33;
 │   │                      #    show a folder in File Explorer, open safe files; D-34)
-│   ├── screen_server.py   # (Phase 10) screenshot when I ask
+│   ├── screen_logic.py    # ✅ Kairo's eyes (D-65), tools in desktop_server.py
+│   ├── hands_logic.py     # ✅ Kairo's hands in every browser (D-67), tools in desktop_server.py
 │   ├── web_server.py      # (Phase 10) search, read a page
 │   ├── browser_server.py  # my own Chrome through the Kairo extension (D-36, D-37); + browser_logic,
 │   │                      #   browser_bridge (Kairo's side), browser_host (Chrome starts it), browser_setup
@@ -145,6 +146,8 @@ kairo/
 │   ├── call_view.py       # ✅ the call screen (orb, captions, approval cards)
 │   ├── dashboard.py       # ✅ log reading, colors, Activity tab
 │   ├── voice.py           # ✅ mic, Whisper, speaking, barge-in; later wake word, PIN approval
+│   ├── kokoro.py          # ✅ Kairo's natural voice: Kokoro on the GPU (D-68)
+│   ├── pronounce.py       # ✅ text to Kokoro's sounds: English, numbers, Hinglish (D-68)
 │   ├── telegram_bot.py    # (Phase 6)
 │   ├── notifications.py   # (Phase 6) Windows pop-up notifications
 │   └── tray.py            # (Phase 6) tray icon
@@ -167,7 +170,7 @@ kairo/
 ## 7. Safety model
 | Level | Examples | Rule |
 |---|---|---|
-| READ | search_files, list_folder, read_file, view_image, battery, read_calendar, read_email, take_screenshot (only when I ask), web_search, read_page | Allowed |
+| READ | search_files, list_folder, read_file, view_image, battery, read_calendar, read_email, look_at_screen, watch_screen (D-65), web_search, read_page | Allowed |
 | WRITE | move_files, rename_file, create_folder, undo_change, open_app, set_volume, media_control, lock_screen, draft_email, click or type in Kairo's browser | Allowed, logged, dry_run available, can be undone where possible. File changes outside the Desktop, or over the bulk limit, become ONE card (D-32) |
 | DANGEROUS | delete, send email/message, accept a meeting, kill process, run a command, submit a web form, post or log in on a website | Always ask me first, and show the dry_run result |
 
@@ -184,9 +187,10 @@ Together these let a malicious page trick Kairo into leaking my data, so:
 - Search queries are shown in the panel, so I can see what left the laptop.
 
 ### Screen
-- A screenshot is taken only when I ask for it in that message ("look at my screen").
-  Never automatically, never on a timer.
-- The image is never saved to disk or logged; the panel shows 📷 when one is taken.
+- Kairo looks at the screen when a task needs it (D-65, my choice; it was "only when I ask"), never on a
+  timer and never as a stream. Watching for a change happens on the laptop; only the moment that matters is sent.
+- Before a picture leaves: Kairo's panel, password apps, bank/payment/password sites and secret-looking words
+  are blacked out. The image is never saved to disk or logged; the Activity tab shows each look.
 - Refused when a password manager or banking window is in front (window-title check).
 - The image goes to the cloud brain, so it is treated like reading a file: it is cleaned by
   the same code as `view_image` (see "Pictures" below).
@@ -334,11 +338,12 @@ and nothing that changes or sends anything is built before it.
 | 5 | `uninstall_app` with a card (D-55: my choice, it changes D-35) | ✅ done (manual test UN-16 next) |
 | 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
 | 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | ✅ done: 7a (D-57), 7b plan first and retry once (D-58), 7c first eval (D-59); first real run EV-14 8/10, the nudge (D-60) made U1 pass, so U1, U4, U9 pass. Manual tests LP-16 and PL-17 still to do |
-| 8 | Phase 4: memory and profile (D-54: before the add-ons) | in progress: 4a ✅ memory server (D-61: remember, search by meaning, show_profile, forget; a card after private data), 4b file memory for U2 next, then 4c the profile in every answer |
+| 8 | Phase 4: memory and profile (D-54: before the add-ons) | in progress: 4a ✅ memory server (D-61: remember, search by meaning, show_profile, forget; a card after private data), 4b ✅ file memory for U2 (D-62: what a file read_file read is about, numbers only, found by search_memory), 4c the profile in every answer next |
+| 8b | **Kairo like Skydive** (D-63, my choice 2026-12-26: as powerful as OpenAI's Skydive, with open-source parts and Kairo's safety): 1 ears, 2 eyes (D-65: look and watch, all monitors, private parts blacked out), 3 hands (clicks and typing in any app: a NEW safety rule I approve first, it changes D-46) | in progress: 1a ✅ Smart Turn, 1b ✅ live words, 1c ✅ listening while Kairo works; ✅ D-64: only deleting asks, sending waits a 3 s countdown I can cancel ("no", Cancel, the K button), and Kairo talks like Skydive ("On it.", then the result); ✅ 2 eyes (D-65); ✅ voice lock + Hinglish ears (D-66: only my voice asks, anyone in the room can stop, never the speakers; Oriserve Apex writes WhatsApp-style Hinglish); ✅ 3a hands in every browser (D-67: any tab, any of my Chrome profiles, by the screen, no extension needed; others' profiles blacked out); ✅ 1d natural voice (D-68: Kokoro af_heart on the GPU, sentence by sentence, in my own mix: Hinglish with Hindi sounds); next 1e the voice starts while Claude is still writing (streamed answers), then 3b hands in every app (a new safety choice, changes D-46) |
 | 9 | Phase 5: evals | |
 | 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
 | 11 | Add-on: Phase 7, rest: PIN approval, natural local voice (Kokoro), first sentence within 2 s. The wake word is ✅ done (D-45) | most of voice ✅ done early |
-| 12 | Add-on: Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), screen, web search | ▶ browser done |
+| 12 | Add-on: Phase 10: screen, web, browser. Browser stage 1 (my own Chrome, D-36, D-37) ✅ done early; stage 2 (fallback window), web search; screen ✅ (D-65) | ▶ browser and screen done |
 | 13 | Add-on: Phase 6: always-on, Telegram, calendar and email, proactive alerts | |
 | 14 | Add-on: Phase 8: frameworks | |
 

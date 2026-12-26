@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent import approvals, moves, trash
+from agent import approvals, trash
 from agent.moves import MoveError
 from agent.undo import UndoError, undo, undo_approval
 from servers import files_logic
@@ -21,7 +21,6 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (desktop / "a.txt").write_text("a")
     (desktop / "b.txt").write_text("b")
     monkeypatch.setattr(trash, "APPROVAL_ROOTS", [desktop])
-    monkeypatch.setattr(moves, "WRITE_ROOTS", [desktop])
     return desktop
 
 
@@ -56,14 +55,15 @@ def test_undo_a_new_folder_only_while_it_is_empty(desk: Path) -> None:
     assert (desk / "Full" / "mine.txt").read_text() == "keep me"
 
 
-def test_undo_a_whole_approval_newest_first(desk: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """U-04: the files go back first, then their new folders (now empty) are removed."""
-    monkeypatch.setattr(moves, "WRITE_ROOTS", [])  # everything needs a card, like Downloads
-    result = files_logic.move_files([{"path": "a.txt", "to": "Sorted/Text"}, {"path": "b.txt", "to": "Sorted/Text"}],
-                                    create_folders=True, request="q1")
-    approvals.approve(result["ticket"], by="panel")
+def test_undo_a_whole_approval_newest_first(desk: Path) -> None:
+    """U-04: the files go back first, then their new folders (now empty) are removed. A move card made
+    before D-64 still works, so its undo does too."""
+    ticket = approvals.create("move", {"moves": [{"path": "a.txt", "to": "Sorted/Text"},
+                                                 {"path": "b.txt", "to": "Sorted/Text"}],
+                                       "create_folders": True}, request="q1")
+    approvals.approve(ticket.id, by="panel")
     assert (desk / "Sorted" / "Text" / "b.txt").exists()
-    assert undo_approval(result["ticket"]) == {"approval": result["ticket"], "restored_count": 4, "failed": []}
+    assert undo_approval(ticket.id) == {"approval": ticket.id, "restored_count": 4, "failed": []}
     assert (desk / "a.txt").exists() and (desk / "b.txt").exists() and not (desk / "Sorted").exists()
 
 

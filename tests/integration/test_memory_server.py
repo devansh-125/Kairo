@@ -45,7 +45,7 @@ async def test_facts_and_queries_never_reach_the_log(temporary_activity_log: Pat
         await client.call_tool("forget", {"number": 1})
     assert found.structured_content["facts"][0]["fact"] == "My salary is paid on the 1st"
     lines = log_lines(temporary_activity_log)
-    assert [line["summary"] for line in lines] == ["saved fact #1", "1 found (words)", "forgot fact #1"]
+    assert [line["summary"] for line in lines] == ["saved fact #1", "1 facts, 0 files (words)", "forgot fact #1"]
     assert lines[0]["args"]["fact"] == "<28 characters>" and lines[1]["args"]["query"] == "<6 characters>"
     assert "salary" not in temporary_activity_log.read_text(encoding="utf-8")
 

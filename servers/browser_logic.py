@@ -1,16 +1,13 @@
 """Browser tools logic: Kairo uses my own Chrome through the Kairo extension (D-36), under D-37's and D-38's rules.
 
-Layer 1 (plain functions). No MCP here. Every action goes through the same three answers:
-- at once: opening a site, clicking and searching while this conversation has touched nothing private;
-  and ALWAYS on a trusted site (config.TRUSTED_HOSTS: YouTube, Google Search, Wikipedia) and for a
-  site's bare home page (D-38): through those, no private text can reach a stranger;
-- a card (agent/browser_actions.py): after private data, a new site, an address with text in it, or
-  any typed text; and always a click that sends, posts, deletes, logs in or submits a form, or Enter
-  outside a search box;
+Layer 1 (plain functions). No MCP here. Every action gets one of four answers (D-64, like Skydive):
+- at once: opening any allowed site, clicking, searching and typing;
+- a countdown first (agent/countdown.py), that I can cancel: a click that sends, posts, logs in or submits a
+  form, and Enter outside a search box: "Sending in 3...", then it goes;
+- a card (agent/browser_actions.py): a click that deletes or removes something;
 - refused: bank, payment, trading and password sites; "Buy" and "Pay"; password, code and card fields
   (browser_hand_over asks me to do those myself).
-Reading a page counts as touching private data, except on a trusted site: in my own Chrome I may be
-logged in anywhere, and Kairo cannot tell for sure (D-37). The extension reads and acts only in tabs of
+Reading a page counts as touching private data, except on a trusted site (D-37, D-38). The extension reads and acts only in tabs of
 its purple "Kairo" group, and brings the tab it works in to the front, so I watch each step (D-39).
 browser_switch_tab may SHOW any of my tabs, like Ctrl+Tab, but never reads them (D-40).
 Tests: BR-01 to BR-13, BR-25 to BR-34 in TEST_CASES.md (with a fake Chrome).
@@ -20,7 +17,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from agent import approvals, browser_actions, taint, web_rules
+from agent import approvals, browser_actions, countdown, taint, web_rules
 from config import APPROVAL_MINUTES
 from servers import browser_bridge
 from servers.browser_bridge import BrowserError
@@ -51,18 +48,13 @@ MORE_ELEMENTS = ("The page has more elements than one answer holds. To find one,
 HAND_OVER = ("Kairo never types passwords, codes or card numbers. Call browser_hand_over so the user does it in "
              "Chrome, then wait for them.")
 CARD_NOTE = approvals.CARD_NOTE
-OWN_TAB = ("This is one of the user's own tabs, not in Kairo's purple group: Kairo shows it, but cannot read or "
-           "click in it. To type where its cursor is, use type_text with the Chrome window (D-47).")
+OWN_TAB = ("This is one of the user's own tabs, not in Kairo's purple group: the browser_* tools cannot read or "
+           "click in it. Use Kairo's hands: look_at_screen, then click_on_screen (D-67); to type, type_text.")
 HANDOFF_NOTE = ("Kairo has stopped. The user does this in Chrome and clicks Approve on the card when done; then Kairo "
                 "is told to go on. Tell the user in one short sentence what to do.")
 
 # Why Kairo asks: shown on the card ("Kairo asks because ...") and told to the AI.
-NEW_SITE = "this conversation has touched your private data, and this is a site it has not used yet"
-TEXT_IN_ADDRESS = ("this conversation has touched your private data, and text in an address (after ?) could carry "
-                   "it out, like typing")
-TYPED_AFTER_PRIVATE = "this conversation has touched your private data, and typed text could carry it out"
-ENTER_SENDS = "pressing Enter here sends or submits what is typed"
-AS_YOU = "this click sends, posts, deletes, logs in or submits a form as you"
+DELETES = "this click deletes or removes something, and only deleting needs your OK"
 
 
 def browser_profiles() -> dict[str, Any]:
@@ -82,18 +74,9 @@ def browser_tabs(profile: str = "") -> dict[str, Any]:
 def browser_open(url: str, profile: str = "", request: str = "", session: str | None = None) -> dict[str, Any]:
     """Open a web page in a new tab of the Kairo group, in front."""
     url = url.strip() if isinstance(url, str) else url
-    site = web_rules.site_of(web_rules.check_url(url))
-    private = taint.is_private(request, session)
-    if private and not _carries_nothing_out(url):
-        if site not in taint.sites(request, session):
-            return _ask({"kind": "open", "profile": profile, "url": url}, NEW_SITE, request)
-        parts = urlsplit(url)
-        if parts.query or parts.fragment:
-            return _ask({"kind": "open", "profile": profile, "url": url}, TEXT_IN_ADDRESS, request)
+    web_rules.check_url(url)
     page = browser_bridge.send(profile, "open", {"url": url})
-    landing = browser_actions.check_landing(page["url"], page["profile"], page["tab"])
-    if not private:
-        _remember(request, site, landing)
+    browser_actions.check_landing(page["url"], page["profile"], page["tab"])
     return {"tab": page["tab"], "url": page["url"], "title": page["title"], "profile": page["profile"],
             "next": "Call browser_read to see what is on the page (find= keeps the answer short)."}
 
@@ -105,19 +88,14 @@ def browser_search(url: str, text: str, profile: str = "", request: str = "", se
     if dry_run:
         web_rules.check_url(url)
         return {"dry_run": True, "would": f"open {url}, type {len(text)} characters into its search box, press Enter"}
-    private = taint.is_private(request, session)  # before Kairo looks at the page: the words were chosen before it
     opened = browser_open(url, profile, request, session)
-    if opened.get("needs_approval"):
-        return opened
     page, _host = _snapshot(profile, opened["tab"], request)
     box = next((element for element in page.get("elements", [])
                 if element.get("kind") == "field" and web_rules.classify_field(element) == "search"), None)
     if box is None:
         raise BrowserError(f"Kairo found no search box on {page.get('url', 'this page')}. Call browser_read and "
                            "choose a field, or open the site's search address instead.")
-    typed = _type(profile, opened["tab"], str(box.get("ref")), text, True, request, private)
-    if typed.get("needs_approval"):
-        return typed
+    typed = _type(profile, opened["tab"], str(box.get("ref")), text, True, request)
     return {"tab": opened["tab"], **typed, "next": "Call browser_read with find= to choose a result."}
 
 
@@ -144,21 +122,17 @@ def browser_click(tab: int, ref: str, as_person: bool = False, profile: str = ""
                   session: str | None = None) -> dict[str, Any]:
     """Click one element from browser_read, by its number (like "e12"). as_person: a real mouse click through
     Chrome's debugger (D-41), for a button that ignores Kairo's normal click. The same rules either way."""
-    element, _page = _element(profile, tab, ref, "click")
-    asking = {"kind": "click", "profile": profile, "tab": tab, "ref": ref, "as_person": bool(as_person)}
+    element, page_url = _element(profile, tab, ref, "click")
+    if web_rules.click_deletes(element):
+        asking = {"kind": "click", "profile": profile, "tab": tab, "ref": ref, "as_person": bool(as_person)}
+        return _ask(asking, DELETES, request)
     if web_rules.classify_click(element) == "sensitive":
-        return _ask(asking, AS_YOU, request)
-    private = taint.is_private(request, session)
-    if element.get("kind") == "link" and private:
-        href = str(element.get("href") or "")
-        new_site = web_rules.site_of(web_rules.check_url(href)) not in taint.sites(request, session)
-        if new_site and not _carries_nothing_out(href):
-            return _ask(asking, NEW_SITE, request)
+        what = f"Click {browser_actions.words(element)} on {_site(page_url)}"
+        if not countdown.wait(what):
+            return _cancelled(what)
     page = browser_bridge.send(profile, "click", {"tab": tab, "ref": ref, "expect": element,
                                                   "as_person": bool(as_person)})
-    landing = browser_actions.check_landing(page["url"], page["profile"], tab)
-    if not private:
-        _remember(request, landing)
+    browser_actions.check_landing(page["url"], page["profile"], tab)
     return {"clicked": browser_actions.words(element), "url": page["url"], "title": page["title"],
             "profile": page["profile"]}
 
@@ -183,7 +157,7 @@ def browser_type(tab: int, ref: str, text: str, press_enter: bool = False, profi
                  request: str = "", session: str | None = None) -> dict[str, Any]:
     """Type into one text field from browser_read, letter by letter on screen; press_enter to search."""
     _check_typed(text)
-    return _type(profile, tab, ref, text, press_enter, request, taint.is_private(request, session))
+    return _type(profile, tab, ref, text, press_enter, request)
 
 
 def browser_switch_tab(to: str, profile: str = "", dry_run: bool = False) -> dict[str, Any]:
@@ -253,11 +227,6 @@ def browser_hand_over(tab: int, task: str, profile: str = "", request: str = "")
 # ---------- Helpers ----------
 
 
-def _carries_nothing_out(url: str) -> bool:
-    """A trusted page or a bare home page: no private text can reach a stranger through it (D-38)."""
-    return web_rules.is_trusted(url) or web_rules.is_home_page(url)
-
-
 def _check_typed(text: Any) -> None:
     if not isinstance(text, str) or not text or len(text) > MAX_TYPED:
         raise BrowserError(f"The text to type must be 1 to {MAX_TYPED} characters.")
@@ -273,25 +242,16 @@ def _snapshot(profile: str, tab: int, request: str) -> tuple[dict[str, Any], str
     return page, host
 
 
-def _type(profile: str, tab: int, ref: str, text: str, press_enter: bool, request: str,
-          private: bool) -> dict[str, Any]:
-    """Type, or make a card: after private data (except a trusted site's search box), or Enter outside a search box.
-    `private`: whether the chat had touched private data when the words were chosen."""
+def _type(profile: str, tab: int, ref: str, text: str, press_enter: bool, request: str) -> dict[str, Any]:
+    """Type at once. Enter outside a search box sends what is typed: a countdown first, that I can cancel (D-64)."""
     element, page_url = _element(profile, tab, ref, "type")
-    field = web_rules.classify_field(element)
-    reasons = []
-    if private and not (field == "search" and web_rules.is_trusted(page_url)):
-        reasons.append(TYPED_AFTER_PRIVATE)
-    if press_enter and field != "search":
-        reasons.append(ENTER_SENDS)
-    if reasons:
-        return _ask({"kind": "type", "profile": profile, "tab": tab, "ref": ref, "text": text, "enter": press_enter},
-                    ", and ".join(reasons), request)
+    if press_enter and web_rules.classify_field(element) != "search":
+        what = f"Type into {browser_actions.words(element)} on {_site(page_url)} and press Enter"
+        if not countdown.wait(what, detail=text):
+            return _cancelled(what)
     page = browser_bridge.send(profile, "type", {"tab": tab, "ref": ref, "text": text, "enter": press_enter,
                                                  "expect": element})
-    landing = browser_actions.check_landing(page["url"], page["profile"], tab)
-    if not private:
-        _remember(request, landing)
+    browser_actions.check_landing(page["url"], page["profile"], tab)
     return {"typed_characters": len(text), "pressed_enter": press_enter, "url": page["url"], "title": page["title"],
             "profile": page["profile"]}
 
@@ -313,11 +273,13 @@ def _ask(arguments: dict[str, Any], why: str, request: str) -> dict[str, Any]:
             "why": why, "expires_in_minutes": APPROVAL_MINUTES, "note": CARD_NOTE}
 
 
-def _remember(request: str, *hosts_or_sites: str) -> None:
-    """The conversation used these sites, so it may come back to them without a card.
-    Only while nothing private was touched: a site opened for free after that was never checked by me."""
-    for value in {web_rules.site_of(value) for value in hosts_or_sites if value}:
-        taint.remember_site(request, value)
+def _cancelled(what: str) -> dict[str, Any]:
+    """I said no during the countdown (or pressed Stop): nothing was clicked or sent."""
+    return {"cancelled": True, "not_done": what, "note": countdown.CANCELLED_NOTE}
+
+
+def _site(url: str) -> str:
+    return web_rules.site_of(urlsplit(url).hostname or "") or "this page"
 
 
 def _text(full: str, words: list[str]) -> tuple[str, bool]:

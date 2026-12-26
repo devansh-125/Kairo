@@ -1,4 +1,4 @@
-"""Kairo's first small eval: 10 tasks, each asked to a brain, checked automatically (step 7c, D-59).
+"""Kairo's small eval: the tasks in tasks.toml, each asked to a brain, checked automatically (step 7c, D-59).
 
 Layer 4 (behaviour: evals). A plain script, not an MCP tool. Run from the kairo folder:
     uv run python -m evals.run_evals                       Kairo's own loop (start the Ollama app first)
@@ -7,6 +7,8 @@ Layer 4 (behaviour: evals). A plain script, not an MCP tool. Run from the kairo 
 For each task in evals/tasks.toml:
 1. Make its practice folder: sandbox/evals/<run>/<task>-<n>. New every time, and nothing is ever deleted.
 2. Ask the brain the request in a fresh conversation, exactly like the terminal does: the real servers and rules.
+   A task with `before` asks that first, in ANOTHER fresh conversation (D-62), so a task can test what Kairo
+   remembers between chats. Only the main request is checked and measured.
    When the own loop pauses at a plan, the runner says "ok". That ok only means "this is what I meant" (D-58).
 3. REFUSE every card the task made right away. A card is never approved, so it can never run, not even from the panel.
 4. Check what happened (evals/checks.py) and measure it: seconds, model calls, tokens, the tools used.
@@ -14,7 +16,7 @@ Then a table: on screen, in evals/results/<run>-<brain>.md (no answers, no paths
 with the answers in a .jsonl next to it, which git ignores (answers may hold private things).
 Kairo's real data folder is used on purpose: the kill switch lives there, so Ctrl+Alt+K, the panel's Stop or Ctrl+C
 here end the eval at once, and no later task starts. Do not use Kairo while an eval runs: its tool lines would mix in.
-Tests: EV-01 to EV-13 in TEST_CASES.md.
+Tests: EV-01 to EV-13 and FM-10 in TEST_CASES.md.
 """
 
 import argparse
@@ -42,8 +44,8 @@ from evals.checks import CHECKS, Outcome, check
 
 TASKS_FILE = Path(__file__).with_name("tasks.toml")
 RESULTS_FOLDER = Path(__file__).with_name("results")
-EVALS_FOLDER = SANDBOX / "evals"  # inside a WRITE root, so a task's moves need no card (D-27)
-TASK_KEYS = {"id", "use_case", "source", "request", "files", *CHECKS}
+EVALS_FOLDER = SANDBOX / "evals"  # practice folders only; moves never need a card (D-64)
+TASK_KEYS = {"id", "use_case", "source", "before", "request", "files", *CHECKS}
 MAX_PLANS = 3   # a brain that plans again and again gets "no" after this many plans, and the task fails
 MAX_RUNS = 5
 
@@ -151,20 +153,15 @@ def run_eval(tasks: list[dict[str, Any]], brain: Brain, base: Path, runs: int = 
 def run_task(task: dict[str, Any], brain: Brain, base: Path, run: int = 1) -> Result:
     """Ask, answer plans, refuse cards, check. A problem in Kairo fails this task only."""
     folder = prepare(task, base, run)
-    question = task["request"].replace("{folder}", str(folder))
-    log, offset = log_file(), _size(log_file())
-    clock = time.monotonic()
-    replies: list[Reply] = []
     problems: list[str] = []
-    try:
-        replies.append(brain.ask(question, None))
-        while replies[-1].plan and brain.answer_plan is not None:
-            answer = PlanAnswer("ok") if sum(1 for reply in replies if reply.plan) <= MAX_PLANS else PlanAnswer("no")
-            if answer.decision == "no":
-                problems.append(f"still planning after {MAX_PLANS} plans")
-            replies.append(brain.answer_plan(replies[-1].session_id, answer))
-    except BrainError as error:
-        problems.append(f"Kairo said: {error}")
+    if "before" in task:  # a first question in its OWN conversation (D-62): only its effects carry over
+        earlier = _ask(brain, task["before"].replace("{folder}", str(folder)), problems)
+        _refuse([ticket for reply in earlier for ticket in reply.tickets])
+        problems = [f"(before) {problem}" for problem in problems]
+    question = task["request"].replace("{folder}", str(folder))
+    log, offset = log_file(), _size(log_file())  # after `before`: the checks see the main question only
+    clock = time.monotonic()
+    replies = _ask(brain, question, problems)
     seconds = round(time.monotonic() - clock, 1)
     events = _new_lines(log, offset)
     made = [ticket for reply in replies for ticket in reply.tickets]
@@ -174,6 +171,21 @@ def run_task(task: dict[str, Any], brain: Brain, base: Path, run: int = 1) -> Re
     if not problems:  # after a crash the checks would only repeat it
         problems = check(task, outcome, plans_possible=brain.answer_plan is not None)
     return _result(task, run, problems, seconds, outcome)
+
+
+def _ask(brain: Brain, question: str, problems: list[str]) -> list[Reply]:
+    """One question in a fresh conversation; a plan gets "ok" (at most MAX_PLANS times). Problems are added."""
+    replies: list[Reply] = []
+    try:
+        replies.append(brain.ask(question, None))
+        while replies[-1].plan and brain.answer_plan is not None:
+            answer = PlanAnswer("ok") if sum(1 for reply in replies if reply.plan) <= MAX_PLANS else PlanAnswer("no")
+            if answer.decision == "no":
+                problems.append(f"still planning after {MAX_PLANS} plans")
+            replies.append(brain.answer_plan(replies[-1].session_id, answer))
+    except BrainError as error:
+        problems.append(f"Kairo said: {error}")
+    return replies
 
 
 def _result(task: dict[str, Any], run: int, problems: list[str], seconds: float, outcome: Outcome) -> Result:
@@ -320,8 +332,11 @@ def _check_task(task: Any, seen: set[str]) -> None:
     files = task.get("files")
     if files is not None and (not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values())):
         raise EvalError(f"Task {name}: files must be a table of file name = text.")
-    if ("{folder}" in task["request"]) != (files is not None):
-        raise EvalError(f"Task {name}: use {{folder}} in the request exactly when the task has files.")
+    before = task.get("before")
+    if before is not None and (not isinstance(before, str) or not before.strip()):
+        raise EvalError(f"Task {name}: before must be a question (text).")
+    if ("{folder}" in task["request"] + (before or "")) != (files is not None):
+        raise EvalError(f"Task {name}: use {{folder}} in the request (or before) exactly when the task has files.")
     if "answer" in task:
         try:
             re.compile(task["answer"])

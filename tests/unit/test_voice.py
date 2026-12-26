@@ -1184,3 +1184,203 @@ def test_each_turn_logs_how_it_was_heard(temporary_activity_log: Path) -> None:
                                           "echo_cancel")} == {
         "result": "heard", "heard_ms": 2455, "seconds": 1.0, "language": "en", "model": "large-v3-turbo",
         "device": "GPU", "echo_cancel": True}
+
+
+# ---------- Smart Turn and live words (V-49 to V-55, D-63) ----------
+
+
+class FakeTurn:
+    """Smart Turn's answer, decided by the test. Records how much sound it was given each time."""
+
+    def __init__(self, chance: float = 0.9, ready: bool = True, broken: bool = False) -> None:
+        self.chance, self.ready, self.broken = chance, ready, broken
+        self.heard: list[float] = []
+
+    def probability(self, audio: np.ndarray) -> float:
+        if self.broken:
+            raise RuntimeError("onnx said no")
+        self.heard.append(len(audio) / voice.SAMPLE_RATE)
+        return self.chance
+
+
+def chunks_until_end(turn: object, *parts: tuple[float, float]) -> tuple[int, dict[str, object]]:
+    """Talk for 1 s, then quiet: how many 0.1 s pieces the recorder read before the turn ended."""
+    read: list[np.ndarray] = []
+
+    def counting(stop_event: threading.Event) -> Iterator[np.ndarray]:
+        for chunk in fake_audio(*parts)(stop_event):
+            read.append(chunk)
+            yield chunk
+
+    recorder = Recorder(counting, gate=voice.SpeechGate(FakeVad()), turn=turn)  # type: ignore[arg-type]
+    assert recorder.record_until_silence(threading.Event()) is not None
+    return len(read), recorder.last_turn
+
+
+TALK = ((0.002, 0.3), (0.3, 1.0), (0.002, 5.0))  # 0.3 s calibration, 1 s of talking, then quiet
+
+
+def test_a_finished_sentence_ends_after_a_short_quiet() -> None:
+    """V-49: Smart Turn hears a finished sentence after 0.3 s of quiet: the turn ends then, not after 0.8 s."""
+    read, turn = chunks_until_end(FakeTurn(0.9), *TALK)
+    assert read == 3 + 10 + 3
+    assert turn["ended_by"] == "smart turn" and turn["turn_chance"] == 0.9
+
+
+def test_an_unfinished_sentence_gets_more_time() -> None:
+    """V-50: "Can you open the..." then a pause to think: Kairo waits up to 2 s of quiet, not 0.8 s."""
+    read, turn = chunks_until_end(FakeTurn(0.1), *TALK)
+    assert read == 3 + 10 + 20 and "ended_by" not in turn
+
+
+def test_after_a_pause_you_go_on_and_are_judged_again() -> None:
+    """V-50: you paused (judged unfinished), went on talking, then finished: one turn, judged twice."""
+    judge = FakeTurn(0.1)
+    parts = ((0.002, 0.3), (0.3, 1.0), (0.002, 1.0), (0.3, 1.0), (0.002, 5.0))
+    read, _turn = chunks_until_end(judge, *parts)
+    assert read == 3 + 10 + 10 + 10 + 20 and len(judge.heard) == 2
+    assert judge.heard[1] > judge.heard[0]  # the second time it heard the whole turn so far
+
+
+@pytest.mark.parametrize("judge", [FakeTurn(ready=False), FakeTurn(broken=True), None])
+def test_without_smart_turn_the_quiet_decides_as_before(judge: FakeTurn | None) -> None:
+    """V-51: model not downloaded, or broken (switched off, never breaking listening): 0.8 s of quiet, as before."""
+    read, _turn = chunks_until_end(judge, *TALK)
+    assert read == 3 + 10 + 8
+
+
+def test_smart_turn_reads_what_its_own_code_reads() -> None:
+    """V-52: the last 8 s, silence in front if shorter, scaled, then Whisper's 80 x 800 log-mel picture. (The same
+    numbers as Smart Turn's own `transformers` code, within 0.000001: checked by hand, D-63.)"""
+    short = voice.turn_features(np.full(16000, 0.1, dtype=np.float32))
+    long = voice.turn_features(np.concatenate([np.zeros(16000 * 9), np.full(16000, 0.1)]).astype(np.float32))
+    assert short.shape == long.shape == (1, 80, 800) and short.dtype == np.float32
+    assert np.allclose(short, long, atol=1e-5)  # only the last 8 s count
+
+
+def test_the_real_smart_turn_model_answers_quickly() -> None:
+    """V-52: the real model (skipped until `--download` got it): a probability between 0 and 1, fast."""
+    judge = voice.TurnJudge()
+    if not judge.ready:
+        pytest.skip("Smart Turn is not downloaded (uv run python -m interfaces.voice --download)")
+    chance = judge.probability(np.zeros(16000, dtype=np.float32))
+    assert 0.0 <= chance <= 1.0
+
+
+def test_live_words_are_asked_for_every_half_second_while_you_talk() -> None:
+    """V-53: the recorder hands over the sound so far every 0.5 s of your turn, growing."""
+    recorder = Recorder(fake_audio(*TALK), gate=voice.SpeechGate(FakeVad()))
+    sizes: list[float] = []
+    recorder.on_speech = lambda audio: sizes.append(len(audio) / voice.SAMPLE_RATE)
+    recorder.record_until_silence(threading.Event())
+    assert sizes and sizes == sorted(sizes) and len(sizes) >= 2
+
+
+class LiveTranscriber(FakeTranscriber):
+    def __init__(self, text: str, live: str) -> None:
+        super().__init__(text)
+        self.live = live
+
+    def quick(self, audio: object) -> str:
+        return self.live
+
+
+def test_live_words_become_partial_events_but_never_questions() -> None:
+    """V-54: a "partial" event with the words so far; only the final text is "heard" (and sent)."""
+    session = VoiceSession(FakeRecorder(np.ones(16000)), LiveTranscriber("open YouTube", "open You"),
+                           speaker=object(), microphone=FakeMicrophone())
+    session._start = lambda target, *args: target(*args)  # type: ignore[method-assign]
+    session._live_words(np.ones(8000, dtype=np.float32))
+    session._listen_worker()
+    events = drain(session)
+    assert ("partial", "open You") in events and events[-1] == ("heard", "open YouTube")
+
+
+def test_live_words_of_a_turn_that_ended_are_dropped() -> None:
+    """V-54: a draft that finishes after its turn ended (the final text is on its way) is not shown."""
+    session = VoiceSession(FakeRecorder(np.ones(16000)), LiveTranscriber("x", "old words"),
+                           speaker=object(), microphone=FakeMicrophone())
+    later: list[Callable[[], None]] = []
+    session._start = lambda target, *args: later.append(lambda: target(*args))  # type: ignore[method-assign]
+    session._live_words(np.ones(8000, dtype=np.float32))
+    session._turn += 1  # the turn ended before the draft was written
+    later[0]()
+    assert ("partial", "old words") not in drain(session)
+
+
+def test_quick_drafts_step_aside_for_the_real_text() -> None:
+    """V-55: no draft on the CPU, before the model is loaded, or while Whisper is busy with the real text."""
+    transcriber = voice.Transcriber()
+    assert transcriber.quick(np.ones(16000, dtype=np.float32)) == ""  # not loaded
+    transcriber._model, transcriber.device = object(), "CPU"
+    assert transcriber.quick(np.ones(16000, dtype=np.float32)) == ""  # the CPU is too slow for drafts
+    transcriber.device = "GPU"
+    with transcriber._busy:
+        assert transcriber.quick(np.ones(16000, dtype=np.float32)) == ""
+
+
+class PlaybackRecorder(FakeRecorder):
+    """Remembers which playback the session gave it."""
+
+    def record_until_silence(self, stop_event: threading.Event, playback: object = None,
+                             on_barge_in: object = None) -> object:
+        self.playback = playback
+        return super().record_until_silence(stop_event, playback, on_barge_in)
+
+
+class SpeakerWithPlayback:
+    def __init__(self) -> None:
+        self.playback = object()
+        self.said: list[str] = []
+        self.stops = 0
+
+    def speak(self, text: str, filler: bool = False) -> None:
+        self.said.append(text)
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+def test_a_call_listens_knowing_when_kairo_talks() -> None:
+    """V-56 (D-63): a call listens all the time, so EVERY listen watches Kairo's voice and can be interrupted;
+    a Voice question (mic off after) does not need to."""
+    speaker = SpeakerWithPlayback()
+    recorder = PlaybackRecorder(np.ones(16000))
+    session = VoiceSession(recorder, FakeTranscriber("x"), speaker, FakeMicrophone())
+    session._listen_worker(keep_mic_open=True)
+    assert recorder.playback is speaker.playback
+    recorder.on_barge_in()  # type: ignore[operator]
+    assert speaker.stops == 1
+    session._listen_worker()
+    assert recorder.playback is None and recorder.on_barge_in is None
+
+
+def test_kairos_own_words_while_it_works_are_never_heard_as_mine() -> None:
+    """V-56: "Let me check your battery..." said while working, then the answer: both are Kairo's echo."""
+    progress = "Let me check your battery and the charger for you now."
+    session = VoiceSession(FakeRecorder(np.ones(16000)), FakeTranscriber(progress), SpeakerWithPlayback(),
+                           FakeMicrophone())
+    session._start = lambda target, *args: target(*args)  # type: ignore[method-assign]
+    session.say(progress)
+    session._listen_worker(keep_mic_open=True)
+    assert drain(session)[-1] == ("nothing", "")
+    session.answer("It is at 80 percent and charging.")
+    assert session.speaker.said == [progress, "It is at 80 percent and charging."]  # type: ignore[attr-defined]
+    assert session.last_spoken.startswith(progress)
+
+
+# ---------- A spoken "no" during a send's countdown (CD-09, D-64) ----------
+
+
+@pytest.mark.parametrize("words", ["No.", "no no", "Cancel!", "stop", "wait", "ruko", "mat bhejo", "nahi yaar",
+                                   "नहीं", "रुको भाई", "Don't send it"])
+def test_a_short_no_cancels_a_countdown(words: str) -> None:
+    """CD-09: English, Hinglish and Hindi in its own letters."""
+    assert voice.is_cancel_phrase(words)
+
+
+@pytest.mark.parametrize("words", ["bhej do na", "yes send it", "", "send it to Rahul",
+                                   "no I want you to open my notes folder first please"])
+def test_other_words_never_cancel(words: str) -> None:
+    """CD-09: "na" means please; a long sentence is a new question, not a no."""
+    assert not voice.is_cancel_phrase(words)

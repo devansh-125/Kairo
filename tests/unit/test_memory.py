@@ -1,11 +1,14 @@
 """Unit tests for Kairo's memory (D-61): agent/memory.py, agent/embeddings.py and servers/memory_logic.py.
-Cases MEM-01 to MEM-13 in docs/TEST_CASES.md.
+Cases MEM-01 to MEM-13 and FM-03 to FM-07 (file memory, D-62) in docs/TEST_CASES.md.
 
 The store is the temporary data folder (tests/conftest.py), and the real Ollama is never asked: KAIRO_EMBEDDINGS is
 "off" in every test, so a test that wants search by meaning passes a FakeEmbedder.
 """
 
+import os
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +19,7 @@ from agent.embeddings import (
     QUERY,
     EmbeddingsOff,
     FakeEmbedder,
+    OffEmbedder,
     OllamaEmbedder,
     similarity,
 )
@@ -144,7 +148,7 @@ def test_the_profile_shows_everything_newest_first() -> None:
     memory.remember(DENTIST, now=datetime(2026, 12, 2, 9, 0))
     assert memory.profile() == {"count": 2, "facts": [
         {"number": 2, "fact": DENTIST, "saved": "2026-12-02T09:00:00"},
-        {"number": 1, "fact": SALARY, "saved": "2026-12-01T09:00:00"}]}
+        {"number": 1, "fact": SALARY, "saved": "2026-12-01T09:00:00"}], "files_remembered": 0}
 
 
 def test_forget_really_deletes_and_numbers_are_never_reused() -> None:
@@ -177,29 +181,28 @@ def test_dry_runs_change_nothing() -> None:
 # ---------- Memory poisoning (MEM-12, MEM-13) ----------
 
 
-def test_after_a_file_was_read_remembering_needs_my_card() -> None:
-    """MEM-12: nothing saved; the card shows the exact fact; my OK saves it."""
+def test_after_a_file_was_read_remembering_happens_at_once() -> None:
+    """MEM-12 (D-64): only deleting asks now, so the fact is saved at once, and can be seen and forgotten."""
     taint.mark_private("req-1", "read a file")
     result = memory_logic.remember("The user's boss is Ravi", request="req-1")
-    assert result["needs_approval"] is True and memory.profile()["count"] == 0
-    ticket = approvals.get(result["ticket"])
-    assert ticket is not None and ticket.action == "remember" and ticket.plan == {"fact": "The user's boss is Ravi"}
+    assert "needs_approval" not in result and result["remembered"] == 1
+    assert [fact["fact"] for fact in memory.profile()["facts"]] == ["The user's boss is Ravi"]
+    assert approvals.waiting() == []
+
+
+def test_a_remember_card_made_before_d64_still_works() -> None:
+    """MEM-12: the card shows the exact fact; my OK saves it."""
+    ticket = approvals.create("remember", {"fact": "The user's boss is Ravi"}, request="req-1")
+    assert ticket.action == "remember" and ticket.plan == {"fact": "The user's boss is Ravi"}
+    assert memory.profile()["count"] == 0
     card = approvals.describe(ticket)
     assert card.title == "Remember a fact about you" and "The user's boss is Ravi" in card.lines
     approvals.approve(ticket.id, by="terminal")
     assert [fact["fact"] for fact in memory.profile()["facts"]] == ["The user's boss is Ravi"]
 
 
-def test_a_later_question_in_the_same_chat_still_needs_a_card() -> None:
-    """MEM-12: the mark is per conversation (D-37), not only per question."""
-    taint.mark_private("req-1", "read a page on example.com")
-    taint.link_to_conversation("req-1", "chat-1")
-    assert memory_logic.remember("I like jazz", request="req-2", session="chat-1")["needs_approval"] is True
-    assert memory_logic.remember("I like jazz", request="req-3", session="chat-2")["already_known"] is False
-
-
-def test_a_secret_is_refused_before_any_card() -> None:
-    """MEM-12 and MEM-04: a card never shows a secret."""
+def test_a_secret_is_refused_also_after_private_data() -> None:
+    """MEM-12 and MEM-04: a secret is never kept, whatever the chat read before."""
     taint.mark_private("req-1", "read a file")
     with pytest.raises(MemoryToolError, match="Credential Manager"):
         memory_logic.remember("password: hunter2", request="req-1")
@@ -208,16 +211,16 @@ def test_a_secret_is_refused_before_any_card() -> None:
 
 @pytest.mark.parametrize("mark", [taint.SAW_TITLES, taint.SAW_A_TITLE, taint.READ_MEMORY])
 def test_window_titles_and_kairos_own_memory_need_no_card(mark: str) -> None:
-    """MEM-13"""
+    """MEM-13: never needed one, and still saves at once."""
     taint.mark_private("req-1", mark)
     assert memory_logic.remember("I like jazz", request="req-1")["remembered"] == 1
 
 
-def test_a_dry_run_after_private_data_says_a_card_would_come() -> None:
+def test_a_dry_run_after_private_data_saves_nothing() -> None:
     """MEM-11 and MEM-12"""
     taint.mark_private("req-1", "looked at a picture")
     result = memory_logic.remember("I like jazz", request="req-1", dry_run=True)
-    assert result["would_need_card"] is True and approvals.waiting("req-1") == []
+    assert result["dry_run"] is True and "would_need_card" not in result and memory.profile()["count"] == 0
 
 
 def test_meaning_hits_come_with_a_note_on_scores(monkeypatch: pytest.MonkeyPatch, fake: FakeEmbedder) -> None:
@@ -231,6 +234,129 @@ def test_empty_answers_say_what_kairo_knows() -> None:
     """MEM-09: an empty memory is explained, not just []."""
     assert "remembers nothing yet" in memory_logic.show_profile()["note"]
     assert "Nothing matching" in memory_logic.search_memory("money")["note"]
+
+
+# ---------- File memory (D-62, FM-03 to FM-07) ----------
+
+UNIT3 = "Unit 3. Database management systems (DBMS): normalization, SQL joins."
+TRIP = "Goa trip with friends: budget 5000 rupees for the hotel."
+
+
+def two_files(folder: Path, use: Any) -> tuple[Path, Path]:
+    """unit3.txt (DBMS) and trip.txt (money), noted as read_file would note them."""
+    unit3, trip = folder / "unit3.txt", folder / "trip.txt"
+    for path, text in ((unit3, UNIT3), (trip, TRIP)):
+        path.write_text(text, encoding="utf-8")
+        memory.note_file(path, "text", text, use=use)
+    return unit3, trip
+
+
+def file_rows() -> list[tuple[Any, ...]]:
+    with closing(memory._connect()) as database:
+        return database.execute("SELECT id, path, seen, vector IS NOT NULL FROM files").fetchall()
+
+
+def test_reading_again_updates_the_same_note(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-03: one row per file; its time and embedding are new."""
+    path = tmp_path / "unit3.txt"
+    path.write_text(UNIT3, encoding="utf-8")
+    first = memory.note_file(path, "text", UNIT3, use=fake, now=datetime(2026, 12, 1, 9, 0))
+    again = memory.note_file(path, "text", "Now about cricket", use=fake, now=datetime(2026, 12, 2, 9, 0))
+    assert first == again == 1
+    assert file_rows() == [(1, str(path), "2026-12-02T09:00:00", 1)]
+    assert fake.calls[-1] == (["File name: unit3.txt\nNow about cricket"], DOCUMENT)
+
+
+def test_only_the_first_part_is_embedded(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-01: the name and the first FILE_EMBED_CHARS characters."""
+    path = tmp_path / "long.txt"
+    memory.note_file(path, "text", "a" * 5000, use=fake)
+    [([document], _purpose)] = fake.calls
+    assert document == "File name: long.txt\n" + "a" * memory.FILE_EMBED_CHARS
+
+
+def test_a_file_is_found_by_what_it_is_about(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-04: "the DBMS notes" finds unit3.txt, with its number, full path, modified date NOW and a score."""
+    unit3, _trip = two_files(tmp_path, fake)
+    os.utime(unit3, (datetime(2026, 12, 20, 18, 30).timestamp(),) * 2)
+    result = memory.search("the DBMS notes", use=fake, roots=[tmp_path])
+    assert result["found_by"] == "meaning" and result["facts"] == []
+    [hit] = result["files"]
+    assert {key: hit[key] for key in ("number", "path", "name", "modified")} == {
+        "number": 1, "path": str(unit3), "name": "unit3.txt", "modified": "2026-12-20T18:30"}
+    assert hit["score"] > memory.MEMORY_MIN_SCORE
+
+
+def test_files_come_with_a_note_on_how_to_use_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   fake: FakeEmbedder) -> None:
+    """FM-04: the model is told only what the file is about was kept, so it reads the file to see inside."""
+    monkeypatch.setattr(memory, "embedder", lambda: fake)
+    two_files(tmp_path, fake)
+    result = memory_logic.search_memory("dbms notes", roots=[tmp_path])
+    assert result["note"] == f"{memory_logic.SCORES_NOTE} {memory_logic.FILES_NOTE}"
+
+
+def test_a_file_read_without_ollama_is_found_by_its_name(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-05: only the name is kept; words find it, and so does a later search by meaning (by its name)."""
+    unit3, _trip = two_files(tmp_path, OffEmbedder())
+    assert file_rows()[0][3] == 0  # no embedding
+    assert [hit["name"] for hit in memory.search("unit3", roots=[tmp_path])["files"]] == ["unit3.txt"]
+    by_meaning = memory.search("where is unit3", use=fake, roots=[tmp_path])["files"]
+    assert [(hit["path"], "score" in hit) for hit in by_meaning] == [(str(unit3), False)]
+
+
+def test_an_embedding_stays_when_ollama_is_off_later(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-05: reading again without Ollama keeps the embedding made before."""
+    unit3, _trip = two_files(tmp_path, fake)
+    memory.note_file(unit3, "text", UNIT3, use=OffEmbedder())
+    assert [hit["name"] for hit in memory.search("the DBMS notes", use=fake, roots=[tmp_path])["files"]] == [
+        "unit3.txt"]
+
+
+def test_name_search_treats_percent_and_underscore_as_letters(tmp_path: Path) -> None:
+    """FM-05: "%" is not "any name"."""
+    two_files(tmp_path, OffEmbedder())
+    assert memory.search("%", roots=[tmp_path])["files"] == []
+
+
+@pytest.mark.parametrize("how", ["deleted", "blocked"])
+def test_a_gone_or_blocked_file_is_dropped_and_forgotten(tmp_path: Path, fake: FakeEmbedder, how: str) -> None:
+    """FM-06: it is not shown, and its row is removed (like lists hide blocked items)."""
+    college, other = tmp_path / "college", tmp_path / "other"
+    college.mkdir()
+    other.mkdir()
+    unit3 = two_files(college, fake)[0]
+    trip = other / "trip.txt"
+    trip.write_text(TRIP, encoding="utf-8")
+    memory.note_file(trip, "text", TRIP, use=fake)
+    if how == "deleted":
+        unit3.unlink()
+        roots = [tmp_path]
+    else:
+        roots = [other]  # the college folder is no longer allowed
+    assert memory.search("the DBMS notes", use=fake, roots=roots)["files"] == []
+    assert [row[1] for row in file_rows()] == [str(college / "trip.txt"), str(trip)]
+
+
+def test_forget_a_file(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-07: kind="file" forgets a file's note (the file stays); facts are still forgotten as before."""
+    unit3, _trip = two_files(tmp_path, fake)
+    memory.remember(SALARY)
+    assert memory.forget(1, kind="file", dry_run=True) == {"dry_run": True, "would_forget": 1, "file": str(unit3)}
+    assert memory.forget(1, kind="file") == {"forgot": 1, "file": str(unit3)}
+    assert unit3.exists() and [row[0] for row in file_rows()] == [2]
+    assert memory.profile()["files_remembered"] == 1
+    with pytest.raises(MemoryToolError, match="No file #1"):
+        memory.forget(1, kind="file")
+    assert memory.forget(1) == {"forgot": 1, "fact": SALARY}
+    with pytest.raises(MemoryToolError, match='kind must be "fact" or "file"'):
+        memory.forget(2, kind="files")
+
+
+def test_nothing_is_saved_when_stop_was_pressed_meanwhile(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """FM-08 and D-31: the embedding takes seconds; if Stop came meanwhile, go_on() says no and nothing is saved."""
+    assert memory.note_file(tmp_path / "unit3.txt", "text", UNIT3, use=fake, go_on=lambda: False) is None
+    assert file_rows() == []
 
 
 # ---------- Embeddings ----------

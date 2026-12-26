@@ -5,7 +5,16 @@ from pathlib import Path
 import pytest
 
 from agent import installed_apps, trash, uninstall_actions
-from servers import app_windows, browser_bridge, chrome_window, desktop_logic, keyboard
+from servers import (
+    app_windows,
+    browser_bridge,
+    chrome_window,
+    desktop_logic,
+    hands,
+    keyboard,
+    screen,
+    screen_logic,
+)
 from tests.fakes import install_fake_windows
 
 
@@ -90,6 +99,35 @@ def no_real_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_windows, "open_windows", refuse)
     for name in ("focused_spot", "browser_address", "foreground_window", "send_text", "press_enter"):
         monkeypatch.setattr(keyboard, name, refuse)  # never type on my keyboard or read my screen (D-47)
+
+
+@pytest.fixture(autouse=True)
+def no_real_voice_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never load the real voice-lock model (D-66): they pass a fake one (tests/unit/test_voice_lock.py).
+    Nor Kairo's natural voice (D-68, NV-14): for tests it is not downloaded, so a Speaker uses Windows' voice as
+    before, and opening the real model fails. Tests of the natural voice pass a fake one (tests/unit/test_kokoro.py)."""
+    from interfaces import kokoro, voice_lock
+
+    def refuse(*arguments: object) -> None:
+        raise AssertionError("A test tried to load a real voice model")
+
+    monkeypatch.setattr(voice_lock, "_open_model", refuse)
+    monkeypatch.setattr(kokoro, "_open_engine", refuse)
+    monkeypatch.setattr(kokoro, "model_files", lambda download=False, fetch=None: None)
+
+
+@pytest.fixture(autouse=True)
+def no_real_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never look at my real screen (D-65). Tests that need one give a fake (tests/unit/test_screen.py)."""
+    def refuse(*arguments: object, **options: object) -> None:
+        raise AssertionError(f"A test tried to look at the real screen with {arguments}")
+
+    for name in ("monitors", "grab", "windows_on_screen", "window_at", "elements", "screen_locked", "element_at",
+                 "chrome_profile"):
+        monkeypatch.setattr(screen, name, refuse)
+    for name in ("click", "wheel", "press"):  # Kairo's hands (D-67): no test moves my real mouse or presses keys
+        monkeypatch.setattr(hands, name, refuse)
+    screen_logic.forget_look()  # no test clicks from another test's look
 
 
 @pytest.fixture

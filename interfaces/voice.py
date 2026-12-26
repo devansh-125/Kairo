@@ -8,8 +8,9 @@ Layer 5 (interface). Everything stays on this laptop:
 - Speech to text: OpenAI's Whisper, running locally with faster-whisper. On the NVIDIA GPU:
   "large-v3-turbo", Hindi and English (D-43); without a GPU: "small.en" on the CPU.
   Downloaded once (see D-18). Text Whisper invents (in noise, or looping) is dropped.
-- Mouth: Windows' built-in voice turns the answer into sound inside a PowerShell
-  process (the text goes in through stdin, never the command line). Python plays
+- Mouth (D-68): Kokoro, an open voice model, makes the sound on this laptop's CPU (interfaces/kokoro.py), sentence
+  by sentence, in English or Hinglish with Hindi sounds (interfaces/pronounce.py). Without it: Windows' built-in
+  voice, inside a PowerShell process (the text goes in through stdin, never the command line). Python plays
   the sound itself, so Kairo knows exactly how loud it is talking at every moment.
 - Echo cancel (D-43): the mic also hears whatever the laptop plays (a video, music, Kairo itself).
   Kairo hears its own speakers from the inside (Windows "loopback") and WebRTC's echo canceller
@@ -17,7 +18,9 @@ Layer 5 (interface). Everything stays on this laptop:
 - Calls (D-19, D-21): while Kairo speaks, the mic hears Kairo too (its "echo").
   The recorder compares the mic with what Kairo is playing: echo is ignored and
   never sent to Whisper; if you talk clearly over it, Kairo stops ("barge-in").
-Download the model once:  uv run python -m interfaces.voice --download
+- Smart Turn (D-63) hears when you FINISHED a sentence, so a pause to think does not end your turn; and live
+  words: what you said so far is shown while you talk.
+Download the models once:  uv run python -m interfaces.voice --download  (Whisper, Smart Turn, the voice lock, Kokoro)
 Test the microphone:      uv run python -m interfaces.voice --test
 - "Wake up Kairo" (D-45, wake.py) uses the same ears on the laptop's built-in mic, and hands the call
   the sentence it heard (VoiceSession.hear).
@@ -40,11 +43,15 @@ import time
 import wave
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from agent import journal
 from agent.activity_log import log_event
+from interfaces.voice_lock import VoiceLock, from_the_speakers
 
 SAMPLE_RATE = 16_000            # Whisper wants 16,000 samples per second
 CHUNK_SECONDS = 0.1             # the mic is read in pieces of 0.1 s
@@ -76,6 +83,9 @@ MIN_REFERENCE = 0.02            # only learn while Kairo is really making sound
 PRE_ROLL_CHUNKS = 5             # when you interrupt, keep the 0.5 s before, so your first word is not cut
 ECHO_WORDS_SHARED = 0.6         # a transcript sharing 60% of its word pairs with Kairo's answer is echo
 QUEUE_CHUNKS = 20               # the open mic keeps at most 2 s waiting; older pieces are dropped
+PLAYED_HISTORY_CHUNKS = 150     # the voice lock (D-66): what the speakers played in the last 15 s, in memory only
+SHORT_PHRASE_WORDS = 6          # another voice's sentence this short may be "Kairo stop" or "no": was it the speakers?
+PLAYED_SLACK_SECONDS = 2.0      # the sentence ended a moment ago: look this much further back in the speakers' sound
 
 # Echo cancel against EVERYTHING the laptop plays (D-43, stage 2): a video, music, Kairo's own voice.
 ECHO_FRAME = 160                # WebRTC's echo canceller works on 10 ms frames
@@ -84,6 +94,15 @@ SPEAKER_BUFFER_FRAMES = 50      # at most 0.5 s of speaker sound waits to be use
 LOOPBACK_START_SECONDS = 3.0    # opening the speakers' loopback takes ~0.1 s; give up after this
 
 GPU_MODEL = "large-v3-turbo"    # on the NVIDIA GPU: multilingual, Hindi + English (D-43)
+# Hinglish (D-66): Oriserve's Whisper-Hindi2Hinglish-Apex (Apache 2.0), large-v3-turbo taught to write Hindi the
+# WhatsApp way ("ab youtube kholo"). Converted ONCE on this laptop from Oriserve's own files, at this exact version,
+# into faster-whisper's format (--download), and kept in %LOCALAPPDATA%\Kairo\models. HEAR_MODEL in config.py.
+HINGLISH = "hinglish"
+HINGLISH_REPO = "Oriserve/Whisper-Hindi2Hinglish-Apex"
+HINGLISH_REVISION = "f3214eed20b4e4d4144e739982d911f87b9cb223"
+HINGLISH_LANGUAGE = "en"        # its language token: "en" writes Hinglish in English letters; "hi" wrote garbage
+                                # in Devanagari on real Hindi recordings (DEVLOG 2026-12-26). No VOCABULARY_HINT for
+                                # it: with the English hint it looped ("Haan.Haan.Haan...").
 CPU_MODEL = "small.en"          # without a GPU: the old, smaller English model
 MODEL_NAME = CPU_MODEL          # (old name, kept for --download and the tests)
 GPU_START_SECONDS = 90          # a broken NVIDIA setup can hang: then the CPU model is used (DEVLOG 2026-11-30)
@@ -99,6 +118,20 @@ LOW_CONFIDENCE = -1.0           # average log-probability of the words
 MAX_COMPRESSION = 2.4
 LOOP_REPEATS = 3                # the same 2+ word phrase 3 times = a loop, not a person
 
+# Smart Turn (D-63): has the person FINISHED their sentence? An 8 MB open model (pipecat-ai, BSD-2) that hears
+# HOW a sentence ends (the voice going down, or hanging mid-thought), in 23 languages, Hindi too. Kairo asks it after
+# a short quiet; a sentence that sounds unfinished gets more time, so a pause to think no longer cuts you off.
+TURN_MODEL_REPO = "pipecat-ai/smart-turn-v3"
+TURN_MODEL_FILE = "smart-turn-v3.2-cpu.onnx"
+TURN_SECONDS = 8                    # it hears the last 8 s of the turn
+TURN_CHECK_SILENCE_SECONDS = 0.3    # ask it after this much quiet...
+TURN_LONGEST_SILENCE_SECONDS = 2.0  # ...and if it says "not finished", end anyway after this much quiet
+TURN_FINISHED = 0.5                 # its probability that the turn is finished
+
+# Live words (D-63): while you talk, what you have said so far is written every LIVE_WORDS_EVERY_SECONDS, quickly
+# (one guess instead of five), and shown on the call screen. The final text is still written the careful way.
+LIVE_WORDS_EVERY_SECONDS = 0.5
+
 # Silero VAD (D-43): a piece is speech when its speech probability reaches this.
 SPEECH_PROBABILITY = 0.5
 VAD_WINDOW = 512                # Silero judges 32 ms at a time
@@ -111,6 +144,12 @@ SPEAKING_RATE = 1  # -10 (slow) to 10 (fast)
 
 STOP_PHRASES = {"stop", "stop talking", "stop listening", "bye", "goodbye", "bye kairo", "bye bye", "exit",
                 "hang up", "end call", "that's all", "thats all", "thank you bye", "thanks bye", "never mind"}
+# During a send's countdown (D-64), a short "no" cancels it: English, Hinglish, and Hindi in its own letters.
+# Not "na": "bhej do na" means "please send it".
+CANCEL_WORDS = {"no", "nope", "nah", "cancel", "stop", "wait", "hold", "don't", "dont", "ruko", "ruk", "mat",
+                "nahi", "nahin", "nai"}
+CANCEL_WORDS_HINDI = ("नहीं", "नही", "रुको", "रुक", "मत", "कैंसल")
+CANCEL_MOST_WORDS = 4  # longer sentences are questions, not a "no"
 # What Whisper sometimes "hears" in near-silence. Never send these as questions.
 # ("bye" is NOT here: it is a real stop phrase. See DEVLOG.)
 HALLUCINATIONS = {"you", "thank you", "thanks for watching", ""}
@@ -242,6 +281,14 @@ def is_stop_phrase(text: str) -> bool:
     return _normalize(text) in STOP_PHRASES
 
 
+def is_cancel_phrase(text: str) -> bool:
+    """True for a short "no", "cancel", "ruko", "mat bhejo", "नहीं"... (D-64). Only asked during a countdown."""
+    if not 0 < len(text.split()) <= CANCEL_MOST_WORDS:
+        return False
+    return (any(word in CANCEL_WORDS for word in _normalize(text).split())
+            or any(word in text for word in CANCEL_WORDS_HINDI))
+
+
 def is_echo(heard: str, kairo_said: str) -> bool:
     """True if what the mic heard is mostly Kairo's own words (its voice leaked into the mic).
 
@@ -299,6 +346,70 @@ class SpeechGate:
 
             self._model = get_vad_model()
         return self._model
+
+
+def turn_features(audio: np.ndarray) -> np.ndarray:
+    """Sound to what Smart Turn reads, exactly as its own code makes it (checked against `transformers`, D-63):
+    the last 8 s (silence added in front if shorter), scaled to mean 0 and spread 1, then Whisper's 80-band
+    log-mel picture of it: shape (1, 80, 800)."""
+    size = TURN_SECONDS * SAMPLE_RATE
+    audio = audio.astype(np.float32)[-size:]
+    audio = np.pad(audio, (size - len(audio), 0))
+    audio = (audio - audio.mean()) / np.sqrt(audio.var() + 1e-7)
+    return _mel_maker()(audio.astype(np.float32), padding=0)[None].astype(np.float32)
+
+
+_MEL: list[Any] = []
+
+
+def _mel_maker() -> Any:
+    """faster-whisper's log-mel maker for 8 s pieces, made once (it ships with Whisper: no new library)."""
+    if not _MEL:
+        from faster_whisper.feature_extractor import FeatureExtractor
+
+        _MEL.append(FeatureExtractor(chunk_length=TURN_SECONDS))
+    return _MEL[0]
+
+
+class TurnJudge:
+    """Smart Turn v3 (D-63): the probability that you finished your turn, from the sound of it. ~30 ms on the CPU.
+
+    The model is downloaded once with `--download`, never silently. Without it, `ready` is False and the recorder
+    simply waits for the quiet, as before.
+    """
+
+    def __init__(self, session: Any = None) -> None:
+        self._session = session  # tests pass a fake
+        self._looked = session is not None
+
+    @property
+    def ready(self) -> bool:
+        if not self._looked:
+            self._looked = True
+            self._session = _open_turn_model()
+        return self._session is not None
+
+    def probability(self, audio: np.ndarray) -> float:
+        if not self.ready:
+            return 0.0
+        outputs = self._session.run(None, {"input_features": turn_features(audio)})
+        return float(np.asarray(outputs[0]).reshape(-1)[0])
+
+
+def _open_turn_model() -> Any:
+    """Smart Turn's model from the local cache, on the CPU, or None if it is not downloaded (logged once)."""
+    try:
+        from huggingface_hub import hf_hub_download
+
+        path = hf_hub_download(TURN_MODEL_REPO, TURN_MODEL_FILE, local_files_only=True)
+    except Exception:  # noqa: BLE001 - not downloaded (or no cache): Kairo waits for the quiet instead
+        log_event("voice", smart_turn="missing", fix="uv run python -m interfaces.voice --download")
+        return None
+    import onnxruntime
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 1  # it is small: one core, so Whisper keeps the others
+    return onnxruntime.InferenceSession(path, sess_options=options, providers=["CPUExecutionProvider"])
 
 
 # ---------- Ears: what the speakers play, and the echo canceller (D-43, stage 2) ----------
@@ -456,6 +567,7 @@ class Microphone:
         self.device = device  # None: Windows' default mic; "Wake up Kairo" passes the built-in one (D-45)
         self._speakers: SpeakerSound | None = None
         self._canceller: EchoCanceller | None = None
+        self._played: deque[np.ndarray] = deque(maxlen=PLAYED_HISTORY_CHUNKS)  # what the speakers played, per piece
 
     @property
     def is_open(self) -> bool:
@@ -465,6 +577,12 @@ class Microphone:
     def echo_cancelling(self) -> bool:
         """True while each piece is being cleaned (for the log and --test)."""
         return self._canceller is not None
+
+    def played(self, seconds: float) -> np.ndarray:
+        """What the speakers played during the last `seconds` (the same moments as the mic's pieces), so the voice
+        lock can tell a video from a person (D-66). Empty without echo cancel: then Kairo cannot tell."""
+        pieces = list(self._played)[-max(1, round(seconds / CHUNK_SECONDS)):]
+        return np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
 
     def chunks(self, stop_event: threading.Event) -> Iterator[np.ndarray]:
         """0.1 s pieces of what you say from now on, until `stop_event` is set."""
@@ -490,6 +608,7 @@ class Microphone:
                 self._stream = None
         self._stop_echo_cancel()
         self._drop_waiting()
+        self._played.clear()
 
     def _open(self) -> None:
         if self._stream is not None:
@@ -533,7 +652,9 @@ class Microphone:
         speakers, canceller = self._speakers, self._canceller  # close() may clear them meanwhile
         if speakers and canceller:
             try:
-                piece = canceller.clean(piece, speakers.take(len(piece) // ECHO_FRAME))
+                played = speakers.take(len(piece) // ECHO_FRAME)
+                piece = canceller.clean(piece, played)
+                self._played.append(played)
             except Exception as error:  # noqa: BLE001 - an error here would end the mic's stream: go on raw
                 self._echo_cancel_off(error)
         try:
@@ -611,13 +732,17 @@ class Recorder:
 
     `level` is the live loudness (0 to about 0.3), read by the call screen to animate the orb.
     `last_turn` has a few numbers about the last recording, for the activity log (D-21).
+    With a `turn` judge (Smart Turn, D-63), the turn ends after TURN_CHECK_SILENCE_SECONDS of quiet if it sounds
+    finished, else after TURN_LONGEST_SILENCE_SECONDS. `on_speech(audio so far)` is called every
+    LIVE_WORDS_EVERY_SECONDS while you talk (live words, D-63).
     """
 
     def __init__(self, chunk_source: Callable[[threading.Event], Iterator[np.ndarray]],
-                 gate: SpeechGate | None = None) -> None:
+                 gate: SpeechGate | None = None, turn: TurnJudge | None = None) -> None:
         self.chunk_source = chunk_source  # the Microphone, or fake audio in tests
         self.gate = gate                  # Silero VAD (D-43); without it, loudness alone decides
-        self.end_silence = QUICK_END_SILENCE_SECONDS if gate else END_SILENCE_SECONDS
+        self.turn = turn                  # Smart Turn (D-63); only with the gate (both judge a PERSON's voice)
+        self.on_speech: Callable[[np.ndarray], None] | None = None
         self.speech_level = 0.0           # this piece's loudness, or 0 when the gate says it is not a person
         self.level = 0.0
         self.noise_floor: float | None = None
@@ -679,8 +804,10 @@ class Recorder:
                 kept.append(chunk)
                 detector.threshold = self._normal_threshold()
                 state = detector.feed(self.speech_level)
-                if state == "done":
+                if state == "done" or (state == "speaking" and self._sounds_finished(detector, kept)):
                     break
+                if state == "speaking" and self.on_speech and detector.chunks % _chunks(LIVE_WORDS_EVERY_SECONDS) == 0:
+                    self.on_speech(np.concatenate(kept))
                 if state == "nothing":
                     return None
         finally:
@@ -690,6 +817,35 @@ class Recorder:
         if detector is None or not detector.heard_speech or not kept:
             return None
         return np.concatenate(kept)
+
+    @property
+    def end_silence(self) -> float:
+        """How much quiet ends a turn when nothing else decides: longer with Smart Turn, which ends it sooner
+        when it hears a finished sentence (D-63)."""
+        if self.gate is None:
+            return END_SILENCE_SECONDS
+        return TURN_LONGEST_SILENCE_SECONDS if self._judging() else QUICK_END_SILENCE_SECONDS
+
+    def _judging(self) -> bool:
+        return self.gate is not None and self.turn is not None and self.turn.ready
+
+    def _sounds_finished(self, detector: SpeechDetector, kept: list[np.ndarray]) -> bool:
+        """After exactly TURN_CHECK_SILENCE_SECONDS of quiet: does Smart Turn hear a finished sentence? A broken
+        model is switched off for good (logged), and the quiet decides again: listening never breaks."""
+        if detector.silent_chunks != _chunks(TURN_CHECK_SILENCE_SECONDS) or not self._judging():
+            return False
+        try:
+            chance = self.turn.probability(np.concatenate(kept))  # type: ignore[union-attr]
+        except Exception as error:  # noqa: BLE001 - a broken model must never break listening
+            log_event("voice", smart_turn="off", reason=type(error).__name__)
+            self.turn = None
+            detector.end_silence_chunks = _chunks(QUICK_END_SILENCE_SECONDS)
+            return False
+        self.last_turn["turn_chance"] = round(chance, 2)
+        if chance >= TURN_FINISHED:
+            self.last_turn["ended_by"] = "smart turn"
+            return True
+        return False
 
     def _hears_you_over_kairo(self, detector: SpeechDetector, reference: float) -> bool:
         """One 0.1 s piece while Kairo talks. True once you are clearly talking over Kairo."""
@@ -718,8 +874,9 @@ class Recorder:
 class Transcriber:
     """Whisper on this laptop. Loads the model the first time it is needed (a few seconds).
 
-    No model name: the best this laptop can run (D-43): large-v3-turbo (Hindi + English) on the NVIDIA GPU,
-    else small.en on the GPU, else small.en on the CPU. `device`, `model_name` and `last_ms` say what was used.
+    No model name: the best this laptop can run: HEAR_MODEL from config.py (the Hinglish model, D-66) on the NVIDIA
+    GPU, else large-v3-turbo (D-43), else small.en on the GPU, else small.en on the CPU. `device`, `model_name` and
+    `last_ms` say what was used.
     """
 
     def __init__(self, model_name: str | None = None) -> None:
@@ -730,17 +887,23 @@ class Transcriber:
         self.last_ms = 0
         self._model: Any = None
         self._lock = threading.Lock()
+        self._busy = threading.Lock()  # one Whisper pass at a time: live words step aside for the real text
 
     @property
     def multilingual(self) -> bool:
-        return bool(self.model_name) and not self.model_name.endswith(".en")
+        """Whisper guesses Hindi or English per sentence. Not for the Hinglish model: it always writes Hinglish."""
+        return bool(self.model_name) and not self.model_name.endswith(".en") and self.model_name != HINGLISH
+
+    @property
+    def language_token(self) -> str:
+        return HINGLISH_LANGUAGE if self.model_name == HINGLISH else "en"
 
     def load(self) -> None:
         """Load the model from the local cache. Never downloads silently."""
         with self._lock:
             if self._model is not None:
                 return
-            choices = [self.requested] if self.requested else [GPU_MODEL, CPU_MODEL]
+            choices = [self.requested] if self.requested else [*dict.fromkeys((_hear_model(), GPU_MODEL)), CPU_MODEL]
             downloaded = [(name, path) for name in choices if (path := _cached_model(name))]
             if not downloaded:
                 raise VoiceError(MODEL_MISSING)
@@ -756,12 +919,28 @@ class Transcriber:
         """Speech (16 kHz numbers) to text, without the pieces Whisper invented."""
         self.load()
         started = time.perf_counter()
-        options = {"beam_size": 5, "initial_prompt": hint, "condition_on_previous_text": False}
-        text, language = self._write(audio, self.multilingual, options)
-        if language not in SPOKEN_LANGUAGES:  # a wild guess (Welsh for a cough) is read again as English
-            text, language = self._write(audio, False, options)
+        options = {"beam_size": 5, "initial_prompt": self._hint(hint), "condition_on_previous_text": False}
+        with self._busy:
+            text, language = self._write(audio, self.multilingual, options)
+            if language not in SPOKEN_LANGUAGES:  # a wild guess (Welsh for a cough) is read again as English
+                text, language = self._write(audio, False, options)
         self.language, self.last_ms = language, round((time.perf_counter() - started) * 1000)
         return text
+
+    def quick(self, audio: np.ndarray) -> str:
+        """Live words (D-63): a fast first draft of what you said so far (one guess, not five). Only on the GPU,
+        only when Whisper is free: "" otherwise, so the real text is never kept waiting long."""
+        if self._model is None or self.device != "GPU" or not self._busy.acquire(blocking=False):
+            return ""
+        try:
+            options = {"beam_size": 1, "initial_prompt": self._hint(VOCABULARY_HINT), "condition_on_previous_text": False}
+            return self._write(audio, self.multilingual, options)[0]
+        finally:
+            self._busy.release()
+
+    def _hint(self, hint: str) -> str | None:
+        """Words that help Whisper spell Kairo's names, except for the Hinglish model (it loops with them)."""
+        return None if self.model_name == HINGLISH else hint
 
     def _write(self, audio: np.ndarray, detect: bool, options: dict[str, Any]) -> tuple[str, str]:
         """One pass of Whisper: the trustworthy text, and its language. With `detect`, the language
@@ -769,15 +948,41 @@ class Transcriber:
         engine = getattr(self._model, "model", None)
         if detect and engine is not None:
             engine.language = ""  # never the language of the sentence before
-        segments, info = self._model.transcribe(audio, language="en", multilingual=detect, **options)
+        segments, info = self._model.transcribe(audio, language=self.language_token, multilingual=detect, **options)
         text = " ".join(segment.text for segment in segments if is_trustworthy(segment)).strip()  # runs Whisper
         heard = getattr(engine, "language", "") if detect else ""
         return text, heard or info.language
 
 
+def _hear_model() -> str:
+    from config import HEAR_MODEL
+
+    return HEAR_MODEL
+
+
+def hinglish_folder() -> Path:
+    return journal.data_dir() / "models" / "whisper-hinglish-apex"
+
+
+def convert_hinglish() -> Path:
+    """Make the Hinglish model once (--download): Oriserve's files at HINGLISH_REVISION, converted by CTranslate2's own
+    converter into faster-whisper's format. The converter needs PyTorch, so it runs in a temporary tool environment
+    (uvx) that is NOT part of Kairo: Kairo itself never installs PyTorch."""
+    folder = hinglish_folder()
+    subprocess.run(["uvx", "--from", "ctranslate2==4.9.1", "--with", "transformers<5", "--with", "torch",
+                    "ct2-transformers-converter", "--model", HINGLISH_REPO, "--revision", HINGLISH_REVISION,
+                    "--output_dir", str(folder), "--quantization", "float16",
+                    "--copy_files", "tokenizer.json", "preprocessor_config.json"], check=True,
+                   env={**os.environ, "HF_HUB_DISABLE_XET": "1"})  # the newer "xet" download stalled at 0 MB here
+    return folder
+
+
 def _cached_model(name: str) -> str:
     """The model's folder if it is already downloaded, else ""."""
     from faster_whisper.utils import download_model
+
+    if name == HINGLISH:
+        return str(hinglish_folder()) if (hinglish_folder() / "model.bin").exists() else ""
 
     try:
         return download_model(name, local_files_only=True)
@@ -856,21 +1061,26 @@ def _hear_languages(model: Any) -> Any:
     return model
 
 
-# ---------- Mouth: Windows' voice makes the sound, Python plays it ----------
+# ---------- Mouth: Kokoro (or Windows' voice) makes the sound, Python plays it ----------
 
 
 class Speaker:
     """Kairo's voice. Playing the sound ourselves (not letting Windows play it) means
     `playback` always knows how loud Kairo is right now, and stopping is instant.
+    The natural voice (Kokoro, D-68) says an answer sentence by sentence: the next sentence is made while one plays,
+    so the first sound comes after one sentence, not the whole answer. Without it: Windows' voice, the whole answer.
     Never two voices at once: sentences wait their turn, in order, and a new one never cuts the one
     playing ("Let me check your battery." is finished before the answer, D-43). Only a filler
     ("One moment.") gives way at once when real words are ready. stop() ends the one playing AND
     every one waiting (talking over Kairo, hanging up, the kill switch).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, voice: Any = None) -> None:
         self.playback = Playback()
         self._process: subprocess.Popen[bytes] | None = None
+        self._voice = voice                     # the natural voice (D-68); None = decided on first use
+        self._voice_decided = voice is not None
+        self._deciding = threading.Lock()
         # One stop flag per thing said. A shared flag could be cleared by the next answer
         # before "One moment." noticed it, and then both would play at once.
         self._stopped = threading.Event()
@@ -894,9 +1104,9 @@ class Speaker:
         try:
             if stops != self._stops:  # stop() was pressed while this waited
                 return
-            audio, rate = self._synthesize(speakable(text))
-            if len(audio) and not stopped.is_set():
-                self._play(audio, rate, stopped)
+            for audio, rate in self._made_ahead(self._pieces(speakable(text)), stopped):
+                if len(audio) and not stopped.is_set():
+                    self._play(audio, rate, stopped)
         finally:
             with self._line:
                 self._filler_playing = False
@@ -910,7 +1120,67 @@ class Speaker:
         if self._process and self._process.poll() is None:
             self._process.kill()
 
-    def _synthesize(self, text: str) -> tuple[np.ndarray, int]:
+    def load(self) -> None:
+        """Load the natural voice now (a call does this in the background), so the first answer is quick."""
+        voice = self._natural()
+        if voice is not None:
+            try:
+                voice.load()
+            except Exception as error:  # noqa: BLE001 - a broken model file: Windows' voice, and say why in the log
+                self._give_up_natural(error)
+
+    def _natural(self) -> Any:
+        """The natural voice (VOICE in config.py), or None for Windows' voice. Decided once, on first use."""
+        with self._deciding:
+            if not self._voice_decided:
+                from interfaces import kokoro
+
+                self._voice = kokoro.natural_voice()
+                self._voice_decided = True
+            return self._voice
+
+    def _give_up_natural(self, error: Exception) -> None:
+        log_event("voice", natural_voice="failed", reason=f"{type(error).__name__}: {error}"[:200])
+        with self._deciding:
+            self._voice = None
+
+    def _pieces(self, text: str) -> list[str]:
+        """What _synthesize makes one at a time: Kokoro's symbols per sentence, or the whole text for Windows."""
+        voice = self._natural()
+        if voice is None:
+            return [text]
+        try:
+            return voice.pieces(text)
+        except Exception as error:  # noqa: BLE001 - the model did not load: Windows' voice says it
+            self._give_up_natural(error)
+            return [text]
+
+    def _made_ahead(self, pieces: list[str], stopped: threading.Event) -> Iterator[tuple[np.ndarray, int]]:
+        """Each piece's sound, in order. The next piece is made while this one plays (D-68)."""
+        if not pieces:
+            return
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="kairo-voice") as maker:
+            coming = maker.submit(self._synthesize, pieces[0])
+            for following in [*pieces[1:], None]:
+                sound = coming.result()
+                if stopped.is_set():
+                    return
+                if following is not None:
+                    coming = maker.submit(self._synthesize, following)
+                yield sound
+
+    def _synthesize(self, piece: str) -> tuple[np.ndarray, int]:
+        """One piece's sound: the natural voice from Kokoro's symbols, or Windows' voice from text."""
+        voice = self._natural()
+        if voice is None:
+            return self._windows_voice(piece)
+        try:
+            return voice.sound(piece)
+        except Exception as error:  # noqa: BLE001 - this piece is skipped (its symbols are not text for Windows)
+            log_event("voice", natural_voice="piece failed", reason=type(error).__name__)
+            return np.zeros(0, dtype=np.float32), 0
+
+    def _windows_voice(self, text: str) -> tuple[np.ndarray, int]:
         """Text to sound, made by Windows' voice in a separate PowerShell process."""
         self._process = subprocess.Popen(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", speak_script()],
@@ -954,23 +1224,38 @@ class Speaker:
 # ---------- A voice session: listen, speak, or both at once (a call) ----------
 
 
+def default_voice_lock() -> Any:
+    """The voice lock (D-66), unless VOICE_LOCK in config.py turns it off. Without a voiceprint it lets every voice
+    through, as before."""
+    from config import VOICE_LOCK
+
+    return VoiceLock() if VOICE_LOCK else None
+
+
 class VoiceSession:
     """Runs listening and speaking in background threads and reports through a queue.
 
     Events: ("status", "loading" | "ready" | "listening" | "transcribing" | "speaking"),
-    ("heard", text), ("nothing", ""), ("error", message).
+    ("partial", words so far) while you talk (D-63), ("heard", text), ("nothing", ""), ("error", message), and
+    ("someone", text): a person in the room who is not me (the voice lock, D-66), who may only stop or cancel.
+    A voice from the laptop's own speakers (a video) is never reported.
     """
 
     def __init__(self, recorder: Any = None, transcriber: Any = None, speaker: Any = None,
-                 microphone: Any = None) -> None:
+                 microphone: Any = None, voice_lock: Any = None) -> None:
         self.microphone = microphone or Microphone()
-        self.recorder = recorder or Recorder(self.microphone.chunks, gate=SpeechGate())
+        self.recorder = recorder or Recorder(self.microphone.chunks, gate=SpeechGate(), turn=TurnJudge())
         self.transcriber = transcriber or Transcriber()
         self.speaker = speaker or Speaker()
+        self.voice_lock = voice_lock if voice_lock is not None else default_voice_lock()
         self.events: queue.Queue[tuple[str, str]] = queue.Queue()
         self.stop_event = threading.Event()
         self.last_spoken = ""  # what Kairo said last, to recognize its own echo
         self._said_while_thinking = ""  # "Let me check..." before the answer: its echo is Kairo's too
+        self._turn = 0                  # which turn is being recorded: late live words of an old turn are dropped
+        self._writing_live = threading.Lock()
+        if hasattr(self.recorder, "on_speech"):
+            self.recorder.on_speech = self._live_words
 
     @property
     def level(self) -> float:
@@ -991,6 +1276,13 @@ class VoiceSession:
         session's Whisper, keep only what `keep` returns (the words after the phrase), and report it like a turn."""
         self.stop_event.clear()
         self._start(self._hear_worker, audio, keep)
+
+    def answer(self, text: str) -> None:
+        """Call mode (D-63): say the answer. The call is already listening (it never stops while Kairo works), and
+        that listening knows when Kairo talks: its echo is not you, and talking over it stops it."""
+        self.last_spoken = f"{self._said_while_thinking} {speakable(text)}".strip()
+        self._said_while_thinking = ""
+        self._start(self._say_worker, text)
 
     def speak_then_listen(self, text: str) -> None:
         """Call mode: speak the answer while listening; talking over Kairo interrupts it."""
@@ -1024,13 +1316,19 @@ class VoiceSession:
         try:
             self.events.put(("status", "loading"))
             self.transcriber.load()
+            if hasattr(self.speaker, "load"):
+                self.speaker.load()  # Kokoro too (D-68), so the first answer is not 3 s late
             self.events.put(("status", "ready"))
         except VoiceError as error:
             self.events.put(("error", str(error)))
 
     def _listen_worker(self, keep_mic_open: bool = False) -> None:
         self.events.put(("status", "listening"))
-        self._record_and_transcribe(keep_mic_open=keep_mic_open)
+        if keep_mic_open:  # a call: Kairo may start talking while you are heard (D-63), so watch its voice
+            self._record_and_transcribe(playback=getattr(self.speaker, "playback", None),
+                                        on_barge_in=getattr(self.speaker, "stop", None), keep_mic_open=True)
+        else:
+            self._record_and_transcribe()
 
     def _hear_worker(self, audio: np.ndarray, keep: Callable[[str], str]) -> None:
         self.events.put(("status", "transcribing"))
@@ -1061,10 +1359,34 @@ class VoiceSession:
                                     on_barge_in=self.speaker.stop,  # you started talking: Kairo goes quiet
                                     keep_mic_open=True)
 
+    def _live_words(self, audio: np.ndarray) -> None:
+        """Called by the recorder while you talk: write the words so far in the background, at most one at a time
+        (if one is still being written, this one is skipped), and report them unless the turn ended meanwhile."""
+        if not self._writing_live.acquire(blocking=False):
+            return
+        turn = self._turn
+
+        def write() -> None:
+            try:
+                words = clean_transcript(self.transcriber.quick(audio)) if hasattr(self.transcriber, "quick") else ""
+                if words and self._not_me(audio):  # another voice's live words are never shown or acted on (D-66)
+                    return
+                if words and turn == self._turn and not self.stop_event.is_set():
+                    self.events.put(("partial", words))
+            except Exception as error:  # noqa: BLE001 - a draft is never worth breaking the call for
+                log_event("voice", live_words="skipped", reason=type(error).__name__)
+            finally:
+                self._writing_live.release()
+
+        self._start(write)
+
     def _record_and_transcribe(self, playback: Any = None, on_barge_in: Callable[[], None] | None = None,
                                keep_mic_open: bool = False) -> None:
         try:
-            audio = self._record(playback, on_barge_in, keep_mic_open)
+            try:
+                audio = self._record(playback, on_barge_in, keep_mic_open)
+            finally:
+                self._turn += 1  # the turn is over: its live words are old now
             if not keep_mic_open:
                 self.microphone.close()
             if audio is None or self.stop_event.is_set():
@@ -1079,10 +1401,10 @@ class VoiceSession:
                             model=getattr(self.transcriber, "model_name", ""),
                             device=getattr(self.transcriber, "device", ""),
                             echo_cancel=getattr(self.microphone, "echo_cancelling", False))
-            if text and is_echo(text, self.last_spoken):
+            if text and is_echo(text, f"{self.last_spoken} {self._said_while_thinking}"):
                 self._report("echo")  # the mic heard Kairo's own words: never send them as a question
             elif text:
-                self._report("heard", text)
+                self._report(self._who(audio, text), text)
             else:
                 self._report("nothing")
         except VoiceError as error:
@@ -1104,9 +1426,36 @@ class VoiceSession:
                     return None
         return None
 
+    def _who(self, audio: np.ndarray, text: str) -> str:
+        """Who said it (the voice lock, D-66): "heard" = me (or no voiceprint yet: no lock, as before);
+        "someone" = another person in the room, who may only stop or cancel; "speakers" = a video on the laptop's
+        own speakers said it (only checked for short sentences, the only ones another voice may use)."""
+        lock = self.voice_lock
+        try:
+            mine = lock.is_me(audio) if lock is not None else None
+        except Exception as error:  # noqa: BLE001 - no model: say so, and never take an unchecked voice as mine
+            self.events.put(("error", f"The voice lock could not check this voice ({error})."))
+            return "unchecked"
+        if mine is None or mine:
+            return "heard"
+        if len(text.split()) > SHORT_PHRASE_WORDS:
+            return "someone"
+        played = getattr(self.microphone, "played", None)
+        if played is not None and from_the_speakers(text, played(len(audio) / SAMPLE_RATE + PLAYED_SLACK_SECONDS),
+                                                    self.transcriber.transcribe):
+            return "speakers"
+        return "someone"
+
+    def _not_me(self, audio: np.ndarray) -> bool:
+        """Live words: True when the voice lock is sure this is not my voice."""
+        try:
+            return self.voice_lock is not None and self.voice_lock.is_me(audio) is False
+        except Exception:  # noqa: BLE001 - cannot check: not shown (the final sentence says why)
+            return True
+
     def _report(self, result: str, text: str = "") -> None:
-        """Tell the chat what happened, and log a line when it helps tune the call (numbers only)."""
-        self.events.put(("heard", text) if result == "heard" else ("nothing", ""))
+        """Tell the chat what happened, and log a line when it helps tune the call (numbers only, never words)."""
+        self.events.put((result, text) if result in ("heard", "someone") else ("nothing", ""))
         turn = getattr(self.recorder, "last_turn", {})
         if result != "nothing" or turn.get("kairo_talked"):
             log_event("voice", result=result, **turn)
@@ -1117,25 +1466,89 @@ class VoiceSession:
 
 
 def main() -> None:
-    """`--download`: get the Whisper model once. `--test`: say something and see the text."""
+    """`--download`: get the models once. `--test`: say something and see the text. `--enroll`: make my voiceprint
+    for the voice lock (D-66). `--forget-voice`: delete it."""
     if "--download" in sys.argv:
-        from faster_whisper.utils import download_model
-
-        for name in (GPU_MODEL, CPU_MODEL):
-            print(f"Downloading {name} from Hugging Face (one time)...")
-            print("Saved to:", download_model(name))
+        _download()
+    elif "--enroll" in sys.argv:
+        _enroll()
+    elif "--forget-voice" in sys.argv:
+        print("Your voiceprint was deleted." if VoiceLock().forget() else "There was no voiceprint.")
     elif "--test" in sys.argv:
-        transcriber = Transcriber()
-        transcriber.load()
-        print(f"{transcriber.model_name} loaded on the {transcriber.device}. Say something...")
-        microphone = Microphone()
-        try:
-            audio = Recorder(microphone.chunks, gate=SpeechGate()).record_until_silence(threading.Event())
-            echo_cancel = "on" if microphone.echo_cancelling else "off (see the activity log for why)"
-        finally:
-            microphone.close()
-        text = "(nothing)" if audio is None else clean_transcript(transcriber.transcribe(audio))
-        print(f"Heard ({transcriber.language}, {transcriber.last_ms} ms, echo cancel {echo_cancel}):", text)
+        _test()
+
+
+def _download() -> None:
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")  # the newer "xet" download stalled at 0 MB here
+    from faster_whisper.utils import download_model
+    from huggingface_hub import hf_hub_download
+
+    from interfaces import kokoro
+    from interfaces.voice_lock import model_path
+
+    for name in ("large-v3-turbo", CPU_MODEL):
+        print(f"Downloading {name} from Hugging Face (one time)...")
+        print("Saved to:", download_model(name))
+    print("Downloading Smart Turn (8 MB, hears when you finished a sentence, D-63)...")
+    print("Saved to:", hf_hub_download(TURN_MODEL_REPO, TURN_MODEL_FILE))
+    print("Downloading the voice lock's model (28 MB, knows your voice, D-66)...")
+    print("Saved to:", model_path(download=True))
+    print("Downloading Kairo's natural voice (Kokoro, 350 MB, D-68)...")
+    files = kokoro.model_files(download=True) or {}
+    print("Saved to:", Path(files.get("model.onnx", "")).parent)
+    if not _cached_model(HINGLISH):
+        print("Making the Hinglish model (one time, ~1.6 GB download and a few minutes, D-66)...")
+        print("Saved to:", convert_hinglish())
+
+
+def _test() -> None:
+    transcriber = Transcriber()
+    transcriber.load()
+    lock = default_voice_lock()
+    print(f"{transcriber.model_name} loaded on the {transcriber.device}. Say something...")
+    microphone = Microphone()
+    try:
+        recorder = Recorder(microphone.chunks, gate=SpeechGate(), turn=TurnJudge())
+        audio = recorder.record_until_silence(threading.Event())
+        echo_cancel = "on" if microphone.echo_cancelling else "off (see the activity log for why)"
+    finally:
+        microphone.close()
+    text = "(nothing)" if audio is None else clean_transcript(transcriber.transcribe(audio))
+    ended = recorder.last_turn.get("ended_by", "the quiet")
+    print(f"Heard ({transcriber.language}, {transcriber.last_ms} ms, echo cancel {echo_cancel}, "
+          f"ended by {ended}):", text)
+    if audio is not None and lock is not None and lock.enrolled:
+        print(f"Voice lock: {'you' if lock.is_me(audio) else 'NOT you'} (match {lock.similarity(audio):.2f})")
+
+
+def _enroll() -> None:
+    """Read the sentences aloud; Kairo makes my voiceprint from them, then lets me test it."""
+    from interfaces.voice_lock import ENROLL_SENTENCES, VoiceLockError
+
+    lock = VoiceLock()
+    print("The voice lock learns your voice from 5 sentences. Read each one in your normal voice, in a quiet room.\n")
+    sentences = [_record_one(f"{number}/{len(ENROLL_SENTENCES)}  Read:  {sentence}")
+                 for number, sentence in enumerate(ENROLL_SENTENCES, start=1)]
+    try:
+        fits = lock.enroll([sound for sound in sentences if sound is not None])
+    except VoiceLockError as error:
+        print(f"\nNot saved: {error}")
+        return
+    print(f"\nSaved. Each sentence fits your voiceprint: {', '.join(f'{fit:.2f}' for fit in fits)}")
+    print("Now test it: say anything (3 times). Ask someone else to try too.")
+    for _ in range(3):
+        sound = _record_one("Say something...")
+        if sound is not None:
+            print(f"   {'You' if lock.is_me(sound) else 'NOT you'} (match {lock.similarity(sound):.2f})")
+
+
+def _record_one(prompt: str) -> np.ndarray | None:
+    print(prompt)
+    microphone = Microphone()
+    try:
+        return Recorder(microphone.chunks, gate=SpeechGate(), turn=TurnJudge()).record_until_silence(threading.Event())
+    finally:
+        microphone.close()
 
 
 if __name__ == "__main__":

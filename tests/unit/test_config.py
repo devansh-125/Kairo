@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 
 import config
-from config import ALLOWED_ROOTS, PROJECT_ROOT, SANDBOX, WRITE_ROOTS
+from config import ALLOWED_ROOTS, APPROVAL_ROOTS, PROJECT_ROOT, SANDBOX
 from servers.path_safety import PathNotAllowedError, check_path
 
 
 def test_allowed_roots_are_absolute() -> None:
     """Every allowed folder is a full path, so it never depends on where Kairo starts."""
-    for root in ALLOWED_ROOTS + WRITE_ROOTS:
+    for root in ALLOWED_ROOTS + APPROVAL_ROOTS:
         assert root.is_absolute(), f"Not an absolute path: {root}"
 
 
@@ -26,10 +26,15 @@ def test_relative_paths_start_in_the_sandbox() -> None:
     assert ALLOWED_ROOTS[0] == SANDBOX
 
 
-def test_kairo_may_change_the_sandbox_and_my_desktop() -> None:
-    """D-26: the undo journal, activity log and approvals exist, so WRITE may reach my Desktop.
-    The sandbox stays first, so relative paths still mean the sandbox (D-13)."""
-    assert WRITE_ROOTS == [SANDBOX, Path.home() / "Desktop"]
+def test_kairo_may_change_what_it_may_read_and_the_sandbox_comes_first() -> None:
+    """D-64: moves happen at once anywhere READ can look (journaled, undoable). The sandbox stays first, so
+    relative paths still mean the sandbox (D-13)."""
+    assert APPROVAL_ROOTS[0] == SANDBOX
+
+
+def test_sending_waits_a_short_countdown() -> None:
+    """D-64: long enough to say "no", short enough to feel instant."""
+    assert 2 <= config.COUNTDOWN_SECONDS <= 5
 
 
 def test_delete_reaches_what_read_reaches() -> None:
@@ -43,7 +48,7 @@ def test_kairo_and_my_main_folders_stay_protected() -> None:
     from agent.trash import TrashError, delete
 
     with pytest.raises(PathNotAllowedError, match="part of Kairo itself"):
-        check_path(str(PROJECT_ROOT / "config.py"), WRITE_ROOTS)
+        check_path(str(PROJECT_ROOT / "config.py"), APPROVAL_ROOTS)
     with pytest.raises(PathNotAllowedError, match="part of Kairo itself"):
         delete(str(PROJECT_ROOT), dry_run=True)
     with pytest.raises(TrashError, match="holds part of Kairo"):

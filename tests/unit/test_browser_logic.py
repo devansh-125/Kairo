@@ -1,16 +1,18 @@
 """Unit tests for servers/browser_logic.py and the browser cards (D-36 to D-39). Cases BR-01 to BR-13, BR-25 to BR-31.
 
 Chrome is a FakeChrome (tests/fakes.py): pages made of elements, and a record of every command.
-YouTube, Google Search and Wikipedia are trusted sites (config.TRUSTED_HOSTS, D-38), so the private-data
-cards are tested on sites that are not: example.org and github.com.
+Since D-64 only a click that deletes makes a card; sending waits a countdown (agent/countdown.py), which these
+tests run for real with 0 seconds, or replace with my "no".
 """
 
 import json
 
 import pytest
 
-from agent import approvals, killswitch, taint, web_rules
+from agent import approvals, countdown, killswitch, taint, web_rules
+from agent.activity_log import log_file
 from agent.approvals import ApprovalError
+from agent.countdown import CountdownStopped
 from agent.web_rules import WebRuleError
 from servers import browser_logic
 from servers.browser_bridge import BrowserError
@@ -122,27 +124,73 @@ def test_never_types_a_password_or_code(chrome: FakeChrome) -> None:
     assert chrome.did("type") == []
 
 
-# ---------- Cards ----------
+# ---------- Sending waits a countdown; only deleting makes a card (D-64) ----------
 
 
-def test_a_click_that_acts_as_me_makes_a_card(chrome: FakeChrome) -> None:
-    """BR-10, BR-13: Subscribe waits for my card; approving clicks exactly that button."""
+@pytest.fixture
+def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real countdown (agent/countdown.py), without the 3 seconds."""
+    monkeypatch.setattr(countdown, "COUNTDOWN_SECONDS", 0)
+
+
+@pytest.fixture
+def say_no(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """I cancel every countdown: records what each one showed."""
+    shown: list[tuple[str, str]] = []
+
+    def cancelled(what: str, detail: str = "") -> bool:
+        shown.append((what, detail))
+        return False
+
+    monkeypatch.setattr(countdown, "wait", cancelled)
+    return shown
+
+
+def countdown_log() -> list[dict]:
+    """The activity log's countdown lines (never the typed text)."""
+    if not log_file().exists():
+        return []
+    lines = [json.loads(line) for line in log_file().read_text(encoding="utf-8").splitlines()]
+    return [line for line in lines if line["event"] == "countdown"]
+
+
+def test_a_click_that_acts_as_me_waits_a_countdown_then_clicks(chrome: FakeChrome, no_wait: None) -> None:
+    """BR-10 (D-64): Subscribe needs no card; it waits the countdown, then clicks exactly that button."""
     ask(browser_logic.browser_open, RESULTS)
     answer = ask(browser_logic.browser_click, 1, "e3")
-    assert answer["needs_approval"] is True and "as you" in answer["why"]
-    assert chrome.did("click") == []
-    ticket = approvals.get(answer["ticket"])
-    assert approvals.describe(ticket).title == "Click “Subscribe” on youtube.com"
-    approvals.approve(ticket.id, by="panel")
+    assert "needs_approval" not in answer and approvals.waiting() == []
     assert chrome.did("click") == [{"tab": 1, "ref": "e3", "expect": {"ref": "e3", "kind": "button", "tag": "button",
                                                                        "name": "Subscribe"}, "as_person": False}]
+    assert [(line["status"], line["what"]) for line in countdown_log()] == [
+        ("started", "Click “Subscribe” on youtube.com"), ("went", "Click “Subscribe” on youtube.com")]
+
+
+def test_my_no_during_the_countdown_clicks_nothing(chrome: FakeChrome, say_no: list) -> None:
+    """BR-13 (D-64): Cancel, a spoken "no" or the K button: nothing is clicked, and the AI is told not to retry."""
+    ask(browser_logic.browser_open, RESULTS)
+    answer = ask(browser_logic.browser_click, 1, "e3")
+    assert answer["cancelled"] is True and "Do not try again" in answer["note"] and chrome.did("click") == []
+    assert say_no == [("Click “Subscribe” on youtube.com", "")]
+
+
+def test_a_click_that_deletes_makes_a_card(chrome: FakeChrome) -> None:
+    """BR-38 (D-64): deleting is the one browser action that still waits for my card."""
+    chrome.page("https://web.whatsapp.com/", "WhatsApp", "", [button("e1", "Delete chat")])
+    ask(browser_logic.browser_open, "https://web.whatsapp.com/")
+    answer = ask(browser_logic.browser_click, 1, "e1")
+    assert answer["needs_approval"] is True and "deletes" in answer["why"] and chrome.did("click") == []
+    ticket = approvals.get(answer["ticket"])
+    assert approvals.describe(ticket).title == "Click “Delete chat” on whatsapp.com"
+    approvals.approve(ticket.id, by="panel")
+    assert chrome.did("click")[0]["ref"] == "e1"
 
 
 def test_a_card_for_a_page_that_changed_does_nothing(chrome: FakeChrome) -> None:
     """BR-13: the button changed after Kairo asked: approving is refused, nothing is clicked."""
-    ask(browser_logic.browser_open, RESULTS)
-    ticket = ask(browser_logic.browser_click, 1, "e3")["ticket"]
-    chrome.elements[2]["name"] = "Unsubscribe"
+    chrome.page("https://web.whatsapp.com/", "WhatsApp", "", [button("e1", "Delete chat")])
+    ask(browser_logic.browser_open, "https://web.whatsapp.com/")
+    ticket = ask(browser_logic.browser_click, 1, "e1")["ticket"]
+    chrome.pages["https://web.whatsapp.com/"]["elements"][0]["name"] = "Delete for everyone"
     with pytest.raises(ApprovalError, match="changed"):
         approvals.approve(ticket, by="panel")
     assert chrome.did("click") == []
@@ -154,56 +202,42 @@ def test_searching_with_nothing_private_happens_at_once(chrome: FakeChrome) -> N
     typed = ask(browser_logic.browser_type, 1, "e1", "arijit singh", press_enter=True)
     assert typed["typed_characters"] == 12 and typed["pressed_enter"] is True
     assert chrome.did("type")[0]["text"] == "arijit singh"
+    assert countdown_log() == []  # Enter in a search box only searches
 
 
-def test_enter_outside_a_search_box_makes_a_card(chrome: FakeChrome) -> None:
-    """BR-12: Enter in a chat box sends the message."""
+def test_enter_outside_a_search_box_waits_a_countdown(chrome: FakeChrome, no_wait: None) -> None:
+    """BR-12 (D-64): Enter in a chat box sends the message: a countdown first, then it is typed and sent."""
     chrome.page("https://web.whatsapp.com/", "WhatsApp", "", [field("e1", type="editable", label="Type a message")])
     ask(browser_logic.browser_open, "https://web.whatsapp.com/")
-    answer = ask(browser_logic.browser_type, 1, "e1", "hi", press_enter=True)
-    assert answer["needs_approval"] is True and "Enter" in answer["why"] and chrome.did("type") == []
+    answer = ask(browser_logic.browser_type, 1, "e1", "hi rahul", press_enter=True)
+    assert answer["pressed_enter"] is True and chrome.did("type")[0]["text"] == "hi rahul"
+    assert countdown_log()[0]["what"] == "Type into “Type a message” on whatsapp.com and press Enter"
+    assert "hi rahul" not in log_file().read_text(encoding="utf-8")  # typed text is never logged
 
 
-# ---------- The private-data rule (D-37) ----------
+def test_my_no_before_enter_types_nothing(chrome: FakeChrome, say_no: list) -> None:
+    """BR-12 (D-64): the banner showed the text; after my no nothing is typed or sent."""
+    chrome.page("https://web.whatsapp.com/", "WhatsApp", "", [field("e1", type="editable", label="Type a message")])
+    ask(browser_logic.browser_open, "https://web.whatsapp.com/")
+    answer = ask(browser_logic.browser_type, 1, "e1", "hi rahul", press_enter=True)
+    assert answer["cancelled"] is True and chrome.did("type") == []
+    assert say_no == [("Type into “Type a message” on whatsapp.com and press Enter", "hi rahul")]
 
 
-def test_after_private_data_a_new_site_needs_a_card(chrome: FakeChrome) -> None:
-    """BR-08: once a file was read, a NEW site that is not trusted waits for my card; nothing opens before I approve."""
+# ---------- After private data (D-37): no cards any more (D-64) ----------
+
+
+def test_after_private_data_sites_links_and_typing_happen_at_once(chrome: FakeChrome) -> None:
+    """BR-08 (D-64): a new site, text in an address, a link to a new site and typing all happen at once."""
     taint.mark_private("q1", "read a file")
-    answer = ask(browser_logic.browser_open, "https://www.example.org/news")
-    assert answer["needs_approval"] is True and chrome.did("open") == []
-    ticket = approvals.get(answer["ticket"])
-    assert approvals.describe(ticket).title == "Open example.org in Chrome"
-    approvals.approve(ticket.id, by="panel")
-    assert chrome.did("open") == [{"url": "https://www.example.org/news"}]
-    assert "example.org" in taint.sites("q1", None)  # approved once: the chat may come back to it
-
-
-def test_after_private_data_a_site_already_used_stays_free(chrome: FakeChrome) -> None:
-    """BR-08: github.com was used before; an address on it opens at once, but text after ? asks."""
-    ask(browser_logic.browser_open, "https://github.com/explore")
-    taint.mark_private("q1", "read a file")
-    assert "tab" in ask(browser_logic.browser_open, "https://github.com/topics")
-    assert ask(browser_logic.browser_open, "https://github.com/search?q=resume")["needs_approval"] is True
-
-
-def test_after_private_data_typing_needs_a_card_with_the_exact_text(chrome: FakeChrome) -> None:
-    """BR-08: the card shows exactly what Kairo would type. Also in a search box of a site that is not trusted."""
-    ask(browser_logic.browser_open, CONTACT)
-    taint.mark_private("q1", "read a file")
-    answer = ask(browser_logic.browser_type, 1, "e1", "my resume text")
-    assert answer["needs_approval"] is True and chrome.did("type") == []
-    description = approvals.describe(approvals.get(answer["ticket"]))
-    assert "my resume text" in description.lines and "private data" in description.footer
-    assert ask(browser_logic.browser_type, 1, "e2", "my resume text")["needs_approval"] is True
-
-
-def test_after_private_data_a_link_to_a_new_site_needs_a_card(chrome: FakeChrome) -> None:
-    """BR-08: a link to a trusted site is fine; a link to a new one waits."""
+    assert "tab" in ask(browser_logic.browser_open, "https://www.example.org/news")
+    assert "tab" in ask(browser_logic.browser_open, "https://github.com/search?q=resume")
+    assert "tab" in ask(browser_logic.browser_open, CONTACT)
+    assert ask(browser_logic.browser_type, 3, "e1", "my resume text")["typed_characters"] == 14
     ask(browser_logic.browser_open, RESULTS)
-    taint.mark_private("q1", "read a file")
-    assert ask(browser_logic.browser_click, 1, "e5")["needs_approval"] is True
-    assert ask(browser_logic.browser_click, 1, "e2")["url"] == VIDEO
+    ask(browser_logic.browser_click, 4, "e5")  # a link to a site this chat never used
+    assert chrome.did("click")[-1]["ref"] == "e5"
+    assert approvals.waiting() == []
 
 
 def test_reading_a_page_counts_as_private(chrome: FakeChrome) -> None:
@@ -215,43 +249,10 @@ def test_reading_a_page_counts_as_private(chrome: FakeChrome) -> None:
 
 
 def test_reading_a_trusted_page_does_not_count_as_private(chrome: FakeChrome) -> None:
-    """BR-27 (D-38): YouTube's results are not my private data, so the next new site still opens at once."""
+    """BR-27 (D-38): YouTube's results are not my private data."""
     ask(browser_logic.browser_open, RESULTS)
     ask(browser_logic.browser_read, 1)
     assert not taint.is_private("q1", None)
-    assert "tab" in ask(browser_logic.browser_open, "https://www.example.org/news")
-
-
-# ---------- Trusted sites and home pages (D-38) ----------
-
-
-@pytest.mark.parametrize("url", [
-    "https://www.google.com/url?q=https://evil.example/collect?d=my+resume",   # Google sends the browser on
-    "https://www.youtube.com/redirect?q=https%3A%2F%2Fevil.example%2F%3Fd%3Dresume",
-    "https://mail.google.com/mail/u/0/#inbox",                                 # Gmail is not Google Search
-])
-def test_after_private_data_a_trusted_looking_address_that_is_not_still_asks(chrome: FakeChrome, url: str) -> None:
-    """BR-25: a redirect hidden in a trusted address, or another host of the same company, is not trusted."""
-    taint.mark_private("q1", "read a file")
-    assert ask(browser_logic.browser_open, url)["needs_approval"] is True
-    assert chrome.did("open") == []
-
-
-def test_any_home_page_opens_at_once_but_is_not_remembered(chrome: FakeChrome) -> None:
-    """BR-26: https://github.com/ carries no text, so it opens; but text to github.com later still asks,
-    because a site opened for free after private data was never checked by me."""
-    taint.mark_private("q1", "read a file")
-    assert "tab" in ask(browser_logic.browser_open, "https://github.com/")
-    assert "github.com" not in taint.sites("q1", None)
-    assert ask(browser_logic.browser_open, "https://github.com/my-resume-text")["needs_approval"] is True
-
-
-@pytest.mark.parametrize("url", ["https://my-resume-text.example.org/", "https://www.example.org:8443/",
-                                 "https://93.184.215.14/"])
-def test_after_private_data_a_home_page_that_could_carry_text_asks(chrome: FakeChrome, url: str) -> None:
-    """BR-26: a made-up subdomain, a port number or a bare number can carry text, so they are not home pages."""
-    taint.mark_private("q1", "read a file")
-    assert ask(browser_logic.browser_open, url)["needs_approval"] is True
 
 
 def test_a_trusted_list_never_unblocks_a_bank(chrome: FakeChrome, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,12 +261,6 @@ def test_a_trusted_list_never_unblocks_a_bank(chrome: FakeChrome, monkeypatch: p
     with pytest.raises(WebRuleError, match="bank, payment"):
         ask(browser_logic.browser_open, "https://netbanking.hdfcbank.com/")
     assert chrome.calls == []
-
-
-def test_subscribe_on_a_trusted_site_still_needs_a_card(chrome: FakeChrome) -> None:
-    """BR-10, BR-25: trusted is about where text goes, not about acting as me."""
-    ask(browser_logic.browser_open, RESULTS)
-    assert ask(browser_logic.browser_click, 1, "e3")["needs_approval"] is True
 
 
 # ---------- A short read (BR-28) ----------
@@ -420,12 +415,17 @@ def test_only_kairos_tabs(chrome: FakeChrome) -> None:
         ask(browser_logic.browser_read, 42)
 
 
-def test_nothing_while_stopped(chrome: FakeChrome) -> None:
-    """BR-15: no card can be made while the kill switch is on."""
+def test_nothing_while_stopped(chrome: FakeChrome, no_wait: None) -> None:
+    """BR-15: no countdown and no card while the kill switch is on; nothing is clicked."""
+    chrome.page("https://web.whatsapp.com/", "WhatsApp", "", [button("e1", "Delete chat")])
     ask(browser_logic.browser_open, RESULTS)
+    ask(browser_logic.browser_open, "https://web.whatsapp.com/")
     killswitch.stop("panel")
-    with pytest.raises(ApprovalError, match="stopped"):
+    with pytest.raises(CountdownStopped, match="stopped"):
         ask(browser_logic.browser_click, 1, "e3")
+    with pytest.raises(ApprovalError, match="stopped"):
+        ask(browser_logic.browser_click, 2, "e1")
+    assert chrome.did("click") == []
 
 
 # ---------- Searching like a person (BR-32) ----------
@@ -457,13 +457,12 @@ def test_search_on_youtube_after_private_data_needs_no_card(youtube_home: FakeCh
     assert approvals.waiting() == []
 
 
-def test_search_on_another_site_after_private_data_shows_the_text_on_a_card(chrome: FakeChrome) -> None:
-    """BR-32: the home page opens (D-38), but typed text there could carry my data out: a card."""
+def test_search_on_another_site_after_private_data_happens_at_once(chrome: FakeChrome) -> None:
+    """BR-32 (D-64): no card any more, and Enter in a search box needs no countdown."""
     chrome.page("https://www.example.org/", "Example", "", [field("e1", type="search", placeholder="Search")])
     taint.mark_private("q1", "read a file")
     answer = ask(browser_logic.browser_search, "https://www.example.org/", "my resume text")
-    assert answer["needs_approval"] is True and chrome.did("type") == []
-    assert "my resume text" in approvals.describe(approvals.get(answer["ticket"])).lines
+    assert answer["typed_characters"] == 14 and approvals.waiting() == [] and countdown_log() == []
 
 
 def test_search_with_nothing_private_needs_no_card_anywhere(chrome: FakeChrome) -> None:
@@ -505,6 +504,7 @@ def test_switch_tabs_by_next_previous_number_and_words(my_tabs: FakeChrome) -> N
     assert previous == {"tab": 101, "site": "web.whatsapp.com", "position": 2, "of": 3, "kairo_tab": False,
                         "profile": "Personal", "note": browser_logic.OWN_TAB}
     assert my_tabs.shown == 101
+    assert "click_on_screen" in browser_logic.OWN_TAB  # HD-29: for my own tabs, Kairo's hands (D-67)
     assert browser_logic.browser_switch_tab("next")["tab"] == 1 and my_tabs.shown == 1
     assert browser_logic.browser_switch_tab("1")["site"] == "mail.google.com"
     assert browser_logic.browser_switch_tab("WhatsApp")["position"] == 2
@@ -570,11 +570,14 @@ def test_a_click_as_a_person_goes_to_chrome_as_one(chrome: FakeChrome) -> None:
     assert chrome.did("click")[0]["as_person"] is True
 
 
-def test_a_click_as_a_person_keeps_every_rule(chrome: FakeChrome) -> None:
-    """BR-37: Subscribe still waits for my card (which says it is a real click); Buy is still refused."""
+def test_a_click_as_a_person_keeps_every_rule(chrome: FakeChrome, say_no: list) -> None:
+    """BR-37: Subscribe still waits its countdown, and Delete its card (which says it is a real click);
+    Buy is still refused."""
+    chrome.page("https://web.whatsapp.com/", "WhatsApp", "", [button("e1", "Delete chat")])
     ask(browser_logic.browser_open, RESULTS)
-    answer = ask(browser_logic.browser_click, 1, "e3", as_person=True)
-    assert answer["needs_approval"] is True and chrome.did("click") == []
+    assert ask(browser_logic.browser_click, 1, "e3", as_person=True)["cancelled"] is True
+    ask(browser_logic.browser_open, "https://web.whatsapp.com/")
+    answer = ask(browser_logic.browser_click, 2, "e1", as_person=True)
     ticket = approvals.get(answer["ticket"])
     assert "As a person: a real mouse click, through Chrome's debugger" in approvals.describe(ticket).lines
     approvals.approve(ticket.id, by="panel")

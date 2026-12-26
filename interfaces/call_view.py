@@ -187,6 +187,9 @@ class CallView(tk.Frame):
             return
         if kind == "state":
             self.state = text
+        elif kind == "hearing":  # live words while you talk (D-63)
+            self.you_caption.configure(text=f"You: “{short_caption(text)}…”")
+            return
         elif kind == "you":
             self.you_caption.configure(text=f"You: “{short_caption(text)}”")
             self.kairo_caption.configure(text="")  # the old answer goes away while Kairo works on the new one

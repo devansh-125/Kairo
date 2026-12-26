@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS changes (
     place     TEXT NOT NULL,   -- "recycle_bin", "kairo_trash", "moved" or "created"
     undone_at TEXT,            -- when it was undone (empty = not undone)
     approval  INTEGER,         -- the approval ticket that made this change (D-28)
-    request   TEXT             -- the question that made it WITHOUT asking (the bulk limit, D-32)
+    request   TEXT             -- the question that made it WITHOUT asking (D-32; no bulk limit since D-64)
 )
 """
 
@@ -75,7 +75,7 @@ def record_many(rows: list[tuple[str, Path, Path, str]], now: datetime | None = 
 
 
 def count_for_request(request: str) -> int:
-    """How many changes one question made WITHOUT asking me (the bulk limit, D-32)."""
+    """How many changes one question made WITHOUT asking me (D-32; shown, no longer limited since D-64)."""
     with closing(_connect()) as database:
         row = database.execute("SELECT COUNT(*) FROM changes WHERE request = ? AND approval IS NULL",
                                (request,)).fetchone()

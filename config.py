@@ -19,15 +19,10 @@ SANDBOX: Path = PROJECT_ROOT / "sandbox"
 # The sandbox comes first, so relative paths still mean the sandbox.
 ALLOWED_ROOTS: list[Path] = [SANDBOX, Path("C:/"), Path("D:/")]
 
-# Two zones (D-27):
-# 1. WRITE tools (move, rename, create folder) change things WITHOUT asking me (logged and
-#    undoable), so they stay here: the sandbox and my Desktop (D-26). The sandbox comes
-#    first, so relative paths still mean the sandbox.
-WRITE_ROOTS: list[Path] = [SANDBOX, Path.home() / "Desktop"]
-
-# 2. DANGEROUS actions, like delete, ask me EVERY time on a card that shows exactly what will
-#    happen (D-25), so they may reach anywhere READ can look, minus the same blocked areas.
-#    agent/trash.py also protects Windows' main folders, system files and Kairo itself.
+# Where Kairo may CHANGE things: anywhere READ can look, minus the same blocked areas (D-27, D-64).
+# Moves, renames and new folders happen at once there (logged and undoable). Delete and uninstall ask
+# me EVERY time on a card that shows exactly what will happen (D-25). agent/trash.py also protects
+# Windows' main folders, system files and Kairo itself.
 APPROVAL_ROOTS: list[Path] = [*ALLOWED_ROOTS]
 
 # My own private folders that Kairo must never touch, on top of the built-in blocked areas.
@@ -47,9 +42,19 @@ TRASH_KEEP_HOURS: int = 24
 # a plan from an hour ago may no longer be true, so Kairo must ask again.
 APPROVAL_MINUTES: int = 10
 
-# The bulk limit (D-32): one question may change at most this many things WITHOUT asking (moves,
-# renames, new folders on my Desktop or in the sandbox). Past it, Kairo shows ONE card with the full list.
-BULK_LIMIT: int = 20
+# Sending (D-64): a click that sends, posts or submits, and Enter in a chat box or another app, waits this many
+# seconds on screen ("Sending in 3..."), like Skydive. My Cancel click, a spoken "no" or Stop cancels it; otherwise
+# it goes. It is not an approval: nobody has to say yes.
+COUNTDOWN_SECONDS: int = 3
+
+# My own Chrome profiles: their folder names in Chrome's "User Data" folder (chrome://version shows "Profile Path").
+# Kairo's eyes and hands work only in these (D-67). A Chrome window of any other profile on this laptop (a friend's
+# account) is blacked out on the screen, hidden from list_windows and never clicked or typed in. A window whose
+# profile Kairo cannot read counts as someone else's. Edge, Brave and Firefox have no profiles of other people here.
+MY_CHROME_PROFILES: frozenset[str] = frozenset({
+    "Default", "Profile 3", "Profile 4", "Profile 7", "Profile 13", "Profile 15", "Profile 31", "Profile 33",
+    "Profile 34", "Profile 36", "Profile 37",
+})
 
 # The kill switch (D-31): this key combination stops everything, from anywhere, while the desktop
 # app runs. Kairo stays stopped until I press Resume.
@@ -59,6 +64,20 @@ KILL_SWITCH_KEY: str = "Ctrl+Alt+K"
 # (never Bluetooth earbuds), on the laptop only, and starts a call. False: it never listens.
 # Right-click the K button to pause it until the panel restarts.
 WAKE_WORD: bool = True
+
+# The voice lock (D-66): once my voiceprint exists (uv run python -m interfaces.voice --enroll), only MY voice can ask
+# Kairo something or wake it; another person in the room can only stop it or cancel a send; a voice from the
+# laptop's own speakers (a video) never counts. False: every voice counts, as before.
+VOICE_LOCK: bool = True
+
+# Which speech-to-text Kairo uses on the NVIDIA GPU (D-66). "hinglish": Oriserve's Whisper-Hindi2Hinglish-Apex,
+# which writes Hindi the WhatsApp way ("ab youtube kholo"); "large-v3-turbo": OpenAI's own (Hindi in Devanagari).
+HEAR_MODEL: str = "hinglish"
+
+# Kairo's voice (D-68): a Kokoro voice made on this laptop ("af_heart" = American woman; others are listed in
+# interfaces/kokoro.py), or "windows" for Windows' own voice. Download it once: uv run python -m interfaces.voice
+# --download. Without it, Kairo uses Windows' voice.
+VOICE: str = "af_heart"
 
 # The brain (D-09, D-57). "claude_code": Claude Code with my Pro plan (agent/brain.py, D-15). "own_loop": Kairo's
 # own agent loop (agent/loop.py) with a model on this laptop through Ollama, so nothing leaves the laptop.

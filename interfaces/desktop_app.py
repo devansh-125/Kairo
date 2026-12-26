@@ -18,6 +18,7 @@ Run:  .\\dashboard     (or: uv run python -m interfaces.desktop_app)
 """
 
 import ctypes
+import math
 import queue
 import threading
 import tkinter as tk
@@ -85,11 +86,15 @@ def work_area(root: tk.Misc) -> tuple[int, int, int, int]:
 
 class Launcher:
     """The round 'K' button. Always on top, always on the right edge. Its ring turns green while Kairo works,
-    and during a call it shows the call: purple listening, amber thinking, green speaking."""
+    and during a call it shows the call: purple listening, amber thinking, green speaking. While a send waits its
+    countdown (D-64) it turns red and shows the seconds, and a click on it cancels the send."""
 
     def __init__(self, root: tk.Tk, on_click: Callable[[], None], on_quit: Callable[[], None],
-                 on_wake_switch: Callable[[bool], None] = lambda on: None) -> None:
+                 on_wake_switch: Callable[[bool], None] = lambda on: None,
+                 on_cancel: Callable[[], None] = lambda: None) -> None:
         self.on_click = on_click
+        self.on_cancel = on_cancel
+        self.counting = False
         self.window = tk.Toplevel(root)
         self.window.overrideredirect(True)  # no title bar, no taskbar icon
         self.window.attributes("-topmost", True)
@@ -108,7 +113,7 @@ class Launcher:
         ring_width = self.ring_width = max(2, round(2.5 * scale))
         self.ring = self.canvas.create_oval(ring_width, ring_width, size - ring_width, size - ring_width,
                                             fill=COLORS["accent"], outline=COLORS["border"], width=ring_width)
-        self.canvas.create_text(size // 2, size // 2, text="K", fill="#ffffff", font=(FONT, 15, "bold"))
+        self.letter = self.canvas.create_text(size // 2, size // 2, text="K", fill="#ffffff", font=(FONT, 15, "bold"))
         dot = round(11 * scale)  # green while Kairo listens for "Wake up Kairo" (D-45)
         self.wake_dot = self.canvas.create_oval(size - dot - 1, size - dot - 1, size - 1, size - 1, state="hidden",
                                                 fill=COLORS["busy"], outline=COLORS["background"], width=2)
@@ -137,6 +142,12 @@ class Launcher:
         width = self.ring_width * (2 if call_state else 1)
         self.canvas.itemconfigure(self.ring, outline=COLORS[color], width=width)
 
+    def show_countdown(self, seconds: int | None) -> None:
+        """A send waits (D-64): red, with the seconds left. None: back to the plain K."""
+        self.counting = seconds is not None
+        self.canvas.itemconfigure(self.letter, text="K" if seconds is None else str(seconds))
+        self.canvas.itemconfigure(self.ring, fill=COLORS["refused"] if self.counting else COLORS["accent"])
+
     def show_wake(self, listening: bool, status: str) -> None:
         """The green dot while Kairo listens for its name; the menu says what it is doing, or why not."""
         self.canvas.itemconfigure(self.wake_dot, state="normal" if listening else "hidden")
@@ -153,7 +164,11 @@ class Launcher:
             self.window.geometry(f"+{self.x}+{self._window_y + moved}")
 
     def _release(self, _event: tk.Event) -> None:
-        if not self._dragged:
+        if self._dragged:
+            return
+        if self.counting:  # during a countdown, the click means "no, don't send"
+            self.on_cancel()
+        else:
             self.on_click()
 
 
@@ -172,7 +187,8 @@ class KairoApp:
         apply_style(root)
         self._build_panel(ask_function, voice_factory)
         self.launcher = Launcher(root, on_click=self.toggle_panel, on_quit=root.destroy,
-                                 on_wake_switch=self.switch_wake)
+                                 on_wake_switch=self.switch_wake, on_cancel=self.chat.cancel_clicked)
+        self.chat.on_countdown = self._show_countdown_on_button
         root.protocol("WM_DELETE_WINDOW", self.hide_panel)  # closing the panel only hides it
         self.hide_panel()
         self.refresh()
@@ -372,6 +388,10 @@ class KairoApp:
             return
         self.play_chime()
         self.choose_mode("Call", wake_audio=sentence)
+
+    def _show_countdown_on_button(self, waiting: list[Any]) -> None:
+        """The K button counts down too, so I see it even with the panel hidden (D-64)."""
+        self.launcher.show_countdown(max(1, math.ceil(waiting[0].seconds_left())) if waiting else None)
 
     def bring_to_front(self) -> None:
         """An approval card during a call (D-25): the panel comes above every window, even a full-screen video,

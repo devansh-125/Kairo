@@ -1,6 +1,6 @@
 """Unit tests for typing into any window (D-47): agent/typing_actions.py (the checks and the card),
-desktop_logic.type_text (when a card is needed) and servers/keyboard.py (Windows' key records).
-Cases DK-25 to DK-35 in TEST_CASES.md.
+desktop_logic.type_text (the countdown before Enter, D-64, and the one card left) and servers/keyboard.py
+(Windows' key records). Cases DK-25 to DK-35 in TEST_CASES.md.
 
 Every part that touches Windows is a fake: nothing is typed on my keyboard, no window moves, my screen
 is never read. Approval tests use the temporary tickets database (tests/conftest.py).
@@ -11,10 +11,11 @@ from typing import Any
 
 import pytest
 
-from agent import approvals, killswitch, taint, typing_actions
+from agent import approvals, countdown, killswitch, taint, typing_actions
 from agent.typing_actions import TypingError
 from config import PROJECT_ROOT
 from servers import app_windows, chrome_window, desktop_logic, keyboard
+from servers import screen as screen_adapter
 from servers.app_windows import AppWindow
 from servers.keyboard import DOCUMENT, EDIT, Spot
 
@@ -53,9 +54,18 @@ def screen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(keyboard, "foreground_window", lambda: fake["front"])
     monkeypatch.setattr(keyboard, "focused_spot", lambda: fake["spot"])
     monkeypatch.setattr(keyboard, "browser_address", lambda handle: fake["host"])
+    monkeypatch.setattr(screen_adapter, "chrome_profile", lambda handle: "Default")  # my own Chrome (D-67: HD-27 tests others)
     monkeypatch.setattr(keyboard, "send_text", send_text)
     monkeypatch.setattr(keyboard, "press_enter", lambda: fake.update(enters=fake["enters"] + 1))
     monkeypatch.setattr(typing_actions, "BATCH_PAUSE_SECONDS", 0)
+    fake["countdowns"], fake["say_no"] = [], False
+
+    def fake_countdown(what: str, detail: str = "") -> bool:
+        """The countdown (D-64), without waiting: records what it showed and what was typed by then."""
+        fake["countdowns"].append({"what": what, "detail": detail, "typed_by_then": "".join(fake["typed"])})
+        return not fake["say_no"]
+
+    monkeypatch.setattr(countdown, "wait", fake_countdown)
     return fake
 
 
@@ -78,39 +88,53 @@ def test_front_means_the_window_in_front(screen: dict[str, Any]) -> None:
     assert desktop_logic.type_text("front", "hi")["window"]["window"] == 201
 
 
-# ---------- Enter needs a card (DK-26, DK-30, DK-31) ----------
+# ---------- Enter waits a countdown (DK-26, DK-30, D-64) ----------
 
 
-@pytest.mark.parametrize(("text", "enter", "why"), [
-    ("hello", True, "pressing Enter"),
-    ("line one\nline two", False, "line breaks"),
-])
-def test_enter_or_a_line_break_makes_one_card(screen: dict[str, Any], text: str, enter: bool, why: str) -> None:
-    """DK-26: nothing typed yet; ONE card with the window and the exact text."""
-    result = desktop_logic.type_text("notepad", text, press_enter=enter, request="q1")
-    assert result["needs_approval"] is True and why in result["why"] and screen["typed"] == []
-    [ticket] = approvals.waiting()
-    card = approvals.describe(ticket)
-    assert card.title == "Type into Notepad" + (" and press Enter" if enter else "")
-    assert "Window:  shopping.txt - Notepad" in card.lines and all(line in card.lines for line in text.split("\n"))
+def test_enter_comes_after_the_countdown_and_the_text_before_it(screen: dict[str, Any]) -> None:
+    """DK-26 (D-64): no card. The text is typed, then "Sending in 3..." (I see the text), then Enter."""
+    result = desktop_logic.type_text("notepad", "hello", press_enter=True, request="q1")
+    assert screen["countdowns"] == [{"what": "Press Enter in Notepad", "detail": "hello", "typed_by_then": "hello"}]
+    assert typed(screen) == "hello" and screen["enters"] == 1 and result["pressed_enter"] is True
+    assert approvals.waiting() == []
 
 
-def test_after_my_ok_the_card_types_and_presses_enter(screen: dict[str, Any]) -> None:
+def test_a_line_break_waits_the_countdown_before_any_key(screen: dict[str, Any]) -> None:
+    """DK-26 (D-64): in some chats a new line already sends, so the countdown comes first."""
+    desktop_logic.type_text("notepad", "line one\nline two")
+    assert screen["countdowns"][0]["typed_by_then"] == "" and typed(screen) == "line one\nline two"
+    assert screen["enters"] == 0
+
+
+def test_my_no_during_the_countdown_sends_nothing(screen: dict[str, Any]) -> None:
+    """DK-36 (D-64): Cancel, a spoken "no" or Stop: Enter is never pressed, and the AI is told not to retry."""
+    screen["say_no"] = True
+    result = desktop_logic.type_text("notepad", "hello", press_enter=True)
+    assert typed(screen) == "hello" and screen["enters"] == 0
+    assert result["cancelled"] is True and result["pressed_enter"] is False and "Do not try again" in result["note"]
+    nothing = desktop_logic.type_text("notepad", "a\nb")
+    assert nothing["cancelled"] is True and typed(screen) == "hello"
+
+
+def test_plain_text_needs_no_countdown(screen: dict[str, Any]) -> None:
+    desktop_logic.type_text("notepad", "milk")
+    assert screen["countdowns"] == []
+
+
+def test_a_type_text_card_made_before_d64_still_types_and_presses_enter(screen: dict[str, Any]) -> None:
     """DK-26: Approve types exactly the card's text, line breaks as new lines, then Enter."""
-    desktop_logic.type_text("notepad", "dear team,\nsee you", press_enter=True, request="q1")
-    [ticket] = approvals.waiting()
+    ticket = approvals.create("type_text", {"window": 201, "text": "dear team,\nsee you", "enter": True,
+                                            "why": "pressing Enter can send", "request": "q1"}, request="q1")
     result = approvals.approve(ticket.id, "panel")
     assert typed(screen) == "dear team,\nsee you" and screen["enters"] == 1
     assert typing_actions.outcome(result) == "Typed 18 characters into Notepad and pressed Enter."
 
 
-def test_after_private_data_typing_needs_a_card_but_window_titles_do_not_count(screen: dict[str, Any]) -> None:
-    """DK-30 (D-37): a page or an app could pass on what is typed."""
-    taint.mark_private("q-titles", desktop_logic.SAW_TITLES)
-    assert "typed_characters" in desktop_logic.type_text("notepad", "hi", request="q-titles")
+def test_private_data_in_the_chat_no_longer_needs_a_card(screen: dict[str, Any]) -> None:
+    """DK-30 (D-64, was D-37): only deleting asks now; the typing itself is still checked as always."""
     taint.mark_private("q-file", "read a file")
     result = desktop_logic.type_text("notepad", "hi", request="q-file")
-    assert result["needs_approval"] is True and "private data" in result["why"]
+    assert result["typed_characters"] == 2 and approvals.waiting() == []
 
 
 MONACO = Spot(EDIT, "inputarea monaco-mouse-cursor-text", "", False)  # VS Code's code editor (seen live)
@@ -143,15 +167,15 @@ def test_a_code_editor_in_another_project_needs_no_card(screen: dict[str, Any]) 
 
 def test_a_dry_run_on_kairos_folder_says_a_code_editor_would_need_a_card(screen: dict[str, Any]) -> None:
     result = desktop_logic.type_text("kairo vs code", "hi", dry_run=True)
-    assert result["needs_approval"] is False and "code editor" in result["note"] and screen["front"] == 0
+    assert result["countdown_seconds"] == 0 and "code editor" in result["note"] and screen["front"] == 0
 
 
-def test_dry_run_types_nothing_and_says_if_a_card_is_needed(screen: dict[str, Any]) -> None:
+def test_dry_run_types_nothing_and_says_if_a_countdown_comes(screen: dict[str, Any]) -> None:
     result = desktop_logic.type_text("notepad", "hi", press_enter=True, dry_run=True)
     assert result == {"dry_run": True, "would_type_into": {"window": 201, "app": "Notepad",
                                                            "title": "shopping.txt - Notepad", "minimized": False},
-                      "characters": 2, "press_enter": True, "needs_approval": True}
-    assert screen["typed"] == [] and screen["front"] == 0 and approvals.waiting() == []
+                      "characters": 2, "press_enter": True, "countdown_seconds": 3}
+    assert screen["typed"] == [] and screen["front"] == 0 and screen["countdowns"] == []
 
 
 # ---------- Where it may type (DK-27 to DK-29) ----------
@@ -237,8 +261,8 @@ def test_tab_keys_and_too_long_are_refused(screen: dict[str, Any], text: Any) ->
 
 def test_a_card_whose_window_changed_types_nothing(screen: dict[str, Any]) -> None:
     """DK-34: a new title (another file in front) or a closed window: "things changed", ask again."""
-    desktop_logic.type_text("notepad", "hi", press_enter=True)
-    desktop_logic.type_text("notepad", "bye", press_enter=True)
+    for text in ("hi", "bye"):
+        approvals.create("type_text", {"window": 201, "text": text, "enter": True, "why": "", "request": "q1"})
     first, second = approvals.waiting()
     screen["windows"] = [AppWindow(201, "Notepad", "passwords.txt - Notepad", False, "notepad.exe", "Notepad")]
     with pytest.raises(approvals.ApprovalError, match="changed"):

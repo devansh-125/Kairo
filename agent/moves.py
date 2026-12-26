@@ -1,11 +1,8 @@
 """Kairo's WRITE file changes: move, rename and new folders, every one undoable (D-32).
 
 Layer 3 (safety). A call is PLANNED in full first and nothing changes, so one bad item means
-nothing happens at all. Then the plan either runs at once or waits for me:
-- At once (WRITE, no asking): every path is on my Desktop or in the sandbox (WRITE_ROOTS, D-27),
-  and this question changes at most BULK_LIMIT things without asking (the bulk limit).
-- Otherwise ONE approval ticket with the full plan (agent/approvals.py, D-25). With my OK it may
-  reach anywhere READ can look (the approval zone), like delete.
+nothing happens at all. Then the plan runs at once (WRITE, no asking, D-64), anywhere READ can look
+(the same zone as delete). Only delete and uninstall still ask me.
 Never overwrites: a taken name becomes "a (1).txt". The same guards as delete (agent/trash.py):
 never a link, a whole drive, one of Windows' main folders, a Windows system file, or anything
 that holds Kairo. Every change goes into the undo journal; agent/undo.py puts it back.
@@ -19,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from agent import journal, killswitch, trash
-from config import BULK_LIMIT, WRITE_ROOTS
 from servers.path_safety import check_path
 
 MAX_ITEMS = 1_000  # moves in one call; every one is listed on the card
@@ -94,20 +90,6 @@ def plan_new_folder(path: str, allowed_roots: list[Path] | None = None) -> dict[
     new_folders: list[Path] = []
     _plan_new_folders(folder, roots, new_folders)
     return {"folders": [str(new) for new in new_folders], "items": []}
-
-
-def approval_reason(plan: dict[str, Any], request: str, write_roots: list[Path] | None = None) -> str | None:
-    """None if the plan may run at once (WRITE). Otherwise why it needs my OK on a card."""
-    zone = [Path(root).resolve() for root in (WRITE_ROOTS if write_roots is None else write_roots)]
-    for path in [*plan["folders"], *(place for item in plan["items"] for place in (item["path"], item["to"]))]:
-        if not any(Path(path).is_relative_to(root) for root in zone):
-            return f"{path} is outside your Desktop and the sandbox, so it needs your OK"
-    changes = count_changes(plan)
-    already = journal.count_for_request(request)
-    if already + changes > BULK_LIMIT:
-        return (f"the bulk limit: this question would change {already + changes} things without asking, "
-                f"and the limit is {BULK_LIMIT}, so it needs your OK with the full list")
-    return None
 
 
 def count_changes(plan: dict[str, Any]) -> int:

@@ -181,6 +181,237 @@ One entry per important choice: what I chose, the other options, why, and the tr
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-68: A natural voice: Kokoro on the laptop, sentence by sentence, in my own mix of Hindi and English (2026-12-26)
+- **Problem:** Kairo spoke with Windows' Zira voice: robotic, made for the WHOLE answer in a PowerShell process
+  before the first sound, and unable to say Hindi ("khol diya" was read as English letters).
+- **Decision (my choices):**
+  - **The voice:** Kokoro-82M v1.0 (an open model, Apache 2.0), the American woman voice `af_heart` (my choice,
+    `VOICE` in config.py; "windows" = the old voice). It runs through sherpa-onnx, which Kairo already has (the
+    voice lock uses it): no PyTorch, nothing leaves the laptop. The full model (325 MB): the smaller int8 one was
+    slower than real time on this CPU.
+  - **On the NVIDIA GPU (D-43's plan), the CPU only as a fallback:** measured on this laptop next to Whisper, the
+    CPU swung from 2.8x faster to 3x SLOWER than real time (the CPU and memory are shared with VS Code, Chrome and
+    Windows' memory compression; 32 GB of programs on 15.7 GB of RAM). The GPU stayed steady: the first sound 0.2 to
+    0.5 s after the answer, a whole answer made 8 times faster than it is spoken. Kairo installs sherpa-onnx's own
+    NVIDIA build (the same version, from sherpa-onnx's own wheel list only) and two more NVIDIA packages (the CUDA
+    runtime and cuFFT, next to the cuBLAS and cuDNN Whisper already uses). The GPU is used only when an NVIDIA GPU
+    is there and every NVIDIA file loads; otherwise the CPU.
+  - **Same mix as me (my choice):** an English question gets an English answer; a Hinglish question gets Hinglish,
+    written in English letters (WhatsApp style) and spoken with Hindi sounds. The brain's spoken style says so.
+  - **Kairo's own pronouncer** (`interfaces/pronounce.py`): sherpa-onnx silently skips every word that is not in
+    Kokoro's word list (178,401 English words): "opened", "80" and every Hindi word. So Kairo turns the text into
+    Kokoro's sound symbols itself: the word list, word endings (-s, -ed, -ing), numbers and units as words, short
+    capital words spelled (P D F), Hindi words by a word list plus spelling rules, and unknown English words
+    (names) by espeak-ng: the same open reader Kokoro's own pronouncer uses for unknown words (GPL-3.0, a separate
+    library loaded through `espeakng-loader`, 9 MB).
+  - **Sentence by sentence:** the answer is cut into sentences, and the next one is made while one plays, so the
+    first sound comes after one sentence, not after the whole answer.
+  - **Windows' voice stays** as the fallback: the model not downloaded, or VOICE = "windows".
+- **Other options:** Kokoro through PyTorch with misaki (its official pronouncer: PyTorch and spaCy, about 2 GB);
+  kokoro-onnx (espeak for every word: worse English than the word list); Goonj (a Kokoro made for Hinglish: needs
+  PyTorch, trained on machine-made speech, no quality numbers); Kyutai Pocket TTS and Qwen3-TTS (no Hindi);
+  Kokoro's Hindi voices (a Hindi accent on the English words too); cloud voices (cost money, send every answer out).
+- **Why:** The most natural open voice that runs fast on my CPU, through a library Kairo already has. Whisper
+  understood every test sample, English and Hinglish.
+- **Trade-off:** Hindi from English letters is a guess ("th" can be थ or ठ): common words are in a list, the rest
+  follow rules, so a rare Hindi word may sound a little off. A 325 MB model, about 450 MB more for the NVIDIA build
+  and packages, and about 1 GB more memory in the panel while the voice is loaded (on the CPU it would be about
+  600 MB, but too slow on this laptop). Not yet streamed from Claude: the voice starts when Claude's whole answer
+  is in.
+
+### D-67: Kairo's hands in every browser: any tab, any of MY Chrome profiles, no extension needed (2026-12-26)
+- **Problem:** Kairo worked only in the one Chrome profile with its extension (Profile 3 of my 25), and only in its
+  purple tab group. Chrome lets an extension be added only by hand, one profile at a time, so "everywhere" could not
+  come from the extension.
+- **Decision (my choices):**
+  - **Screen hands only (my choice):** three new tools in desktop_server, `click_on_screen`, `press_keys` and
+    `scroll_screen`, built on the eyes (D-65). Kairo looks, clicks a mark (or a spot in the picture), then
+    `watch_screen` shows the result. Windows' own SendInput moves my real mouse pointer, so I see each step, in
+    any browser (Chrome, Edge, Brave, Firefox) and any tab. The extension stays for its own tabs (more exact).
+  - **Any tab (my choice):** the hands click tabs in the tab strip like I do, and act in any tab.
+  - **Only my profiles (my choice):** each Chrome window carries its profile's taskbar ID
+    ("Chrome.UserData.Profile13"). `MY_CHROME_PROFILES` in config.py lists mine (Kairo cannot change it). A window
+    of another profile (a friend's account) is blacked out on the screen, left out of list_windows, switch_window
+    and type_text, and never clicked. Unreadable = not mine.
+  - **Still browsers only:** other apps keep D-46 (show and type, no clicks). Hands in every app is a later choice.
+  - **Rules for every click and key:** a mark from the latest look (never from before a Stop), the thing there is
+    still what Kairo saw, not covered (Kairo's window, password apps, someone else's profile, bank and password
+    sites, unreadable sites), the browser in front, the kill switch right before. Buying: never. Deleting: never by
+    Kairo's hand (it tells me what to click; a card for screen clicks can come later). Send, post, submit, log in, and
+    Enter outside the address bar or a search box: the countdown (D-64). Keys that type text go through type_text;
+    F12 and Ctrl+Shift+I/J/C (developer tools, where typed text runs as code) and Delete outside a text box: refused.
+- **Other options:** The extension in all 25 profiles by hand (10-15 minutes, and again for every new profile);
+  publishing it on the Chrome Web Store (then one click per profile, but $5 and days of review); Chrome's debugging
+  port (a network port, and Chrome no longer allows it on the normal profile); removing the purple-group rule from
+  the extension (it would still reach only Profile 3).
+- **Why:** The screen is the one thing every profile, browser and tab has in common: this is how Skydive-style
+  agents work. The profile ID check keeps other people's accounts out without asking them to do anything.
+- **Trade-off:** Clicking by the screen is slower than the extension (a look, then a click, then a watch) and needs
+  the browser in front: Chrome shows a page's buttons only then. An unnamed icon button cannot be judged by its name
+  (Kairo treats it as a normal click). A delete must be clicked by me for now.
+
+### D-66: Better ears: a voice lock (only my voice asks) and a Hinglish speech model (2026-12-26)
+- **Problem (seen in a real call):** Kairo "heard" sentences nobody in the room said ("I'm going to make a video of
+  this video", "Thank you so much"): the YouTube video's sound, and Whisper inventing words from noise. And my Hindi
+  came out in Devanagari or wrong ("YouTube कोलो").
+- **Decision (my choices):**
+  - **The voice lock:** Kairo learns my voice once from 5 sentences I read (`--enroll`): a voiceprint of 192 numbers
+    from CAM++ (3D-Speaker, run by sherpa-onnx; Apache 2.0; 28 MB, on the CPU, ~50 ms a sentence), kept only in
+    `%LOCALAPPDATA%\Kairo\voiceprint.npy`, never sent or logged. Then each sentence is checked:
+    - **my voice:** asked, as before; only my voice wakes Kairo ("Wake up Kairo");
+    - **another person in the room:** may only STOP: "Kairo stop" (kill switch), "no" during a send's countdown,
+      "bye" in a call. Anything else is ignored (my choice: "anyone in the room can stop");
+    - **the laptop's own speakers (YouTube):** never counts, not even "Kairo stop". Kairo already hears the speakers
+      for the echo canceller (D-43); it now keeps their last 15 s in memory and, for a short sentence from a voice
+      that is not mine, writes down what the speakers played and compares the words (60% the same = the video).
+    - No voiceprint = no lock (as before). A lock that cannot check (model missing) never lets a voice ask.
+    - Live words of another voice are never shown, so a video's "no" cannot cancel a send early.
+  - **Hinglish (my choice: "written in English letters, like WhatsApp"):** Oriserve's Whisper-Hindi2Hinglish-Apex
+    (Apache 2.0), a fine-tune of large-v3-turbo (the model Kairo already used, so the same speed) that writes Hindi in
+    English letters: "ab youtube kholo". Kairo converts Oriserve's own files ONCE, at a pinned version, into
+    faster-whisper's format (`--download`, in a temporary uvx environment: Kairo never installs PyTorch).
+    `HEAR_MODEL` in config.py; large-v3-turbo stays as the fallback.
+- **Other options:** Maya Transcribe (Qwen3-ASR fine-tune, the best self-reported Hindi scores) writes Devanagari, and
+  needs PyTorch (~2.5 GB). AksharSTT (tiny, CPU) also writes Devanagari. A ready-made converted Apex from a stranger's
+  account: I convert Oriserve's own files instead (supply chain). For the voiceprint: ERes2Net and TitaNet scored
+  worse on Windows' three voices (same voice 0.65 / 0.61 at worst vs 0.70 for CAM++). Pyannote: needs PyTorch.
+  Only my voice for everything (also stops): a video could not stop Kairo, but neither could a friend.
+- **Why:** The ears are the front door: if Kairo hears a video as me, nothing after it matters. A stop must stay easy
+  for anyone (safe), and asking must be only mine.
+- **Trade-off:** The voiceprint needs 5 sentences once. A cold or a whisper may lower my match (then I am asked
+  again, nothing bad happens). The speakers check costs one extra Whisper pass, only for another voice's short
+  sentence while something plays. Without echo cancel Kairo cannot tell a video from a person (it then lets a
+  stop through, never a question). Apex is less accurate than large-v3-turbo on pure English, by its maker's notes.
+
+### D-65: Kairo's eyes: look at the whole screen when a task needs it, with private windows blacked out (2026-12-26)
+- **Decision (my choices):** Kairo can see my screen, like Skydive, through two READ tools in `desktop_server`:
+  - `look_at_screen`: every monitor (or one, or a zoomed area), one picture each, plus numbered **marks** on the
+    things to click or type in (buttons, links, text boxes, tabs, menu items, the taskbar), each with its kind,
+    name, app and screen pixel. The marks come from Windows' **UI Automation** (the accessibility system screen
+    readers use), drawn on the picture ("Set-of-Marks"), so step 3 (hands) can later say "click 12".
+  - `watch_screen`: Kairo watches the screen ON THE LAPTOP, 10 small grey copies a second, and only looks (and
+    sends) at the moment that matters: "change" (something changed, then stood still: the new window is ready) or
+    "settle" (nothing moved for a second: the page finished loading). Up to 60 s; the kill switch ends it.
+  - **When:** whenever a task needs it, the AI decides (my choice); not a stream all the time.
+  - **Privacy before anything leaves (my choice "secrets + sensitive windows"):** solid black over Kairo's own
+    panel, password managers and Windows' password/PIN prompts, a browser window on a bank, payment, trading or
+    password site (`web_rules`) or the browser's own password/payment/settings pages, a browser window whose
+    address Kairo cannot read (fails closed), and every menu or pop-up of those. Then OCR on the laptop covers
+    every secret-looking word (the same code as `view_image`, D-29); no OCR = nothing is sent. A covered window
+    is black only where it really shows (solid app windows in front hide it; see-through overlays never count).
+    Secret-looking names of buttons are hidden too. Locked screen: refused. The window list fails: refused.
+  - **All monitors** (my choice). Pictures are never saved or logged (the log has counts only), and looking marks
+    the chat private (D-37).
+- **Open source used:** `mss` (MIT) grabs the pixels: maintained, all monitors at once, real pixels on a scaled
+  screen. Windows' own UI Automation for the marks, which is what Microsoft's UFO2 and Windows-MCP use: exact
+  names and boxes, free, on the laptop.
+- **Other options:** A live video stream like Skydive (GPT-6.1 Terra watches continuously): my brain (Claude Code)
+  takes pictures, not video, and a constant stream would send far more of my screen to the cloud. DXcam (faster
+  DXGI capture): one monitor at a time and it breaks when screens change; mss at ~10 grabs a second is enough for
+  watching. OmniParser v2 or IBM's ScreenParser (a vision model finds buttons in pixels): useful for apps without
+  UI Automation (games, some Electron apps), but a heavy GPU model and OmniParser's detector is AGPL: kept for
+  later. Blurring instead of black: blurred text can sometimes be read back (D-29).
+- **Why:** Seeing is what makes Skydive fast: it acts, sees what happened, and goes on. With marks the AI knows
+  exactly what each thing is and where, instead of guessing from pixels; watching locally means it waits for the
+  right moment without sending a picture every second.
+- **Trade-off:** A look costs about 1,600 tokens per monitor of my Pro plan, plus the marks list. A 2560 px
+  screen is shrunk to 1568 px, so small text needs `area` to zoom (the OCR words help too). A browser window
+  without a readable address bar (some web-app windows) is blacked out. Chrome only shows its page's buttons
+  while it is in front. Clicking from marks waits for step 3 (hands), which needs its own safety rule.
+
+### D-64: Only deleting asks; sending waits a 3-second countdown; Kairo talks like Skydive (2026-12-26)
+- **Decision (my choice):** Kairo asked me to approve almost every step of a task, and talked through every step.
+  Skydive just does it: it pauses a few seconds before something it cannot take back, says little, and I can cut
+  in any time. So:
+  - **A card only for what cannot easily be undone:** `delete_files`, `delete_matching`, `uninstall_app`, a browser
+    click that deletes or removes something (`web_rules.click_deletes`), and typing into a code editor on Kairo's
+    own folder (Kairo never changes itself without my OK). Everything else happens at once: moves, renames and new
+    folders anywhere READ can look (journaled, undoable; `WRITE_ROOTS` and the bulk limit are gone), opening any
+    allowed site, typing, clicking links, and `remember`, also after the chat read a file or a page.
+  - **Sending waits a countdown (`agent/countdown.py`, `COUNTDOWN_SECONDS` = 3):** a click that sends, posts, logs
+    in or submits, Enter outside a search box, and Enter or a line break from `type_text`. The tool itself pauses:
+    it writes one row to `%LOCALAPPDATA%\Kairo\countdowns.db`, and Kairo's window shows "Sending in 3..." with the
+    text and a Cancel button; the K button turns red with the seconds (a click on it cancels); in a call Kairo says
+    "Sending in 3." and a short "no", "cancel", "ruko", "mat bhejo" or "नहीं" cancels it, even half-said (live
+    words). The kill switch raises, so the tool ends. For `type_text`, the text is typed first and the countdown
+    comes before Enter, so I see what will go. The AI is told "cancelled: do not try again".
+  - **Talking like Skydive:** in a call the AI writes only "On it." before its first tool, nothing between tools,
+    and one short sentence at the end; no follow-up questions unless it truly cannot go on. And the panel says
+    only the FIRST progress words of a question out loud, so even when the AI narrates, I hear it once.
+- **Unchanged:** bank, payment, trading and password sites and buying (never); passwords, codes and card numbers
+  (`browser_hand_over`, my turn); terminals, the Run box and password fields for `type_text`; the blocked areas;
+  the kill switch; the undo journal; no MCP tool can approve, cancel or hurry anything. A countdown is not an
+  approval: nobody says yes, only my no can stop it. The old card kinds (move, rename, browser open/type, remember)
+  stay in `approvals.ACTIONS`, so a card made just before this change can still be decided.
+- **Other options:** Keep cards after private data (D-37's protection against a page telling the AI to send my
+  data away): safer, but it was the card I met on almost every task. A countdown on every change, not only sends:
+  slow and noisy, and moves are undoable anyway. A longer countdown (5 s): safer for a spoken "no", but it felt
+  slow; the live words make 3 s enough.
+- **Why:** I approve what cannot be undone (deleting, uninstalling) and stay in control of what leaves the laptop
+  (a 3-second window to say no), while everyday work just happens, like Skydive.
+- **Trade-off (what I gave up, on purpose):** D-37's private-data cards, D-38's trusted-site rule for cards, D-32's
+  bulk limit and the WRITE zone of D-27 no longer ask. A web page or file that tricks the AI could now make it open a
+  site with my data in the address, type it somewhere, or remember something false, without asking; only a SEND
+  still gives me 3 seconds. A move in Downloads happens without a card (but can always be undone). Reading still
+  marks the chat private, so the rule can come back by changing one place per tool.
+
+### D-63: Real-time ears for calls, step 1 of "Kairo like Skydive": open-source parts on the same pipeline (2026-12-26)
+- **Decision:** I want Kairo as powerful as OpenAI's Skydive (Dec 2026: one cloud model hears my voice, watches a
+  live video of my screen and clicks and types anywhere, starting while I still talk). Kairo gets there in steps:
+  1 ears, 2 eyes, 3 hands (hands change D-46, so they wait for a rule I approve). Step 1, built now, keeps the same
+  pipeline (mic → Whisper → brain → voice) and makes each part real-time with open-source pieces:
+  - **1a Smart Turn v3.2** (pipecat-ai, BSD-2, 8 MB ONNX, ~30 ms on the CPU, 23 languages: Hindi 90%, English 94%
+    on its 31,527-recording benchmark) hears whether I FINISHED my sentence, from how it sounds. Asked after 0.3 s of
+    quiet: finished = the turn ends; not finished ("open the... um") = Kairo waits up to 2 s. Its input is made with
+    faster-whisper's own log-mel code, checked equal to Smart Turn's `transformers` code (max difference 0.0000008),
+    so no new library. Downloaded once with `--download`; missing or broken = the old 0.8 s rule, never a dead mic.
+  - **1b Live words:** every 0.5 s of talking, Whisper writes a fast draft (one guess instead of five) of what I
+    said so far, shown under the orb. Only on the GPU, and only when Whisper is free: the real text never waits.
+  - **1c The call keeps listening while Kairo works.** Before, the mic was closed from my question until the answer:
+    what I said then was lost. Now what I say is shown at once, Kairo says "Got it, right after this", and it is
+    asked right after the current answer. Every listen in a call watches Kairo's voice (its echo is not me; talking
+    over it stops it). "Kairo stop" is the kill switch and "bye" hangs up, as before; both drop what waited.
+- **Other options:** One speech-to-speech model like ChatGPT's voice (Kyutai Moshi, NVIDIA PersonaPlex,
+  Sophon-Realtime): 7B+, mostly English, weak at tools, and it would replace the brain that holds Kairo's rules. The
+  cloud (OpenAI Realtime API, Gemini Live, Skydive itself): closest feel, but my voice and screen leave the laptop,
+  it costs per minute, and it would be a brain outside Kairo's tool rules. Pipecat as the whole voice pipeline now:
+  a big rewrite before measuring what helps. LiveKit's turn detector (Qwen 0.5B, ~400 MB, lists Hindi): heavier.
+  Mixing what I say into the running task: Claude Code takes one message at a time, and a half-changed task is
+  worse than a short wait.
+- **Why:** Step 1 is what I felt was broken (cut off mid-thought, words lost while Kairo worked, nothing shown while
+  I talked), it needs no new safety rule, it runs on my laptop (RTX 3070 Ti, 8 GB), and each part can be measured.
+  Measured with a spoken sentence through a fake mic at real speed: text ready 0.81 s after the voice stops (was
+  1.26 s), with 7 live drafts while talking.
+- **Trade-off (what I gave up):** Smart Turn misjudges about 1 in 10 Hindi turns (a wrong "not finished" costs up
+  to 2 s). Drafts use the GPU while I talk. Something said while Kairo works waits for the current task; there is
+  no "cancel just this task" yet (only the kill switch). Still three steps, not one model: never quite Skydive's feel.
+
+### D-62: File memory: when Kairo reads a file, it keeps what the file is about as numbers only (2026-12-26)
+- **Decision:** Phase 4b, inside D-61's choice "remember files Kairo reads", for U2 ("the PDF about DBMS from last
+  week", even when it is called unit3.pdf):
+  - **Only numbers, never the text.** When `read_file` reads the FIRST part of a file, Kairo stores its full path,
+    name, kind and the embedding of "File name: <name>" + its first 2,000 characters (secrets already hidden by
+    read_file, D-20). The text is not stored, so memory.db never becomes a copy of my files.
+  - **Found with `search_memory`**, which now returns facts AND files. A file that is gone, or now in a blocked area,
+    is dropped (and its row removed), like lists hide blocked items. Each hit shows the file's CURRENT modified
+    date, so the model can check "last week". `forget(number, kind="file")` deletes a file's memory.
+  - **Ollama off when the file is read:** only the name is kept (found by words). It cannot be embedded later,
+    because the text was not kept.
+  - **Memory never breaks read_file:** the name is noted at once; the embedding is made in the background (the
+    first call loads the model: 15 s on this laptop, measured), so read_file never waits. It is saved only if Stop
+    was not pressed meanwhile (D-31). Any problem is ignored (logged as "file_memory": "skipped", never the text).
+    A first try with a 10 s time limit lost the first file after Ollama started, exactly U2's case.
+  - Evals get `before = "..."`: a first question in its own conversation, so U2 is tested across two chats.
+- **Other options:** A real summary by the model (qwen3:8b takes 10-30 s per file, and the summary is text about my
+  file kept on disk); storing the first part of the text (a copy of my files in memory.db); indexing folders in the
+  background (D-61 said no); noting every part of a long file (more embedding calls for little gain).
+- **Why:** U2 needs "what is this file about", not the file itself. An embedding answers that, and numbers are far
+  less private than text. Kairo already read the file for me, so noting it costs one local call and no new reading.
+- **Trade-off (what I gave up):** Kairo only knows files it has read before. Only the start of a file counts, so a
+  long PDF whose first pages are a title page may embed poorly. With no text kept, a file read while Ollama was off
+  is found only by its name. An embedding still says something about the file (it is private data, so reading
+  memory marks the chat private, D-61).
+
 ### D-61: Memory: its own MCP server, search by meaning with Ollama, saved only when I ask (2026-12-26)
 - **Decision:** Phase 4 (my four choices):
   - **Its own MCP server, `servers/memory_server.py` ("kairo-memory")**, with `remember` (WRITE), `search_memory`
@@ -221,7 +452,9 @@ One entry per important choice: what I chose, the other options, why, and the tr
     going to…`, not "let me know" and not "I will not") or an offer (`would you like`, `do you want`, `shall I`,
     `let me know if you'd like…`), Kairo does not end the question. It adds one `[Kairo: …]` note (go on with a
     tool, call propose_plan, or give the final answer) and asks the model again. **Once per question**: a second
-    unfinished turn is the answer. It counts as a step (MAX_STEPS still holds) and is logged as "loop_nudge"
+    unfinished turn ends the question. If the model calls no tool after the nudge, the answer is BOTH texts (only
+    the longer one if one holds the other): its reply to the nudge once replaced an answer that named the files
+    (remember_pdf, 2026-12-26). It counts as a step (MAX_STEPS still holds) and is logged as "loop_nudge"
     (step number only, never the words); the panel shows "the model stopped too early: told once to finish".
 - **Other options:** The prompt rules alone (measured: organize 0/1 → 2/3, read_note stayed 0/3, the model still
   asked "Would you like me to…?"); an AI judge that decides if a turn is finished (one more model call every time,

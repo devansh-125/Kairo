@@ -1,5 +1,5 @@
 """Unit tests for agent/loop.py, Kairo's own agent loop (Phase 2, D-57 and D-58).
-Cases LP-01 to LP-14, PL-01 to PL-13, RT-02 to RT-07 and NU-01 to NU-05 in docs/TEST_CASES.md.
+Cases LP-01 to LP-14, PL-01 to PL-13, RT-02 to RT-07 and NU-01 to NU-07 in docs/TEST_CASES.md.
 
 The model is a FakeModel (a script of turns), and the tools are small MCP servers in this process, so every test
 gives the same result and needs no Ollama. Two tests use the REAL system server: once in this process, once
@@ -597,9 +597,29 @@ def test_a_question_in_words_is_nudged_to_a_plan(tools: dict[str, Any], ran: lis
 
 
 def test_only_one_nudge_per_question(tools: dict[str, Any]) -> None:
-    """NU-03: a second unfinished turn is the answer; the model is never asked a third time."""
+    """NU-03: a second unfinished turn ends the question; the model is never asked a third time."""
     model = FakeModel(Turn("Let me look."), Turn("Shall I look again?"), Turn("never asked"))
-    assert loop.ask("look", model=model, servers=tools).text == "Shall I look again?" and len(model.seen) == 2
+    assert loop.ask("look", model=model, servers=tools).text == "Let me look.\n\nShall I look again?"
+    assert len(model.seen) == 2
+
+
+def test_an_answer_to_the_nudge_keeps_what_was_said_before(tools: dict[str, Any]) -> None:
+    """NU-07 (EV, 2026-12-26): the first text named the files; the reply to the nudge must not replace it."""
+    model = FakeModel(Turn("Your DBMS notes are unit3.txt. I'll open it with open_file."),
+                      Turn("Let me know which file you'd like to open."))
+    assert loop.ask("where are my DBMS notes?", model=model, servers=tools).text == (
+        "Your DBMS notes are unit3.txt. I'll open it with open_file.\n\nLet me know which file you'd like to open.")
+
+
+@pytest.mark.parametrize(("before", "after", "answer"), [
+    ("Found unit3.txt. Shall I open it?", "Found unit3.txt. Shall I open it?", "Found unit3.txt. Shall I open it?"),
+    ("Shall I open it?", "Found unit3.txt.  Shall I open it?", "Found unit3.txt.  Shall I open it?"),
+    ("Found unit3.txt. Let me open it.", "", "Found unit3.txt. Let me open it."),
+    ("", "", "Kairo's model gave no answer. Please ask again."),
+])
+def test_joined_never_repeats_an_answer(before: str, after: str, answer: str) -> None:
+    """NU-07: if one text already holds the other, only the longer one (spaces do not count)."""
+    assert loop.joined(before, after) == answer
 
 
 @pytest.mark.parametrize("words", [

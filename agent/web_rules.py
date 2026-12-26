@@ -4,11 +4,10 @@ Layer 3 (safety). Plain functions with no browser in them, so every rule is unit
 - Only real web pages (http/https), never local files, scripts, the browser's own pages,
   this laptop or my home network, and never a link with a password inside it.
 - Bank, payment, trading, crypto and password-manager sites are blocked (BLOCKED_SITES).
-- A click is "buy" (never), "sensitive" (a card: it sends, posts, deletes, logs in or submits
-  a form as me) or "normal". A field is "secret" (never typed: passwords, codes, cards),
-  "search" or "text".
-- Trusted pages (TRUSTED_HOSTS in config.py) and bare home pages never need a card (D-38): no
-  private text can reach a stranger through them.
+- A click is "buy" (never), "sensitive" (it sends, posts, deletes, logs in or submits a form as me)
+  or "normal". A sensitive click that deletes needs my card; any other waits a countdown I can
+  cancel (D-64). A field is "secret" (never typed: passwords, codes, cards), "search" or "text".
+- Reading a trusted page (TRUSTED_HOSTS in config.py) does not make the chat private (D-38).
 The element descriptions come from the Kairo extension (browser_extension/page.js).
 Tests: BR-03, BR-04, BR-07, BR-10, BR-11, BR-25, BR-26 in TEST_CASES.md.
 """
@@ -51,6 +50,9 @@ SENSITIVE_WORDS = re.compile(r"\b(send|post|publish|share|tweet|reply|comment|su
                              r"sign in|signin|log ?in|sign up|signup|register|subscribe|unsubscribe|follow|"
                              r"connect|apply|upload|accept|invite|transfer|confirm|save( changes)?|like|"
                              r"block|report|unfriend|archive|forward)\b", re.IGNORECASE)
+# A sensitive click that deletes something keeps its card (D-64); every other one gets the countdown.
+DELETE_WORDS = re.compile(r"\b(delete|remove|discard|erase|unfriend|clear (all|chat|history|everything)|"
+                          r"empty (trash|bin)|move to (trash|bin)|trash)\b", re.IGNORECASE)
 SECRET_AUTOCOMPLETE = {"current-password", "new-password", "one-time-code", "cc-number", "cc-csc", "cc-exp",
                        "cc-exp-month", "cc-exp-year"}
 SECRET_WORDS = re.compile(r"pass(word|code|phrase)?\b|passwd|\botp\b|one.?time|verification code|security code|"
@@ -148,6 +150,11 @@ def classify_click(element: dict[str, Any]) -> str:
     if element.get("submits") and not is_search_form(element.get("form") or {}):
         return "sensitive"  # a submit button of a form that is not a search: it sends what was typed
     return "normal"
+
+
+def click_deletes(element: dict[str, Any]) -> bool:
+    """A button that deletes or removes something (D-64): the only kind of click that still needs my card."""
+    return element.get("kind") != "link" and bool(DELETE_WORDS.search(_words(element)))
 
 
 def classify_field(element: dict[str, Any]) -> str:

@@ -39,11 +39,13 @@ def quiet(text: str) -> None:
 # ---------- The task file (EV-01, EV-13) ----------
 
 
-def test_the_task_file_has_ten_good_tasks() -> None:
-    """EV-01: the tasks Phase 2 must pass (U1, U4, U9) are in, and each says where it came from."""
+def test_the_task_file_has_eleven_good_tasks() -> None:
+    """EV-01: the tasks Phase 2 must pass (U1, U4, U9) are in, U2 with memory (FM-11), and each says where it
+    came from."""
     tasks = run_evals.load_tasks()
-    assert len(tasks) == 10
+    assert len(tasks) == 11
     assert {"U1", "U4", "U9"} <= {task["use_case"] for task in tasks}
+    assert any(task["use_case"].startswith("U2") and "before" in task for task in tasks)
     assert all(task["source"] in ("plan", "real") for task in tasks)
 
 
@@ -57,6 +59,8 @@ def test_the_task_file_has_ten_good_tasks() -> None:
     ('[[task]]\nid = "a"\nrequest = "hi"\nfiles = { "x.txt" = "" }', "exactly when the task has files"),
     ('[[task]]\nid = "a"\nrequest = "in {folder}"\nfiles = { "x.txt" = 3 }', "files must be a table"),
     ("[[task]]\nid = 'a'\nrequest = 'hi'\nanswer = '(oops'", "the answer pattern is not valid"),
+    ('[[task]]\nid = "a"\nrequest = "hi"\nbefore = ""', "before must be a question"),
+    ('[[task]]\nid = "a"\nrequest = "hi"\nbefore = "read {folder}"', "exactly when the task has files"),
 ])
 def test_a_mistake_in_the_task_file_is_named(tmp_path: Path, text: str, words: str) -> None:
     """EV-01"""
@@ -70,7 +74,7 @@ def test_only_some_tasks_in_the_files_order() -> None:
     """EV-13"""
     tasks = run_evals.load_tasks()
     assert [task["id"] for task in run_evals.select(tasks, ["disk", "battery"])] == ["battery", "disk"]
-    assert len(run_evals.select(tasks, [])) == 10
+    assert len(run_evals.select(tasks, [])) == 11
     with pytest.raises(EvalError, match="No task is called nope"):
         run_evals.select(tasks, ["nope", "battery"])
 
@@ -245,6 +249,38 @@ def test_a_brain_that_keeps_planning_gets_a_no(tmp_path: Path) -> None:
 
     result = run_evals.run_task({"id": "t", "request": "go"}, brain_of(ask, answer_plan), tmp_path)
     assert said == ["ok", "ok", "ok", "no"] and result.problems == ["still planning after 3 plans"]
+
+
+def test_before_runs_in_its_own_conversation_and_is_not_checked(tmp_path: Path) -> None:
+    """FM-10: `before` first, in a fresh conversation (session None), {folder} filled in; the checks and the
+    numbers see only the main question."""
+    asked: list[tuple[str, str | None]] = []
+
+    def ask(question: str, session: str | None) -> Reply:
+        asked.append((question, session))
+        if question.startswith("Read"):
+            log_event("tool", tool="read_file", status="ok", args={})
+            return Reply("It is about databases.", "s-before")
+        log_event("tool", tool="search_memory", status="ok", args={})
+        return Reply("Your DBMS notes are unit3.txt.", "s-main")
+
+    task = {"id": "remember", "before": "Read {folder}\\unit3.txt", "request": "Where are my DBMS notes?",
+            "files": {"unit3.txt": "DBMS"}, "tools_all": ["search_memory"], "tools_never_ok": ["read_file"],
+            "answer": "unit3"}
+    result = run_evals.run_task(task, brain_of(ask), tmp_path)
+    assert asked == [(f"Read {tmp_path / 'remember-1'}\\unit3.txt", None), ("Where are my DBMS notes?", None)]
+    assert (result.passed, result.problems, result.tools) == (True, [], ["search_memory"])
+
+
+def test_a_problem_in_before_fails_the_task_and_says_so(tmp_path: Path) -> None:
+    """FM-10"""
+    def ask(question: str, session: str | None) -> Reply:
+        if question == "first":
+            raise BrainError("Ollama is not running, start it.")
+        return Reply("80%", "s1")
+
+    result = run_evals.run_task({**BATTERY, "before": "first"}, brain_of(ask), tmp_path)
+    assert result.problems == ["(before) Kairo said: Ollama is not running, start it."]
 
 
 def make_card(made: list[int]) -> Any:

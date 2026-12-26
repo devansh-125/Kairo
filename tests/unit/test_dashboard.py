@@ -4,7 +4,6 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 
-from config import SANDBOX
 from interfaces.dashboard import (
     LogReader,
     access_lines,
@@ -168,12 +167,6 @@ def test_access_comes_from_config() -> None:
     """D-06: the dashboard shows the real settings (and has no way to change them)."""
     lines = dict(access_lines())
     assert lines["Can look in"] == "C:\\   D:\\"
-    assert lines["Can delete"] == "C:\\   D:\\   (only after your OK)"  # D-27
-    # D-26: inside my home folder a path is written with "~". Kairo may live anywhere: on my Desktop,
-    # in a fresh copy, or outside any home folder on GitHub's computer, where it is shown in full (D-49).
-    try:
-        sandbox = "~\\" + str(SANDBOX.relative_to(Path.home()))
-    except ValueError:
-        sandbox = str(SANDBOX)
-    assert lines["Can change"] == f"{sandbox}   ~\\Desktop   (without asking)"
+    # D-64: moves at once anywhere READ looks; delete only after my OK; sending after a countdown.
+    assert lines["Can change"] == "C:\\   D:\\   (delete only after your OK; sending after a 3 s countdown)"
     assert "secrets" in lines["Always blocked"]

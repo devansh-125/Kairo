@@ -6,16 +6,20 @@ can never open (AppData is blocked). servers/memory_logic.py and memory_server.p
   The same words twice = the same fact. Numbers are never reused, so "forget #2" can never hit a newer fact.
 - search(): by meaning (embeddings, agent/embeddings.py) when Ollama is there, else by words (SQLite FTS5).
   Facts saved without an embedding, or with another model's, are embedded again first.
-- profile(): every fact, newest first. forget(): really deletes one fact, by number.
+- profile(): every fact, newest first. forget(): really deletes one fact (or one file's note), by number.
 - The "remember" card (approvals.py, D-61): when the conversation touched private data, the AI cannot save a fact
   by itself (memory poisoning). prepare/run/describe/outcome below are that card.
-Tests: MEM-01 to MEM-13 in TEST_CASES.md.
+- File memory (D-62): note_file() keeps what a file read by read_file is about, as an embedding of its name and
+  first FILE_EMBED_CHARS characters. NEVER the text itself. search() returns those files too, with their current
+  modified date; a file that is gone or now blocked is dropped and forgotten.
+Tests: MEM-01 to MEM-13 and FM-01 to FM-09 in TEST_CASES.md.
 """
 
 import os
 import re
 import sqlite3
 import struct
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +35,8 @@ from agent.embeddings import (
     OllamaEmbedder,
     similarity,
 )
-from config import MEMORY_FACT_CHARS, MEMORY_MIN_SCORE
+from config import ALLOWED_ROOTS, MEMORY_FACT_CHARS, MEMORY_MIN_SCORE
+from servers.path_safety import PathNotAllowedError, check_path
 from servers.secret_text import secret_spans
 
 SCHEMA = """
@@ -50,8 +55,18 @@ END;
 CREATE TRIGGER IF NOT EXISTS fact_forgotten AFTER DELETE ON facts BEGIN
     INSERT INTO fact_words(fact_words, rowid, text) VALUES ('delete', old.id, old.text);
 END;
+CREATE TABLE IF NOT EXISTS files (                -- files read_file has read (D-62): never their text
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    path   TEXT NOT NULL UNIQUE,                  -- the full path, as check_path allowed it
+    name   TEXT NOT NULL,
+    kind   TEXT NOT NULL,                         -- "text", "pdf", "word"
+    seen   TEXT NOT NULL,                         -- when Kairo last read it
+    vector BLOB,                                  -- the embedding of its name and first part, or NULL
+    model  TEXT
+);
 """
 SEARCH_LIMIT = 20
+FILE_EMBED_CHARS = 2000  # how much of a file's start goes into its embedding (nomic-embed-text reads ~8,000 tokens)
 # Little words that are in almost every fact: a word search ignores them (unless the query has nothing else).
 STOP_WORDS = frozenset(["a", "an", "and", "are", "at", "be", "by", "do", "does", "for", "from", "has", "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "the", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your"])
 # Never in memory, beyond the keys and passwords secret_text.py finds: a PIN, OTP, CVV or passcode with its number,
@@ -67,7 +82,6 @@ def embedder() -> Embedder:
     """The embedder memory uses: Ollama on this laptop, or none with KAIRO_EMBEDDINGS=off (the tests set it, so
     no test ever calls the real Ollama, also in a server started as its own program)."""
     return OffEmbedder() if os.environ.get("KAIRO_EMBEDDINGS") == "off" else OllamaEmbedder()
-
 
 # ---------- Remember, search, show, forget ----------
 
@@ -103,36 +117,65 @@ def remember(text: Any, dry_run: bool = False, use: Embedder | None = None,
             "by_meaning": vector is not None}
 
 
-def search(query: Any, limit: int = 5, use: Embedder | None = None) -> dict[str, Any]:
-    """The facts that best match the query: by meaning if Ollama is there, else by words."""
+def search(query: Any, limit: int = 5, use: Embedder | None = None,
+           roots: list[Path] | None = None) -> dict[str, Any]:
+    """The facts and files that best match the query: by meaning if Ollama is there, else by words."""
     if not isinstance(query, str) or not query.strip():
         raise MemoryToolError("Say what to look for in Kairo's memory.")
     limit = max(1, min(int(limit), SEARCH_LIMIT))
     try:
-        return {"found_by": "meaning", "facts": _by_meaning(query.strip(), limit, use or embedder())}
+        chosen = use or embedder()
+        wanted = chosen.embed([query.strip()], QUERY)[0]
     except EmbeddingsOff as error:
-        return {"found_by": "words", "facts": _by_words(query, limit), "note": str(error)}
+        return {"found_by": "words", "facts": _by_words(query, limit), "files": _files_by_words(query, limit, roots),
+                "note": str(error)}
+    _embed_missing(chosen)
+    return {"found_by": "meaning", "facts": _by_meaning(wanted, limit, chosen),
+            "files": _files_by_meaning(wanted, query, limit, chosen, roots)}
 
 
 def profile() -> dict[str, Any]:
-    """Everything Kairo remembers about me, newest first."""
+    """Everything Kairo remembers about me, newest first, and how many files it remembers (D-62)."""
     with closing(_connect()) as database:
         rows = database.execute("SELECT id, text, created FROM facts ORDER BY id DESC").fetchall()
-    return {"count": len(rows), "facts": [{"number": row[0], "fact": row[1], "saved": row[2]} for row in rows]}
+        files = database.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+    return {"count": len(rows), "facts": [{"number": row[0], "fact": row[1], "saved": row[2]} for row in rows],
+            "files_remembered": files}
 
 
-def forget(number: Any, dry_run: bool = False) -> dict[str, Any]:
-    """Delete one fact for good, by its number (never by words, so the AI cannot guess the wrong one)."""
+def forget(number: Any, dry_run: bool = False, kind: str = "fact") -> dict[str, Any]:
+    """Delete one fact (or one file's note) for good, by its number (never by words: no wrong guesses)."""
     if isinstance(number, bool) or not isinstance(number, int):
-        raise MemoryToolError("forget takes a fact's number, from show_profile or search_memory.")
+        raise MemoryToolError("forget takes a number, from show_profile or search_memory.")
+    if kind not in ("fact", "file"):
+        raise MemoryToolError('kind must be "fact" or "file".')
+    table, column = ("facts", "text") if kind == "fact" else ("files", "path")
     with closing(_connect()) as database, database:
-        row = database.execute("SELECT text FROM facts WHERE id = ?", (number,)).fetchone()
+        row = database.execute(f"SELECT {column} FROM {table} WHERE id = ?", (number,)).fetchone()  # fixed names
         if row is None:
-            raise MemoryToolError(f"No fact #{number}. Use show_profile to see the numbers.")
+            raise MemoryToolError(f"No {kind} #{number}. Use show_profile or search_memory to see the numbers.")
         if dry_run:
-            return {"dry_run": True, "would_forget": number, "fact": row[0]}
-        database.execute("DELETE FROM facts WHERE id = ?", (number,))
-    return {"forgot": number, "fact": row[0]}
+            return {"dry_run": True, "would_forget": number, kind: row[0]}
+        database.execute(f"DELETE FROM {table} WHERE id = ?", (number,))
+    return {"forgot": number, kind: row[0]}
+
+
+def note_file(path: Path, kind: str, text: str, use: Embedder | None = None, now: datetime | None = None,
+              go_on: Callable[[], bool] = lambda: True) -> int | None:
+    """read_file read this file (D-62): keep its embedding (name + first part), never its text. If Ollama is off,
+    only the name is kept, and an embedding made earlier stays. Returns the file's number.
+    go_on() is asked after the embedding, which can take seconds: False (Stop was pressed) saves nothing, None."""
+    document = f"File name: {path.name}\n{text[:FILE_EMBED_CHARS]}"
+    vector, model = _embed_one(document, use)
+    if not go_on():
+        return None
+    with closing(_connect()) as database, database:
+        database.execute(
+            "INSERT INTO files (path, name, kind, seen, vector, model) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET name = excluded.name, kind = excluded.kind, seen = excluded.seen, "
+            "vector = COALESCE(excluded.vector, files.vector), model = COALESCE(excluded.model, files.model)",
+            (str(path), path.name, kind, _iso(now), vector, model))
+        return int(database.execute("SELECT id FROM files WHERE path = ?", (str(path),)).fetchone()[0])
 
 
 # ---------- The "remember" card (approvals.py) ----------
@@ -185,25 +228,83 @@ def _iso(now: datetime | None) -> str:
     return (now or datetime.now()).isoformat(timespec="seconds")
 
 
-def _embed_one(fact: str, use: Embedder | None) -> tuple[bytes | None, str | None]:
-    """The fact's embedding and the model's name, or (None, None) if Ollama is not there (made later)."""
+def _embed_one(text: str, use: Embedder | None) -> tuple[bytes | None, str | None]:
+    """The text's embedding and the model's name, or (None, None) if Ollama is not there."""
     try:
         chosen = use or embedder()
-        return _pack(chosen.embed([fact], DOCUMENT)[0]), chosen.name
+        return _pack(chosen.embed([text], DOCUMENT)[0]), chosen.name
     except EmbeddingsOff:
         return None, None
 
 
-def _by_meaning(query: str, limit: int, use: Embedder) -> list[dict[str, Any]]:
-    """Embed the facts that need it, then score every fact against the query and keep the best."""
-    wanted = use.embed([query], QUERY)[0]  # first: if Ollama is off, nothing below runs
-    _embed_missing(use)
+def _best(scored: list[tuple[float, Any]], limit: int) -> list[tuple[float, Any]]:
+    """The highest scores at or above MEMORY_MIN_SCORE, best first."""
+    kept = [pair for pair in scored if pair[0] >= MEMORY_MIN_SCORE]
+    return sorted(kept, key=lambda pair: pair[0], reverse=True)[:limit]
+
+
+def _by_meaning(wanted: list[float], limit: int, use: Embedder) -> list[dict[str, Any]]:
+    """Score every fact against the query's embedding and keep the best."""
     with closing(_connect()) as database:
         rows = database.execute("SELECT id, text, created, vector FROM facts WHERE model = ?", (use.name,)).fetchall()
-    scored = [(similarity(wanted, _unpack(row[3])), row) for row in rows]
-    best = sorted((pair for pair in scored if pair[0] >= MEMORY_MIN_SCORE), key=lambda pair: pair[0], reverse=True)
     return [{"number": row[0], "fact": row[1], "saved": row[2], "score": round(score, 2)}
-            for score, row in best[:limit]]
+            for score, row in _best([(similarity(wanted, _unpack(row[3])), row) for row in rows], limit)]
+
+
+def _files_by_meaning(wanted: list[float], query: str, limit: int, use: Embedder,
+                      roots: list[Path] | None) -> list[dict[str, Any]]:
+    """Files with this model's embedding, scored; files without one (read while Ollama was off) by their name."""
+    with closing(_connect()) as database:
+        rows = database.execute("SELECT id, path, vector FROM files WHERE model = ?", (use.name,)).fetchall()
+    scored = _best([(similarity(wanted, _unpack(row[2])), row) for row in rows], limit)
+    hits = [hit for hit in (_file_hit(row[0], row[1], roots, round(score, 2)) for score, row in scored) if hit]
+    return [*hits, *_files_by_words(query, limit, roots, without_model=use.name)][:limit]
+
+
+def _files_by_words(query: str, limit: int, roots: list[Path] | None,
+                    without_model: str | None = None) -> list[dict[str, Any]]:
+    """Files whose NAME has a word of the query (their text was never kept)."""
+    words = _search_words(query)
+    if not words:
+        return []
+    where = " OR ".join("name LIKE ? ESCAPE '\\'" for _ in words)
+    values: list[Any] = [f"%{_like(word)}%" for word in words]
+    if without_model is not None:
+        where = f"({where}) AND model IS NOT ?"
+        values.append(without_model)
+    with closing(_connect()) as database:
+        rows = database.execute(f"SELECT id, path FROM files WHERE {where} ORDER BY seen DESC LIMIT ?",
+                                (*values, limit)).fetchall()
+    return [hit for hit in (_file_hit(row[0], row[1], roots) for row in rows) if hit is not None]
+
+
+def _file_hit(number: int, path_text: str, roots: list[Path] | None,
+              score: float | None = None) -> dict[str, Any] | None:
+    """One file for the answer, with its modified date NOW. Gone or now blocked: forgotten, and None (D-62)."""
+    path = Path(path_text)
+    try:
+        allowed = check_path(path_text, roots or ALLOWED_ROOTS) == path and path.is_file()
+    except (PathNotAllowedError, OSError):
+        allowed = False
+    if not allowed:
+        forget(number, kind="file")
+        return None
+    hit: dict[str, Any] = {"number": number, "path": path_text, "name": path.name,
+                           "modified": datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="minutes")}
+    if score is not None:
+        hit["score"] = score
+    return hit
+
+
+def _search_words(query: str) -> list[str]:
+    """The query's words without the little ones ("is", "the"), unless it has nothing else."""
+    every_word = re.findall(r"\w+", query.lower())
+    return [word for word in every_word if word not in STOP_WORDS] or every_word
+
+
+def _like(word: str) -> str:
+    """A word for SQL LIKE: % and _ are letters here, not wildcards."""
+    return word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _embed_missing(use: Embedder) -> None:
@@ -221,8 +322,7 @@ def _embed_missing(use: Embedder) -> None:
 
 def _by_words(query: str, limit: int) -> list[dict[str, Any]]:
     """Keyword search (SQLite FTS5): facts with any of the query's words, best first."""
-    every_word = re.findall(r"\w+", query.lower())
-    words = [word for word in every_word if word not in STOP_WORDS] or every_word  # "is", "the" match everything
+    words = _search_words(query)  # without "is", "the": they match everything
     if not words:
         return []
     match = " OR ".join(f'"{word}"' for word in words)  # quoted, so a word is never read as FTS5 syntax

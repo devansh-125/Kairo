@@ -1,7 +1,7 @@
 """Unit tests for agent/approvals.py: approval tickets (D-25). Cases AP-01 to AP-16 in docs/TEST_CASES.md.
 
 The Recycle Bin is faked (fake_windows, tests/fakes.py) and the sandbox is a temporary folder
-(write_sandbox replaces WRITE_ROOTS), so nothing real is ever deleted.
+(write_sandbox replaces APPROVAL_ROOTS), so nothing real is ever deleted.
 """
 
 import json

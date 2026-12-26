@@ -7,6 +7,8 @@ Claude Code, and only sends a call that is refused, so it touches nothing.
 
 import json
 import sys
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,8 @@ from mcp.client.stdio import StdioServerParameters
 from mcp_types import ImageContent, TextContent
 from PIL import Image
 
-from agent import approvals, current_question
+from agent import approvals, current_question, killswitch, memory
+from agent.embeddings import FakeEmbedder
 from config import PROJECT_ROOT
 from servers import files_logic, files_server, image_logic
 from servers.files_server import mcp
@@ -29,6 +32,12 @@ LEVELS = {"list_folder": "READ", "file_info": "READ", "search_files": "READ", "r
           "view_image": "READ", "recent_changes": "READ", "undo_change": "WRITE", "move_files": "WRITE", "rename_file": "WRITE",
           "create_folder": "WRITE", "delete_files": "DANGEROUS",
           "delete_matching": "DANGEROUS"}
+
+
+@pytest.fixture(autouse=True)
+def at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """File memory's background step runs at once here, so a test sees its result (and no thread outlives it)."""
+    monkeypatch.setattr(files_server, "_later", lambda work: work())
 
 
 @pytest.fixture
@@ -125,6 +134,80 @@ async def test_read_file_through_mcp_logs_lines_never_content(sandbox: Path, tem
     assert (line["tool"], line["status"], line["summary"]) == (
         "read_file", "ok", "text, lines 1-2 of 2, 1 secrets hidden")
     assert "TOP SECRET PLAN" not in log_text
+
+
+# ---------- File memory (D-62, FM-01, FM-02, FM-08, FM-09) ----------
+
+
+def noted_files() -> list[tuple[str, str, str]]:
+    """What memory.db holds about files: path, name, kind (there is no column for the text)."""
+    with closing(memory._connect()) as database:
+        return database.execute("SELECT path, name, kind FROM files").fetchall()
+
+
+async def test_reading_a_file_notes_it_numbers_only(sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FM-01 and FM-09: the full path is noted; the embedding is of the name and the text with secrets hidden, and
+    the text itself is not in memory.db."""
+    fake = FakeEmbedder()
+    monkeypatch.setattr(memory, "embedder", lambda: fake)
+    (sandbox / "unit3.txt").write_text("DBMS normalization\napi_key = sk-ant-abc123def456ghi789\n", encoding="utf-8")
+    async with Client(mcp) as client:
+        result = await client.call_tool("read_file", {"path": "unit3.txt"})
+    assert result.is_error is False
+    assert noted_files() == [(str(sandbox / "unit3.txt"), "unit3.txt", "text")]
+    [([document], _purpose)] = fake.calls
+    assert document.startswith("File name: unit3.txt\nDBMS normalization")
+    assert "[secret hidden by Kairo]" in document and "sk-ant" not in document
+    assert b"normalization" not in memory.memory_file().read_bytes()
+
+
+async def test_the_name_is_noted_first_and_stop_keeps_the_embedding_out(
+        sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FM-08 and D-31: read_file answers before the embedding; Stop pressed meanwhile means only the name stays."""
+    waiting: list[Callable[[], None]] = []
+    monkeypatch.setattr(files_server, "_later", waiting.append)
+    monkeypatch.setattr(memory, "embedder", FakeEmbedder)
+    async with Client(mcp) as client:
+        result = await client.call_tool("read_file", {"path": "a.txt"})
+    assert result.structured_content["content"] == "hello"
+    assert noted_files() == [(str(sandbox / "a.txt"), "a.txt", "text")]  # the name, already
+    killswitch.stop("panel")
+    try:
+        waiting[0]()  # the background step, after the stop
+    finally:
+        killswitch.resume("panel")
+    with closing(memory._connect()) as database:
+        assert database.execute("SELECT vector FROM files").fetchall() == [(None,)]
+
+
+async def test_only_the_first_part_is_noted(sandbox: Path) -> None:
+    """FM-02: reading on from line 500 is not a new note."""
+    (sandbox / "long.txt").write_text("line\n" * 600, encoding="utf-8")
+    async with Client(mcp) as client:
+        await client.call_tool("read_file", {"path": "long.txt", "start_line": 500})
+    assert noted_files() == []
+
+
+async def test_memory_never_breaks_read_file(sandbox: Path, temporary_activity_log: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """FM-08: a broken or locked memory is only logged ("skipped", the reason's name), and the text comes back."""
+    def broken(*arguments: object, **options: object) -> int:
+        raise TimeoutError("memory.db is locked")
+
+    monkeypatch.setattr(memory, "note_file", broken)
+    async with Client(mcp) as client:
+        result = await client.call_tool("read_file", {"path": "a.txt"})
+    assert result.is_error is False and result.structured_content["content"] == "hello"
+    line = json.loads(temporary_activity_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert (line["event"], line["status"], line["reason"]) == ("file_memory", "skipped", "TimeoutError")
+    assert "hello" not in temporary_activity_log.read_text(encoding="utf-8")
+
+
+async def test_a_refused_read_is_not_noted(sandbox: Path) -> None:
+    """FM-01: only a file that was really read."""
+    async with Client(mcp) as client:
+        result = await client.call_tool("read_file", {"path": r"C:\Windows\win.ini"})
+    assert result.is_error is True and noted_files() == []
 
 
 async def test_view_image_through_mcp_sends_facts_then_the_picture(sandbox: Path, temporary_activity_log: Path,

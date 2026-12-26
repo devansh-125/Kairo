@@ -1,7 +1,8 @@
 """Typing into any window, the way I would on my keyboard, with Kairo's checks (D-47).
 
 Layer 3 (safety). Kairo types where that window's cursor is. Text appears at once; Enter (and a line break,
-which can send in a chat) waits for my card. Every time, before a single key is pressed:
+which can send in a chat) waits COUNTDOWN_SECONDS first (agent/countdown.py, D-64), so I can still say no: the
+text is typed, "Sending in 3..." shows, then Enter. Every time, before a single key is pressed:
 - never a terminal or command window (Windows Terminal, PowerShell, cmd, VS Code's terminal panel), the Run
   box or Windows' system tools: typed text there can run commands;
 - the cursor must be in a text box (UI Automation says so), never a password field: on a button, a typed
@@ -11,7 +12,7 @@ which can send in a chat) waits for my card. Every time, before a single key is 
 - the window must really be in front; if I switch away or press the kill switch, Kairo stops at once;
 - a code editor on Kairo's own folder (VS Code's Monaco) needs my card: with auto-save, typing there changes
   Kairo's files. Its chat box or any other text box there does not.
-Typed text is never logged (tool_runner.py keeps only its length). The card ("type_text" in approvals.py)
+Typed text is never logged (tool_runner.py keeps only its length). That one card ("type_text" in approvals.py)
 shows the window and the exact text, and runs the same checks again after my OK.
 Tests: DK-25 to DK-35 in TEST_CASES.md.
 """
@@ -23,6 +24,7 @@ from datetime import datetime
 from typing import Any
 
 from agent import killswitch, web_rules
+from agent.countdown import CANCELLED_NOTE
 from config import PROJECT_ROOT
 from servers import app_windows, chrome_window, keyboard
 from servers.app_windows import AppWindow
@@ -115,9 +117,11 @@ def find(handle: int) -> AppWindow:
 
 
 def type_into(window: AppWindow, text: str, enter: bool = False, keep_going: Callable[[], bool] = lambda: True,
-              guard_kairo: bool = False) -> dict[str, Any]:
+              guard_kairo: bool = False, before_send: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Bring the window to the front, check everything, then type. Stops at once if I take over.
-    guard_kairo: the cursor in a code editor on Kairo's own folder raises NeedsMyOk (a card has my OK already)."""
+    guard_kairo: the cursor in a code editor on Kairo's own folder raises NeedsMyOk (a card has my OK already).
+    before_send: the countdown (D-64), run right before the first key that could send: before typing a text with
+    line breaks, else before Enter. False = I said no, so that key is never pressed."""
     check_window(window)
     if not chrome_window.raise_window(window.handle):
         raise TypingError(f"Windows did not let Kairo bring {window.app} to the front, so it typed nothing.")
@@ -126,6 +130,8 @@ def type_into(window: AppWindow, text: str, enter: bool = False, keep_going: Cal
     check_site(window, spot, text)
     if guard_kairo and on_kairos_folder(window) and CODE_EDITOR.search(spot.class_name):
         raise NeedsMyOk(KAIRO_CODE)
+    if before_send and "\n" in text and not before_send():
+        return _result(window, 0, False, cancelled=True)
     typed = 0
     for start in range(0, len(text), BATCH):
         if not _still_mine(window, keep_going):
@@ -134,6 +140,8 @@ def type_into(window: AppWindow, text: str, enter: bool = False, keep_going: Cal
         typed = min(len(text), start + BATCH)
         time.sleep(BATCH_PAUSE_SECONDS)
     if enter:
+        if before_send and "\n" not in text and not before_send():
+            return _result(window, typed, False, cancelled=True)
         if not _still_mine(window, keep_going):
             return _result(window, typed, False, stopped=True)
         keyboard.press_enter()
@@ -191,9 +199,12 @@ def _still_mine(window: AppWindow, keep_going: Callable[[], bool]) -> bool:
     return keyboard.foreground_window() == window.handle and keep_going()
 
 
-def _result(window: AppWindow, typed: int, enter: bool, stopped: bool = False) -> dict[str, Any]:
+def _result(window: AppWindow, typed: int, enter: bool, stopped: bool = False,
+            cancelled: bool = False) -> dict[str, Any]:
     result: dict[str, Any] = {"typed_characters": typed, "pressed_enter": enter,
                               "window": {"window": window.handle, "app": window.app, "title": window.title}}
     if stopped:
         result.update(stopped=True, note="Kairo stopped typing: the user switched to another window or pressed Stop.")
+    if cancelled:
+        result.update(cancelled=True, note=CANCELLED_NOTE)
     return result

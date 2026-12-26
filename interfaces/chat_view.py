@@ -14,26 +14,35 @@ Three modes (D-18, D-19):
          A call keeps ONE warm brain for the whole call (LiveBrain, D-43): about 3 s faster per
          question, and Kairo says what it is about to do ("Let me check...") while a tool runs.
          "Wake up Kairo" (D-45) starts a call too; words after the phrase are the first question.
-When an answer asks for a DANGEROUS action, an approval card shows the plan from the
+         The call keeps listening while Kairo works (D-63): what you say then is shown at once and
+         asked right after the current answer ("...and play it full screen").
+         Like Skydive (D-64), only Kairo's FIRST words of a task are said out loud ("On it."); the
+         rest it does silently, then it says the result.
+When an answer asks for a DANGEROUS action (delete, uninstall), an approval card shows the plan from the
 ticket (approval_card.py, D-25): in the chat, or on the call screen during a call.
-Tests: C-01 to C-07, V-15 to V-22, AP-20 to AP-27 and WB-11 to WB-12 in TEST_CASES.md.
+When a send waits its countdown (agent/countdown.py, D-64), a bar shows "Sending in 3..." with Cancel;
+in a call Kairo says "Sending in 3.", and a short spoken "no" cancels it.
+Tests: C-01 to C-07, V-15 to V-22, AP-20 to AP-27, WB-11 to WB-12 and CD-09 to CD-14 in TEST_CASES.md.
 """
 
+import math
 import queue
 import re
+import sqlite3
 import threading
 import time
 import tkinter as tk
 from collections.abc import Callable
 from typing import Any
 
-from agent import approvals, killswitch
+from agent import approvals, countdown, killswitch
 from agent.activity_log import log_event
 from agent.approvals import Ticket
 from agent.brain import BrainError, Reply, ask
+from agent.countdown import Countdown
 from interfaces.approval_card import ApprovalCard
 from interfaces.dashboard import COLORS, FONT, ui_scale
-from interfaces.voice import VoiceSession, is_stop_phrase
+from interfaces.voice import VoiceSession, is_cancel_phrase, is_stop_phrase
 from interfaces.wake import is_kill_phrase, words_after_wake
 
 CHECK_REPLY_MS = 150
@@ -42,6 +51,8 @@ FILLER_AFTER_MS = 3000  # in a call, if the answer takes longer than this, Kairo
 FILLERS = ["One moment.", "Let me check.", "Give me a second."]
 CONTINUE_AFTER_MS = 600  # after a "your turn in Chrome" card is approved, Kairo goes on by itself
 HANDOFF_DONE = "I have done my part in Chrome. Please continue."
+CHECK_COUNTDOWN_MS = 200  # how often the chat looks for a send waiting its countdown (D-64)
+SAID_NO_SECONDS = 5.0     # a whole "no" sentence that arrives this soon after a cancel is not a new question
 VOICE_STATUS = {
     "loading": "⏳  Loading the speech model (first time takes a few seconds)...",
     "ready": "🎤  Ready. Click the mic and speak.",
@@ -67,7 +78,9 @@ class ChatView(tk.Frame):
                  voice_factory: Callable[[], VoiceSession] = VoiceSession,
                  approve_function: Callable[..., dict[str, Any]] = approvals.approve,
                  deny_function: Callable[..., None] = approvals.deny,
-                 call_brain: Callable[[str | None], Any] | None = None) -> None:
+                 call_brain: Callable[[str | None], Any] | None = None,
+                 countdowns: Callable[[], list[Countdown]] = countdown.active,
+                 cancel_countdown: Callable[..., int] = countdown.cancel) -> None:
         super().__init__(parent, bg=COLORS["panel"])
         self.ask_function = ask_function  # tests pass a fake brain here
         # A call's warm brain (LiveBrain, D-43), made with the conversation's id when a call starts.
@@ -77,6 +90,11 @@ class ChatView(tk.Frame):
         self.voice_factory = voice_factory  # ...and a fake microphone here
         self.approve_function = approve_function  # used by the approval cards (D-25)
         self.deny_function = deny_function
+        self.countdowns = countdowns  # sends waiting their countdown (D-64); tests pass fakes
+        self.cancel_countdown = cancel_countdown
+        self.counting: dict[int, Countdown] = {}  # the countdowns shown right now, by number
+        self.on_countdown: Callable[[list[Countdown]], None] | None = None  # the K button shows them too
+        self._said_no_at = -SAID_NO_SECONDS
         self.cards: dict[int, ApprovalCard] = {}  # approval cards shown in the chat, by ticket number
         self.cards_on_call_screen: set[int] = set()  # tickets whose card is on the call screen right now
         self.voice: VoiceSession | None = None  # created the first time Voice or Call is used
@@ -86,6 +104,7 @@ class ChatView(tk.Frame):
         self.on_call_event: Callable[[str, Any], None] | None = None  # the call screen listens here
         self.muted = False
         self.listening = False
+        self.next_questions: list[str] = []  # said in a call while Kairo worked: asked after this answer (D-63)
         self.call_started = 0.0
         self._question_number = 0
         self._spoke_for = 0  # the question Kairo already said something about ("Let me check...")
@@ -101,6 +120,7 @@ class ChatView(tk.Frame):
                                    "your battery, memory, disk space and busy programs, and delete files "
                                    "anywhere I can look, but only after you approve. "
                                    "Try a suggestion below, or type your own question.", "kairo")
+        self.after(CHECK_COUNTDOWN_MS, self._check_countdowns)
 
     # ---------- Layout ----------
 
@@ -114,8 +134,23 @@ class ChatView(tk.Frame):
         self.voice_status = tk.Label(self, text="", font=(FONT, 9, "bold"), fg=COLORS["busy"],
                                      bg=COLORS["panel"], anchor="w")
         self.voice_status.pack(side="bottom", fill="x", padx=pad)
+        self.countdown_bar = self._build_countdown_bar(pad)  # packed only while a send waits (D-64)
         self.transcript = self._build_transcript(pad)
         self.transcript.pack(side="top", fill="both", expand=True)
+
+    def _build_countdown_bar(self, pad: int) -> tk.Frame:
+        """'Sending in 3...' with what will be sent, and a Cancel button that never takes keyboard focus."""
+        bar = tk.Frame(self, bg=COLORS["raised"], highlightthickness=1, highlightbackground=COLORS["busy"])
+        self.countdown_label = tk.Label(bar, text="", font=(FONT, 9, "bold"), fg=COLORS["text"], bg=COLORS["raised"],
+                                        anchor="w", justify="left", wraplength=round(420 * self.scale))
+        self.countdown_label.pack(side="left", fill="x", expand=True, padx=pad, pady=round(6 * self.scale))
+        self.cancel_button = tk.Button(bar, text="Cancel", command=self.cancel_clicked, bg=COLORS["refused"],
+                                       fg="#ffffff", activebackground=COLORS["error"], activeforeground="#ffffff",
+                                       relief="flat", bd=0, font=(FONT, 10, "bold"), cursor="hand2", takefocus=0,
+                                       padx=round(14 * self.scale), pady=round(4 * self.scale))
+        self.cancel_button.pack(side="right", padx=pad)
+        self._bar_shown = False
+        return bar
 
     def _build_transcript(self, pad: int) -> tk.Text:
         text = tk.Text(self, wrap="word", bg=COLORS["panel"], fg=COLORS["text"], relief="flat", font=(FONT, 10),
@@ -206,12 +241,14 @@ class ChatView(tk.Frame):
         if self.submit(text):
             self.entry.delete(0, "end")
 
-    def submit(self, question: str) -> bool:
-        """Show the question and ask the brain in a background thread. False if nothing was sent."""
+    def submit(self, question: str, shown: bool = False) -> bool:
+        """Show the question (unless it is already `shown`) and ask the brain in a background thread.
+        False if nothing was sent."""
         question = question.strip()
         if not question or self.busy:
             return False
-        self._add_message("You", question, "you")
+        if not shown:
+            self._add_message("You", question, "you")
         self._set_busy(True)
         self._write(f"Kairo  {THINKING_FRAMES[0]}\n", "thinking")
         self._animate_thinking()
@@ -281,8 +318,11 @@ class ChatView(tk.Frame):
             if self.muted:
                 self.voice.say(answer)  # mic is off: Kairo still talks, but does not listen
             else:
-                self.listening = True
-                self.voice.speak_then_listen(answer)  # talking over Kairo interrupts it
+                self.voice.answer(answer)  # the call is listening already: talking over Kairo interrupts it
+                self._keep_listening()
+            if self.next_questions:  # what you said while Kairo worked comes next (D-63)
+                self._emit("you", self.next_questions[0])
+                self.submit(self.next_questions.pop(0), shown=True)
 
     # ---------- Modes: chat, voice (one spoken question), call (a hands-free conversation) ----------
 
@@ -328,6 +368,7 @@ class ChatView(tk.Frame):
             self.live.close()
             self.live = None
         self.listening = False
+        self.next_questions.clear()  # hung up (or the kill switch): nothing said before goes on
         minutes, seconds = divmod(int(time.monotonic() - self.call_started), 60)
         self._write(f"📞  Call ended ({minutes}:{seconds:02d}).\n", "muted")
         self.mode = "chat"
@@ -356,11 +397,17 @@ class ChatView(tk.Frame):
         self.muted = not self.muted
         if self.voice and self.muted:
             self.voice.stop_listening()
+            self.listening = False  # so Unmute always opens the mic again, even while Kairo works (D-63)
             self._emit("state", "muted")
-        elif self.voice and not self.listening and not self.busy:
+        else:
+            self._keep_listening()  # even while Kairo works (D-63)
+        return self.muted
+
+    def _keep_listening(self) -> None:
+        """A call listens all the time, also while Kairo works (D-63), unless muted or already listening."""
+        if self.mode == "call" and self.voice and not self.muted and not self.listening:
             self.listening = True
             self.voice.listen(keep_mic_open=True)
-        return self.muted
 
     def interrupt(self) -> None:
         """Make Kairo stop talking right now, and listen (like tapping the orb in a call)."""
@@ -375,13 +422,14 @@ class ChatView(tk.Frame):
             self.voice.say(FILLERS[question_number % len(FILLERS)], filler=True)
 
     def _say_progress(self, words: str) -> None:
-        """Words Claude wrote before using a tool ("Let me check your battery."): show them, and in a
-        call say them now, while the tool runs. The dots go on: the answer is still coming."""
+        """Words Claude wrote before using a tool ("On it."): show them, and in a call say them now, while
+        the tool runs. Like Skydive (D-64), only the FIRST words of a question are said; later ones are only
+        shown, so Kairo never narrates every step. The dots go on: the answer is still coming."""
         words = plain_text(words)
         self._remove_thinking()
         self._add_message("Kairo", words, "kairo")
         self._write(f"Kairo  {THINKING_FRAMES[self._frame]}\n", "thinking")
-        if self.mode == "call" and self.voice:
+        if self.mode == "call" and self.voice and self._spoke_for != self._question_number:
             self._spoke_for = self._question_number
             self._emit("kairo", words)
             self.voice.say(words)
@@ -396,6 +444,81 @@ class ChatView(tk.Frame):
         """Tell the call screen what is happening (the orb, the state, live captions, approval cards)."""
         if self.on_call_event:
             self.on_call_event(kind, text)
+
+    # ---------- Countdowns: a send waits a few seconds, and I can say no (D-64) ----------
+
+    def _check_countdowns(self) -> None:
+        """Runs on the main thread, all the time: show the sends that are waiting their countdown."""
+        if not self.winfo_exists():
+            return
+        try:
+            current = self.countdowns()
+        except (OSError, sqlite3.Error) as error:  # never let a busy file break the chat
+            log_event("panel_error", status="error", error=f"{type(error).__name__}: {error}", where="countdown")
+            current = []
+        self.show_countdowns(current)
+        self.after(CHECK_COUNTDOWN_MS, self._check_countdowns)
+
+    def show_countdowns(self, current: list[Countdown]) -> None:
+        """The bar shows the first waiting send and its seconds; a new one is said out loud in a call."""
+        new = [waiting for waiting in current if waiting.id not in self.counting]
+        self.counting = {waiting.id: waiting for waiting in current}
+        if self.on_countdown:
+            self.on_countdown(current)
+        if not current:
+            if self._bar_shown:
+                self.countdown_bar.pack_forget()
+                self._bar_shown = False
+            return
+        first = current[0]
+        seconds = max(1, math.ceil(first.seconds_left()))
+        detail = f"\n“{first.detail}”" if first.detail else ""
+        self.countdown_label.configure(text=f"⏳  Sending in {seconds}…   {first.what}{detail}")
+        if not self._bar_shown:
+            self.countdown_bar.pack(side="bottom", fill="x", padx=round(12 * self.scale),
+                                    pady=(0, round(6 * self.scale)), before=self.transcript)
+            self._bar_shown = True
+        if new and self.mode == "call" and self.voice:
+            self._emit("kairo", f"Sending in {seconds}… say “no” to cancel.")
+            self.voice.say(f"Sending in {seconds}.")  # no "no" in it: its echo must never cancel it
+
+    def cancel_clicked(self) -> None:
+        """My click on Cancel (or on the K button while it counts): nothing waiting is sent."""
+        if self.cancel_countdown("panel"):
+            self._write("✗  You cancelled it, so it was not sent.\n", "muted")
+
+    def _cancel_by_voice(self) -> None:
+        """A short spoken "no" during a countdown."""
+        self._said_no_at = time.monotonic()
+        if self.counting and self.cancel_countdown("voice"):
+            self._write("✗  You said no, so it was not sent.\n", "muted")
+            self.voice_status.configure(text="🎤  Cancelled.")
+
+    def _stopped_by_voice(self, value: str) -> bool:
+        """A sentence that stops something, from me or anyone in the room (D-66): "Kairo stop" (the kill switch,
+        D-56), a "no" during a send's countdown (D-64), or "bye" in a call. True if it was one of them."""
+        if is_kill_phrase(value):  # the kill switch, never a question for the AI
+            self._emit("you", value)
+            self.voice_status.configure(text=f"🎤  Heard: \"{value}\"")
+            killswitch.stop("voice")  # the panel sees it within a second and hangs up (on_stopped)
+            return True
+        if self._is_countdown_no(value):  # never a new question, never a hang-up
+            self._emit("you", value)
+            self._cancel_by_voice()
+            self._keep_listening()
+            return True
+        if self.mode == "call" and is_stop_phrase(value):
+            self._emit("you", value)
+            self.end_call()  # stops the mic and the voice first...
+            if self.voice:
+                self.voice.say("Okay, bye!")  # ...then says goodbye
+            return True
+        return False
+
+    def _is_countdown_no(self, words: str) -> bool:
+        """A short "no" while a send counts down, or the whole sentence of a "no" that already cancelled one."""
+        recent = time.monotonic() - self._said_no_at < SAID_NO_SECONDS
+        return (bool(self.counting) or recent) and is_cancel_phrase(words)
 
     # ---------- Approvals (D-25) ----------
 
@@ -517,6 +640,15 @@ class ChatView(tk.Frame):
         self.after(CHECK_VOICE_MS, self._check_voice)
 
     def _on_voice_event(self, kind: str, value: str) -> None:
+        if kind == "partial":  # live words while you talk (D-63): shown, never sent
+            if self.counting and is_cancel_phrase(value):  # "no" cancels a send at once, before you finish (D-64)
+                self._cancel_by_voice()
+                return
+            if self.listening or self.voice_busy:
+                self.voice_status.configure(text=f"🎤  {value}…", fg=COLORS["busy"])
+                if self.mode == "call":
+                    self._emit("hearing", value)
+            return
         if kind == "status":
             self.voice_status.configure(text=VOICE_STATUS.get(value, ""), fg=COLORS["busy"])
             if self.mode == "call" and not (self.muted and value == "listening"):
@@ -525,26 +657,30 @@ class ChatView(tk.Frame):
         self.voice_busy = False
         self.listening = False
         self.mic_button.configure(bg=COLORS["raised"])
+        if kind == "someone":  # a person in the room who is not me (the voice lock, D-66): may only stop or cancel
+            if not self._stopped_by_voice(value):
+                self.voice_status.configure(text="🎤  Another voice: ignored (only yours can ask).")
+                if self.mode == "call":
+                    self._keep_listening()
+            return
         if kind == "heard":
-            if is_kill_phrase(value):  # "Kairo stop" (D-56): the kill switch, never a question for the AI
-                self._emit("you", value)
-                self.voice_status.configure(text=f"🎤  Heard: \"{value}\"")
-                killswitch.stop("voice")  # the panel sees it within a second and hangs up (on_stopped)
-                return
-            if self.mode == "call" and is_stop_phrase(value):
-                self._emit("you", value)
-                self.end_call()  # stops the mic and the voice first...
-                if self.voice:
-                    self.voice.say("Okay, bye!")  # ...then says goodbye
+            if self._stopped_by_voice(value):
                 return
             self.voice_status.configure(text=f"🎤  Heard: \"{value}\"")
+            if self.mode == "call" and self.busy:  # Kairo is still working: this comes next (D-63)
+                self._add_message("You", value, "you")
+                self._write("    (Kairo will do this right after the current task)\n", "muted")
+                self.next_questions.append(value)
+                if self.voice:
+                    self.voice.say("Got it, right after this.")
+            else:
+                self.submit(value)
             self._emit("you", value)
-            self.submit(value)
+            self._keep_listening()
         elif kind == "nothing":
-            if self.mode == "call" and not self.muted and not self.busy and self.voice:
-                self.listening = True
-                self.voice.listen(keep_mic_open=True)  # a call keeps listening until you hang up
-            elif self.mode != "call":
+            if self.mode == "call":
+                self._keep_listening()  # a call keeps listening until you hang up, also while Kairo works
+            else:
                 self.voice_status.configure(text="🎤  I didn't hear anything. Click the mic to try again.")
         elif kind == "error":
             self.voice_status.configure(text="⚠  Voice is not available right now.", fg=COLORS["error"])

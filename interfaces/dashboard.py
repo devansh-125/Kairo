@@ -14,7 +14,7 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
-from config import ALLOWED_ROOTS, APPROVAL_ROOTS, EXTRA_BLOCKED, SANDBOX, WRITE_ROOTS
+from config import ALLOWED_ROOTS, APPROVAL_ROOTS, EXTRA_BLOCKED, SANDBOX
 
 MAX_ROWS = 100
 
@@ -193,8 +193,8 @@ def access_lines() -> list[tuple[str, str]]:
         blocked += "  ·  " + "  ·  ".join(_short(str(folder)) for folder in EXTRA_BLOCKED)
     return [
         ("Can look in", "   ".join(str(root) for root in ALLOWED_ROOTS[1:])),
-        ("Can delete", "   ".join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX) + "   (only after your OK)"),
-        ("Can change", "   ".join(_short(str(root)) for root in WRITE_ROOTS) + "   (without asking)"),
+        ("Can change", "   ".join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX)
+         + "   (delete only after your OK; sending after a 3 s countdown)"),
         ("Always blocked", blocked),
     ]
 
@@ -267,8 +267,8 @@ def access_box(parent: tk.Misc, wrap_pixels: int) -> tk.Frame:
     scale = ui_scale(parent)
     box = tk.Frame(parent, bg=COLORS["panel"], padx=round(12 * scale), pady=round(8 * scale))
     box.columnconfigure(2, weight=1)
-    # look = green, delete after my OK = purple, change = amber, blocked = red
-    dot_colors = [COLORS["busy"], COLORS["accent_light"], COLORS["error"], COLORS["refused"]]
+    # look = green, change (delete after my OK) = purple, blocked = red
+    dot_colors = [COLORS["busy"], COLORS["accent_light"], COLORS["refused"]]
     for row, ((label, value), dot) in enumerate(zip(access_lines(), dot_colors, strict=True)):
         tk.Label(box, text="●", font=(FONT, 8), fg=dot, bg=COLORS["panel"]).grid(
             row=row, column=0, sticky="w", padx=(0, round(8 * scale)), pady=2)

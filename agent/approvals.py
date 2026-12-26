@@ -10,8 +10,9 @@ Layer 3 (safety). The model can never approve, and my approval never travels thr
    waiting (each ticket works once), has not expired (APPROVAL_MINUTES), and a fresh dry
    run gives exactly the same plan. If anything changed, Kairo must ask again.
 Tickets live in %LOCALAPPDATA%\\Kairo\\approvals.db, which Kairo's tools can never open.
-A new kind of action that needs my OK (send an email; a move outside my Desktop, D-32; uninstalling a program,
-D-55) = one more entry in ACTIONS.
+A new kind of action that needs my OK (uninstalling a program, D-55) = one more entry in ACTIONS. Since D-64 only
+delete, uninstall, a browser click that deletes, and typing into Kairo's own code make new tickets; the other
+kinds stay, so a card made just before that change can still be shown and decided.
 Tests: AP-01 to AP-19 in TEST_CASES.md.
 """
 
@@ -387,7 +388,7 @@ def _delete_outcome(result: dict[str, Any]) -> str:
     return " ".join(sentences) or "Nothing was deleted."
 
 
-# Moves, renames and new folders (D-32): they need a card outside my Desktop, or past the bulk limit.
+# Moves, renames and new folders (D-32): before D-64 they needed a card outside my Desktop or past the bulk limit.
 # Each "prepare" is the planner from agent/moves.py; "run" plans again (approve() has just checked
 # that the plan is unchanged) and does it, journaled with this ticket's number.
 

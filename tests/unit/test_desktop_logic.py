@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from servers import app_windows, chrome_window, desktop_logic
+from servers import screen as screen_adapter
 from servers.desktop_logic import DesktopToolError
 from servers.path_safety import PathNotAllowedError
 
@@ -301,6 +302,24 @@ def test_list_my_windows_front_to_back(screen: dict) -> None:
                                     "title": "notes.md - college - Visual Studio Code", "minimized": False}
     assert [window["window"] for window in result["windows"]] == [101, 102, 103, 104, 105, 106]
     assert screen["raised"] == []  # listing moves nothing
+
+
+def test_windows_of_someone_elses_chrome_profile_are_not_there(screen: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """HD-27 (D-67): a friend's Chrome window (and one whose profile cannot be read) is never listed, shown or
+    typed into; my own Chrome windows and other apps are."""
+    monkeypatch.setattr("agent.screen_rules.MY_CHROME_PROFILES", frozenset({"Profile 3"}))
+    mine = app_windows.AppWindow(201, "Google Chrome", "YouTube - Google Chrome", False, "chrome.exe")
+    friends = app_windows.AppWindow(202, "Google Chrome", "Shalini - Gmail - Google Chrome", False, "chrome.exe")
+    unknown = app_windows.AppWindow(203, "Google Chrome", "Drive - Google Chrome", False, "chrome.exe")
+    screen["windows"] = [friends, unknown, mine, *WINDOWS]
+    monkeypatch.setattr(screen_adapter, "chrome_profile", {201: "Profile3", 202: "Profile17"}.get)
+    listed = [window["window"] for window in desktop_logic.list_windows()["windows"]]
+    assert listed == [201, 101, 102, 103, 104, 105, 106]
+    with pytest.raises(DesktopToolError, match="not open any more"):
+        desktop_logic.switch_window("202")
+    with pytest.raises(DesktopToolError, match="No open window matches"):
+        desktop_logic.type_text("shalini", "hi")
+    assert screen["raised"] == []
 
 
 def test_switch_by_number(screen: dict) -> None:

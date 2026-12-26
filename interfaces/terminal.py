@@ -25,10 +25,9 @@ from config import (
     ALLOWED_ROOTS,
     APPROVAL_ROOTS,
     BRAIN,
-    BULK_LIMIT,
+    COUNTDOWN_SECONDS,
     OLLAMA_MODEL,
     SANDBOX,
-    WRITE_ROOTS,
 )
 
 EXIT_WORDS = {"exit", "quit", "bye"}
@@ -188,10 +187,9 @@ def print_welcome(own_loop: bool = False) -> None:
     else:
         print("  Brain:          Claude Code (your Pro plan)")
     print(f"  Can look in:    {', '.join(str(root) for root in ALLOWED_ROOTS[1:])}")
-    print(f"  Can delete:     {', '.join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX)}"
-          " (only after you type yes)")
-    print(f"  Can change:     {', '.join(str(root) for root in WRITE_ROOTS)} (without asking, up to "
-          f"{BULK_LIMIT} changes per question; more, or anywhere else, only after you type yes)")
+    print(f"  Can change:     {', '.join(str(root) for root in APPROVAL_ROOTS if root != SANDBOX)}"
+          " (moves at once and undoable; delete and uninstall only after you type yes)")
+    print(f"  Sending:        waits {COUNTDOWN_SECONDS} seconds first; press Ctrl+C to stop it")
     print("  Kill switch:    Ctrl+C while Kairo works, or type stop. Type resume to go on.")
     print("  Always blocked: secrets, Windows system folders, other users, Kairo itself")
     print()
