@@ -20,7 +20,7 @@ from mcp.client.stdio import StdioServerParameters
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agent import approvals, killswitch, loop, planner
+from agent import approvals, killswitch, loop, memory, planner, taint
 from agent.brain import SERVERS, SPOKEN_STYLE, STOPPED_ANSWER, BrainError, Reply
 from agent.model import FakeModel, ModelError, ToolCall, Turn
 from agent.planner import PlanAnswer
@@ -325,6 +325,30 @@ def test_the_rules_have_today_my_home_folder_and_the_spoken_style() -> None:
     prompt = loop.system_prompt(now=datetime(2026, 12, 5))
     assert "Today is Saturday 05 December 2026." in prompt and str(Path.home() / "Downloads") in prompt
     assert SPOKEN_STYLE not in prompt and loop.system_prompt(spoken=True).endswith(SPOKEN_STYLE)
+
+
+def test_the_own_loop_gets_my_profile_fresh_each_question(tools: dict[str, Any]) -> None:
+    """PF-08, PF-09 (D-71): the facts I asked Kairo to remember sit in the system message, after the rules; a fact
+    saved since shows in the next question; the question is marked private (D-37)."""
+    memory.remember("The user's college notes are in D:\\College")
+    first = FakeModel(Turn("Opened."))
+    loop.ask("open my college notes", session_id="s1", model=first, servers=tools)
+    rules = first.seen[0][0]["content"]
+    assert rules.startswith(loop.system_prompt().split("\n")[0]) and "D:\\College" in rules
+    assert "D:\\College" not in first.seen[0][-1]["content"]  # never in my question
+    assert taint.is_private("another question", "s1")
+    memory.remember("The user's favourite editor is VS Code")
+    second = FakeModel(Turn("Sure."))
+    loop.ask("and my editor?", session_id="s1", model=second, servers=tools)
+    assert "VS Code" in second.seen[0][0]["content"]
+
+
+def test_without_memories_the_rules_are_unchanged(tools: dict[str, Any]) -> None:
+    """PF-02 in the loop: nothing remembered, nothing added, no private mark."""
+    model = FakeModel(Turn("Hi."))
+    loop.ask("hello", session_id="s2", model=model, servers=tools)
+    assert model.seen[0][0]["content"] == loop.system_prompt()
+    assert not taint.is_private("another question", "s2")
 
 
 def test_long_results_are_cut_and_pictures_are_named() -> None:

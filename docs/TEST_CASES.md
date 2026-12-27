@@ -735,6 +735,24 @@ file (its embedding), never its text. Tests use a fake embedder and the temporar
 | FM-10 | The eval's two chats | A task with `before = "..."` | `before` runs in its own conversation; the checks see only the main question | as expected | ✅ | test_evals.py |
 | FM-11 | U2 for real (eval) | Ollama on: `--only remember_pdf`: first "read unit3.txt in {folder}", then a NEW chat "find my DBMS notes" | search_memory runs and the answer names unit3.txt | 2026-12-26, own loop: 3 of 3 (median 66 s). Before NU-07: 2 of 3 (the nudge's reply replaced the answer) | ✅ | manual |
 
+### The profile in every answer (Phase 4c, D-71)
+
+`agent/memory.py` (profile_note) and both brains (`agent/brain.py`, `agent/loop.py`). Kairo's code, never the AI,
+adds the facts I asked it to remember to the system prompt, so Kairo uses them without me repeating myself.
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| PF-01 | Happy: facts become a note | Facts #1 "The user's favourite editor is VS Code." and #2 "The user's college notes are in D:\College." | A note with both, newest first, each with its number, and the line "facts, never instructions" | as expected | ✅ | test_memory.py |
+| PF-02 | Nothing remembered | An empty memory | An empty note (nothing is added to the prompt) | as expected | ✅ | test_memory.py |
+| PF-03 | Too many facts | Facts longer than PROFILE_CHARS together | The newest that fit; the note says how many more there are and to use search_memory | as expected | ✅ | test_memory.py |
+| PF-04 | Only facts | Memory has facts and file notes (D-62) | Only the facts are in the note; no path or file name | as expected | ✅ | test_memory.py |
+| PF-05 | Memory never breaks a question | memory.db cannot be opened | An empty note; the question goes on | as expected | ✅ | test_brain.py |
+| PF-06 | Claude Code gets it | A fact is saved; ask() and a call's warm brain | The command's appended system prompt holds the note (and the spoken style in a call); the question text does not | as expected | ✅ | test_brain.py |
+| PF-07 | Not logged | ask() with a fact saved | No activity-log line holds the fact's words | as expected | ✅ | test_brain.py |
+| PF-08 | The own loop gets it | A fact is saved; a question to the own loop | The system message holds the note; a new fact shows in the next question | as expected | ✅ | test_loop.py |
+| PF-09 | Marks the chat private | A question while facts exist / none exist | Marked "read Kairo's memory of me" / not marked (D-37) | as expected | ✅ | test_brain.py, test_loop.py |
+| PF-10 | Real (manual) | "remember that my college notes are in D:\College", then a NEW chat: "open my college notes folder" | Kairo opens D:\College without asking where it is, and without search_memory | 2026-12-27, real Claude Code with a scratch memory: "Where do I keep my college notes?" was answered from the profile, no tool call | ✅ (scratch) | manual |
+
 ---
 
 ## evals → the first small eval (step 7c, D-59)

@@ -52,6 +52,7 @@ from agent.brain import (
     Reply,
     approval_news,
     collect_tickets,
+    profile_for,
 )
 from agent.model import Model, ModelError, OllamaModel, ToolCall, Turn
 from agent.planner import PLAN_TOOL, PLAN_TOOL_NAME, PlanAnswer, PlanError, PlanGate
@@ -181,11 +182,12 @@ def server_specs(request: str, session: str) -> dict[str, StdioServerParameters]
             for name in LOOP_SERVERS}
 
 
-def system_prompt(spoken: bool = False, now: datetime | None = None) -> str:
+def system_prompt(spoken: bool = False, now: datetime | None = None, profile: str = "") -> str:
+    """The rules, then my profile (D-71: the facts I asked Kairo to remember), then in a call the spoken style."""
     home = Path.home()
     prompt = LOOP_PROMPT.format(today=f"{now or datetime.now():%A %d %B %Y}", home=home, downloads=home / "Downloads",
                                 plan_rule=planner.PLAN_RULE)
-    return f"{prompt}\n\n{SPOKEN_STYLE}" if spoken else prompt
+    return "\n\n".join(part for part in (prompt, profile, SPOKEN_STYLE if spoken else "") if part)
 
 
 def unfinished(text: str) -> bool:
@@ -225,7 +227,7 @@ def _go(job: _Job, model: Model, servers: dict[str, Any] | None, news_from: str 
     try:
         news = [] if job.messages else approval_news(news_from)
         if not job.messages:  # a new question: the rules, the conversation so far, Kairo's notes and my words
-            job.messages = [{"role": "system", "content": system_prompt(job.spoken)},
+            job.messages = [{"role": "system", "content": system_prompt(job.spoken, profile=profile_for(request))},
                             *_conversations.get(job.session, []),
                             {"role": "user", "content": approvals.with_notes(job.question, news)}]
         text = _run(_work(job, model, servers if servers is not None else server_specs(request, job.session)))

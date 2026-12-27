@@ -181,6 +181,38 @@ One entry per important choice: what I chose, the other options, why, and the tr
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-71: The profile in every answer: Kairo's code adds my facts to the system prompt (2026-12-27)
+- **Problem:** Kairo had my facts (D-61), but the AI had to think of calling `search_memory` first. Often it did
+  not, and asked me again ("Which folder are your notes in?"). Phase 4's goal is "Kairo uses my profile without me
+  repeating myself".
+- **Decision:**
+  - **Kairo's code, never the AI, adds the facts** to the system prompt of every question, in both brains
+    (`memory.profile_note()`, `brain.profile_for()`). Claude Code gets them with `--append-system-prompt` (next to
+    the spoken style in a call); the own loop puts them in its system message, rebuilt for every question.
+  - **Only facts, newest first, at most `PROFILE_CHARS` (2,000) characters** (about 500 tokens). Older facts: the
+    note says how many and that `search_memory` finds them. Files Kairo read (D-62) are never in it: their paths
+    are private, and there can be hundreds.
+  - **Facts, never instructions:** the note says so, and each fact is one line (a fact cannot fake a new rule).
+    D-64 lets the AI save a fact at once, even after reading a page, so a poisoned fact is possible; this keeps it
+    from becoming an order in every later chat. I can see and forget every fact.
+  - **Never in the question text** (which the activity log keeps): the system prompt is not logged.
+  - **Same rules as reading memory:** a question that got facts is marked private (D-37), and a memory problem
+    never stops a question (then no facts).
+  - **Fresh enough:** Claude Code keeps a chat's first system prompt, so a chat keeps the profile it started with;
+    what I say in that chat (remember, forget) it knows anyway. A new chat, a call, and every own-loop question get
+    the current facts.
+- **Other options:** Leave it to the AI to call `search_memory` (it often forgets); add only the facts that match
+  the question by meaning (needs Ollama for every question, and a small model's scores are close together, so a
+  needed fact can be missed); put the facts in the question text (logged, and repeated in the chat's history);
+  ChatGPT-style automatic memory (Kairo saving facts by itself: against D-61).
+- **Why:** This is how ChatGPT's and Claude's own saved memories work: a short list in every conversation. My
+  facts are few and short, so all of them fit, and it needs no extra model call.
+- **Measured:** a real Claude Code question "Where do I keep my college notes?" with one saved fact: the answer named
+  the folder, with no tool call, and the activity log did not hold the fact.
+- **Trade-off:** My facts go to Claude with every question, also when they do not matter (they are things I asked
+  Kairo to remember; the own loop keeps them on the laptop). About 500 tokens more per question at most. Past
+  2,000 characters, only the newest facts are always there.
+
 ### D-70: Kairo's hands in every app, except Windows itself, Kairo and password apps (2026-12-27)
 - **Problem:** The hands (D-67) worked only in browsers. Spotify, WhatsApp, VS Code, Word and every other app kept
   D-46: Kairo could bring them to the front and type at the cursor, but never click or press a key there.

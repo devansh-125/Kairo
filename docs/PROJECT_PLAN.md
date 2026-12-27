@@ -135,8 +135,8 @@ kairo/
 │   ├── loop.py            # (Phase 2) my own agent loop
 │   ├── model.py           # (Phase 2) one interface: Claude Code, Ollama, or a fake for tests
 │   ├── planner.py         # (Phase 2) plan first, then act
-│   ├── memory.py          # (Phase 4)
-│   ├── profile.py         # (Phase 4) my personal profile
+│   ├── memory.py          # ✅ my facts and the files Kairo read (D-61, D-62); the profile in every question (D-71)
+│   ├── (profile.py)       # not needed: my profile is memory.py's facts (D-71)
 │   └── alerts.py          # (Phase 6) proactive alerts
 ├── interfaces/            # Layer 5
 │   ├── terminal.py        # ✅ (asks me "yes or no" for a ticket; Ctrl+C / stop / resume)
@@ -339,7 +339,7 @@ and nothing that changes or sends anything is built before it.
 | 5 | `uninstall_app` with a card (D-55: my choice, it changes D-35) | ✅ done (manual test UN-16 next) |
 | 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
 | 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | ✅ done: 7a (D-57), 7b plan first and retry once (D-58), 7c first eval (D-59); first real run EV-14 8/10, the nudge (D-60) made U1 pass, so U1, U4, U9 pass. Manual tests LP-16 and PL-17 still to do |
-| 8 | Phase 4: memory and profile (D-54: before the add-ons) | in progress: 4a ✅ memory server (D-61: remember, search by meaning, show_profile, forget; a card after private data), 4b ✅ file memory for U2 (D-62: what a file read_file read is about, numbers only, found by search_memory), 4c the profile in every answer next |
+| 8 | Phase 4: memory and profile (D-54: before the add-ons) | ✅ done: 4a ✅ memory server (D-61: remember, search by meaning, show_profile, forget; a card after private data), 4b ✅ file memory for U2 (D-62: what a file read_file read is about, numbers only, found by search_memory), 4c ✅ the profile in every answer (D-71: Kairo's code adds my facts to every question's system prompt, newest first, at most 2,000 characters) |
 | 8b | **Kairo like Skydive** (D-63, my choice 2026-12-26: as powerful as OpenAI's Skydive, with open-source parts and Kairo's safety): 1 ears, 2 eyes (D-65: look and watch, all monitors, private parts blacked out), 3 hands (clicks and typing in any app: a NEW safety rule I approve first, it changes D-46) | ✅ done: 1a ✅ Smart Turn, 1b ✅ live words, 1c ✅ listening while Kairo works; ✅ D-64: only deleting asks, sending waits a 3 s countdown I can cancel ("no", Cancel, the K button), and Kairo talks like Skydive ("On it.", then the result); ✅ 2 eyes (D-65); ✅ voice lock + Hinglish ears (D-66: only my voice asks, anyone in the room can stop, never the speakers; Oriserve Apex writes WhatsApp-style Hinglish); ✅ 3a hands in every browser (D-67: any tab, any of my Chrome profiles, by the screen, no extension needed; others' profiles blacked out); ✅ 1d natural voice (D-68: Kokoro af_heart on the GPU, sentence by sentence, in my own mix: Hinglish with Hindi sounds); ✅ 1e the voice starts while Claude is still writing (D-69: each sentence is said as soon as Claude finishes it); ✅ 3b hands in every app (D-70, my choice: every app except Windows itself, Kairo's own window and folder, and password apps; never runs commands or code) |
 | 9 | Phase 5: evals | |
 | 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
@@ -409,12 +409,12 @@ and nothing that changes or sends anything is built before it.
 - Prompt-injection tests.
 - **Done when:** all safety test cases pass.
 
-### Phase 4 — Memory and profile (Weeks 9–10) — in progress (build order step 8)
+### Phase 4 — Memory and profile (Weeks 9–10) — ✅ done (build order step 8)
 - ✅ 4a (D-61): `memory_server` for both brains: `remember` (only when I ask; a card after a file, picture or
   page in the chat), `search_memory` (by meaning with Ollama's nomic-embed-text, by words without it),
   `show_profile`, `forget`. In `%LOCALAPPDATA%\Kairo\memory.db`; never a secret; never logged.
-- 4b: file memory: what a file is about, saved when Kairo reads it, so U2 finds `unit3.pdf` as "the DBMS PDF".
-- 4c: the profile in every answer, so Kairo uses what it knows without me repeating myself.
+- ✅ 4b (D-62): file memory: what a file is about, saved when Kairo reads it, so U2 finds `unit3.pdf` as "the DBMS PDF".
+- ✅ 4c (D-71): the profile in every answer, so Kairo uses what it knows without me repeating myself.
 - SQLite store for facts and file summaries, with embeddings for search.
 - My personal profile: name, routines, favourite folders and apps, habits.
   I can say "show my profile", edit it, and say "forget that".

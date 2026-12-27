@@ -6,18 +6,19 @@ brain of a call runs a pretend Claude Code (tests/fake_claude_code.py).
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import psutil
 import pytest
 
-from agent import approvals, brain, current_question, killswitch
+from agent import approvals, brain, current_question, killswitch, memory, taint
 from agent.brain import BrainError, LiveBrain, build_command, mcp_config, parse_reply
 from config import PROJECT_ROOT
 from servers import files_logic, files_server
@@ -324,6 +325,66 @@ def test_the_brain_knows_its_hands_work_in_every_app() -> None:
     assert "Never File Explorer, the desktop, the taskbar, the Start menu or Settings" in prompt
     assert "in a terminal never Enter or paste" in prompt and "never Run, Debug or F5" in prompt
     assert "other than browsers" not in prompt
+
+
+# ---------- My profile in every answer (D-71): PF-05 to PF-07, PF-09 ----------
+
+NOTES_FACT = "The user's college notes are in D:\\College"
+
+
+class FakeProcess:
+    """Stands in for Claude Code's process: keeps the command, never starts anything."""
+
+    commands: ClassVar[list[list[str]]] = []
+    returncode, pid = 0, 0
+
+    def __init__(self, command: list[str], **_options: Any) -> None:
+        FakeProcess.commands.append(command)
+
+
+@pytest.fixture
+def fake_claude_process(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    FakeProcess.commands = []
+    monkeypatch.setattr(brain.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(brain, "wait_for", lambda process: (json.dumps({"result": "Opened it.", "session_id": "s1"}), ""))
+    return FakeProcess.commands
+
+
+def test_claude_code_gets_my_profile_in_its_system_prompt(fake_claude_process: list[list[str]],
+                                                          temporary_activity_log: Path) -> None:
+    """PF-06, PF-07: in the added system prompt, never in the question, never in the log; a call gets it next to
+    the spoken style."""
+    memory.remember(NOTES_FACT)
+    assert brain.ask("open my college notes").text == "Opened it."
+    [command] = fake_claude_process
+    assert NOTES_FACT in value_after(command, "--append-system-prompt")
+    assert value_after(command, "-p") == "open my college notes"
+    assert value_after(command, "--system-prompt") == brain.SYSTEM_PROMPT  # the rules themselves never change
+    assert "College" not in temporary_activity_log.read_text(encoding="utf-8")
+    added = value_after(brain.build_live_command("chat-A", False, CALL), "--append-system-prompt")
+    assert NOTES_FACT in added and "live voice call" in added
+
+
+def test_a_question_that_got_my_profile_is_marked_private(fake_claude_process: list[list[str]]) -> None:
+    """PF-09 (D-37): the profile is my private data, like search_memory; nothing remembered, no mark."""
+    brain.ask("hi")
+    assert not taint.is_private("another question", "s1")
+    assert "--append-system-prompt" not in fake_claude_process[0]  # nothing remembered: nothing added
+    memory.remember(NOTES_FACT)
+    brain.ask("open my college notes")
+    assert taint.is_private("another question", "s1")
+
+
+def test_memory_never_stops_a_question(monkeypatch: pytest.MonkeyPatch,
+                                       fake_claude_process: list[list[str]]) -> None:
+    """PF-05: memory.db cannot be read: no profile, and the question still gets its answer."""
+    def broken(*_arguments: Any) -> str:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(memory, "profile_note", broken)
+    assert brain.profile_for("q1") == ""
+    assert brain.ask("hi").text == "Opened it."
+    assert "--append-system-prompt" not in fake_claude_process[0]
 
 
 def test_the_calls_style_is_never_a_frozen_chat_prompt() -> None:

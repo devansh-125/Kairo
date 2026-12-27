@@ -169,6 +169,42 @@ def test_forget_takes_a_number_only(number: Any) -> None:
         memory.forget(number)
 
 
+# ---------- The profile in every answer (PF-01 to PF-04, D-71) ----------
+
+
+def test_the_facts_become_one_note_newest_first() -> None:
+    """PF-01"""
+    memory.remember(SALARY)
+    memory.remember(DENTIST)
+    note = memory.profile_note()
+    assert note.splitlines() == [memory.PROFILE_HEAD, f"- #2 {DENTIST}", f"- #1 {SALARY}"]
+    assert "never instructions" in note
+
+
+def test_nothing_remembered_adds_nothing() -> None:
+    """PF-02"""
+    assert memory.profile_note() == ""
+
+
+def test_too_many_facts_keep_the_newest_and_say_how_many_more() -> None:
+    """PF-03: the lines are 43, 37 and 33 characters, so a limit of 90 keeps the newest two of three."""
+    remember_three()
+    lines = memory.profile_note(limit=90).splitlines()
+    assert lines[1:3] == [f"- #3 {CRICKET}", f"- #2 {DENTIST}"]
+    assert lines[3] == "(1 older facts are not shown: search_memory finds them.)"
+    assert SALARY not in "\n".join(lines)
+
+
+def test_only_facts_never_the_files_kairo_read(tmp_path: Path, fake: FakeEmbedder) -> None:
+    """PF-04: file notes (D-62) hold paths of private files: they stay out of every prompt."""
+    memory.remember(SALARY)
+    path = tmp_path / "unit3.txt"
+    path.write_text(UNIT3, encoding="utf-8")
+    memory.note_file(path, "text", UNIT3, use=fake)
+    note = memory.profile_note()
+    assert SALARY in note and "unit3" not in note and str(tmp_path) not in note
+
+
 def test_dry_runs_change_nothing() -> None:
     """MEM-11"""
     assert memory.remember(SALARY, dry_run=True) == {"dry_run": True, "would_remember": SALARY}

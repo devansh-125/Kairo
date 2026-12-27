@@ -30,7 +30,7 @@ from typing import IO, Any
 
 import psutil
 
-from agent import approvals, current_question, killswitch, taint
+from agent import approvals, current_question, killswitch, memory, taint
 from agent.activity_log import log_event
 from agent.answer_stream import AnswerStream
 from agent.approvals import Ticket
@@ -208,6 +208,26 @@ def ask(question: str, session_id: str | None = None, spoken: bool = False) -> R
     return reply
 
 
+def profile_for(request: str) -> str:
+    """The facts I asked Kairo to remember, for the system prompt (D-71). Reading them marks the question
+    private, like search_memory (D-37). A memory problem never stops a question: then no facts."""
+    note = profile_note()
+    if note:
+        try:
+            taint.mark_private(request, taint.READ_MEMORY)
+        except (sqlite3.Error, OSError):
+            return ""  # never send private data without its mark
+    return note
+
+
+def profile_note() -> str:
+    """memory.profile_note(), or nothing if memory cannot be read."""
+    try:
+        return memory.profile_note()
+    except (sqlite3.Error, OSError):
+        return ""
+
+
 def approval_news(session_id: str | None) -> list[Ticket]:
     """What I decided about this conversation's approvals since the last question (told to the AI)."""
     try:
@@ -228,10 +248,10 @@ def collect_tickets(reply: Reply, request: str, news: list[Ticket]) -> None:
 
 
 def _run_claude(question: str, session_id: str | None, spoken: bool = False, request: str = "") -> Reply:
-    """Start `claude -p` in the background and wait for its answer."""
+    """Start `claude -p` in the background, with my profile (D-71), and wait for its answer."""
     BRAIN_FOLDER.mkdir(exist_ok=True)
     process = subprocess.Popen(
-        build_command(question, session_id, spoken, request),
+        build_command(question, session_id, spoken, request, profile_for(request)),
         cwd=BRAIN_FOLDER,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -285,9 +305,12 @@ def _seconds_since(started: float) -> float:
 
 
 def build_command(question: str, session_id: str | None = None, spoken: bool = False,
-                  request: str = "") -> list[str]:
-    """The exact `claude -p` command, with every lock turned on. Calls add the spoken style."""
-    command = [_claude(), "-p", question, *_locks(mcp_config(request, session_id), spoken), "--output-format", "json"]
+                  request: str = "", profile: str = "") -> list[str]:
+    """The exact `claude -p` command, with every lock turned on. Calls add the spoken style, and my profile
+    (D-71) is added to the system prompt. Claude Code keeps a chat's first system prompt, so a chat keeps the
+    profile it started with; what I say in the chat (remember, forget) it knows anyway."""
+    command = [_claude(), "-p", question, *_locks(mcp_config(request, session_id), spoken, profile),
+               "--output-format", "json"]
     if session_id:
         command += ["--resume", session_id]
     return command
@@ -296,9 +319,10 @@ def build_command(question: str, session_id: str | None = None, spoken: bool = F
 def build_live_command(session_id: str, resume: bool, call: str) -> list[str]:
     """A call's warm brain (D-43): every lock of build_command, questions in and answers out as
     JSON lines, and the spoken style sent with every question (never a chat's frozen prompt).
+    My profile (D-71) as it is when the call's Claude Code starts.
     Partial messages: the answer comes in small pieces while Claude writes it, so the voice can start (D-69)."""
     command = [
-        _claude(), "-p", *_locks(mcp_config(session=session_id, call=call), spoken=True),
+        _claude(), "-p", *_locks(mcp_config(session=session_id, call=call), spoken=True, profile=profile_note()),
         "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         "--include-partial-messages", "--system-prompt-snapshot", "off",
     ]
@@ -313,8 +337,9 @@ def _claude() -> str:
     return claude
 
 
-def _locks(servers: dict, spoken: bool) -> list[str]:
-    """The options that lock Claude Code down to Kairo's tools and rules (D-15)."""
+def _locks(servers: dict, spoken: bool, profile: str = "") -> list[str]:
+    """The options that lock Claude Code down to Kairo's tools and rules (D-15), then my profile (D-71) and,
+    in a call, the spoken style."""
     locks = [
         "--tools", "",                                   # lock 1: no built-in tools at all
         "--mcp-config", json.dumps(servers),
@@ -324,7 +349,8 @@ def _locks(servers: dict, spoken: bool) -> list[str]:
         "--setting-sources", "",                         # lock 4: ignore my Claude Code settings
         "--system-prompt", SYSTEM_PROMPT,
     ]
-    return locks + (["--append-system-prompt", SPOKEN_STYLE] if spoken else [])
+    added = [part for part in (profile, SPOKEN_STYLE if spoken else "") if part]
+    return locks + (["--append-system-prompt", "\n\n".join(added)] if added else [])
 
 
 def mcp_config(request: str = "", session: str | None = None, call: str = "") -> dict:
@@ -419,6 +445,7 @@ class LiveBrain:
                 if self._closed:
                     raise BrainError(CALL_ENDED)
                 news = approval_news(self.session_id)
+                profile_for(request)  # the call's system prompt holds my profile: this question saw it (D-37, D-71)
                 reply = self._answer(approvals.with_notes(question, news), request, on_progress or _ignore, on_speech)
                 collect_tickets(reply, request, news)
             except BrainError as error:

@@ -90,6 +90,7 @@ OLLAMA_URL: str = "http://127.0.0.1:11434"  # Ollama's own address on this lapto
 # (`ollama pull nomic-embed-text`). Without Ollama, search falls back to words. Stored in %LOCALAPPDATA%\Kairo.
 EMBED_MODEL: str = "nomic-embed-text"
 MEMORY_FACT_CHARS: int = 500        # the longest fact Kairo remembers
+PROFILE_CHARS: int = 2000           # how many characters of facts go into every question's system prompt (D-71)
 # A meaning-search hit below this similarity is not shown. Measured with nomic-embed-text (2026-12-26): unrelated
 # facts score 0.36-0.60 (median about 0.48), clear matches 0.65-0.80. So this only drops the clearly unrelated half;
 # the best few go to the model, which judges them (scores are only meaningful compared with each other).
