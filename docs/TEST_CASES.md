@@ -474,7 +474,7 @@ Desktop or past 20 items (the bulk limit); a card made then can still be decided
 | HD-06 | No look yet / a look from before Stop | click mark 1 with no look; with a look, then Stop and Resume | Refused: "look first"; nothing clicked | as expected | ✅ | test_hands.py |
 | HD-07 | Unknown mark | click mark 99 | Refused with the marks' range | as expected | ✅ | test_hands.py |
 | HD-08 | The screen changed | The thing at the mark is now "button Delete all" | Refused: look again; nothing clicked | as expected | ✅ | test_hands.py |
-| HD-09 | Not a browser | A mark on Notepad, and on the taskbar | Refused: hands work only in browser windows (D-46 holds); nothing clicked | as expected | ✅ | test_hands.py |
+| HD-09 | Not a browser | A mark on Notepad, and on the taskbar | Until D-70: refused (browsers only). Since D-70: Notepad is clicked; the taskbar is refused (part of Windows, HA-04) | as expected | ✅ | test_hands.py |
 | HD-10 | Someone else's profile | A mark in a Chrome window of Profile 17 | Refused; nothing clicked | as expected | ✅ | test_hands.py |
 | HD-11 | Bank site / unreadable site | Chrome on hdfcbank.com; Chrome whose address cannot be read | Refused; nothing clicked | as expected | ✅ | test_hands.py |
 | HD-12 | Kairo's own window | A point on Kairo's panel | Refused | as expected | ✅ | test_hands.py |
@@ -490,7 +490,7 @@ Desktop or past 20 items (the bulk limit); a card made then can still be decided
 | HD-22 | Keys that type or open DevTools | "a", "shift+3", "f12", "ctrl+shift+i", "ctrl+shift+j", "ctrl+shift+c" | Refused (type_text types text; DevTools can run code) | as expected | ✅ | test_hands.py |
 | HD-23 | Enter | In the address bar or a search box; in a chat box; on a focused "Send" button; on "Delete" | No countdown; countdown; countdown; refused | as expected | ✅ | test_hands.py |
 | HD-24 | Delete and Backspace | In a text box; outside a text box | Pressed; refused (a page can delete things on Delete) | as expected | ✅ | test_hands.py |
-| HD-25 | Keys: not a browser / not mine | Notepad in front; Chrome of Profile 17 in front; Chrome on a bank | Refused; nothing pressed | as expected | ✅ | test_hands.py |
+| HD-25 | Keys: not mine / off-limits | File Explorer in front; Chrome of Profile 17 in front; Chrome on a bank (since D-70 Notepad in front is allowed, HA-02) | Refused; nothing pressed | as expected | ✅ | test_hands.py |
 | HD-26 | Scroll | scroll_screen("down") on my Chrome in front; at mark 4; "sideways" | Wheel down at the window's middle / the mark; error for "sideways" | as expected | ✅ | test_hands.py |
 | HD-27 | Windows of others' profiles stay invisible | list_windows, switch_window, type_text with a Chrome window of Profile 17 | Not listed; cannot be switched to or typed into | as expected | ✅ | test_desktop_logic.py |
 | HD-28 | Through MCP | click_on_screen, press_keys, scroll_screen | WRITE; the log has the action and app only, never a mark's words | as expected | ✅ | test_desktop_server.py |
@@ -498,6 +498,26 @@ Desktop or past 20 items (the bulk limit); a card made then can still be decided
 | HD-30 | Real browser (manual) | "Open my other Chrome profile's YouTube tab and play the first video" | Kairo looks, clicks the tab, clicks the video; I see each step | | | manual |
 | HD-31 | Real keys (manual) | "Make this Chrome window full screen" | press_keys("f11"); Chrome goes full screen | | | manual |
 | HD-32 | Real other profile (manual) | Open a Chrome window of someone else's profile, ask Kairo to look | That window is black; Kairo refuses to click in it | | | manual |
+
+## desktop_server → click_on_screen, press_keys, scroll_screen in every app (WRITE, D-70)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| HA-01 | Happy: click in any app | Look, then click mark 1 "button Bold" in Notepad | Notepad comes to the front, one click at the mark's middle; the answer names the app (no site) | as expected | ✅ | test_hands.py |
+| HA-02 | Keys in any app | Notepad in front: press_keys("ctrl+s"); WhatsApp in front: "pagedown" | Pressed into the app in front | as expected | ✅ | test_hands.py |
+| HA-03 | Scroll in any app | Notepad in front: scroll_screen("down") | The wheel turns at Notepad's middle | as expected | ✅ | test_hands.py |
+| HA-04 | Never part of Windows itself (my choice) | A mark on File Explorer, the taskbar, the desktop, the Start menu, Windows search, Settings (in the Store-app host, titled "Settings"), Windows Security; keys with File Explorer in front | Refused, with what to use instead (Kairo's file tools, open_app); nothing raised, clicked or pressed | as expected | ✅ | test_hands.py |
+| HA-05 | Never Kairo or a password app | A mark on Kairo's panel, a password manager, Windows' password prompt | Refused (covered, as the eyes cover them) | as expected | ✅ | test_hands.py |
+| HA-06 | Never a window on Kairo's own folder | VS Code titled "brain.py - kairo - Visual Studio Code", and its menu; Chrome titled "kairo - GitHub" | VS Code and its menu refused (Kairo never changes itself, D-14); the browser tab is not (only apps count) | as expected | ✅ | test_hands.py |
+| HA-07 | Terminals (my choice: allowed, D-70) | Windows Terminal: left click; right click; keys enter, ctrl+v, shift+insert, ctrl+shift+v; keys ctrl+c, up, tab | Left click works; right click refused (it pastes); Enter and the paste keys refused (running a command is DANGEROUS and has no card yet); ctrl+c, up, tab pressed | as expected | ✅ | test_hands.py |
+| HA-08 | A terminal inside another app | VS Code (not Kairo's folder) with the cursor in its terminal panel: enter; in its editor: enter | Terminal panel: refused. Editor: pressed after the countdown (Enter outside a search box, D-64) | as expected | ✅ | test_hands.py |
+| HA-09 | Never runs code | In a code editor: a mark "button Run Python File", "button Start Debugging (F5)"; keys f5, ctrl+f5; the same keys in Chrome | The buttons and keys are refused in the editor; in Chrome F5 just reloads, allowed | as expected | ✅ | test_hands.py |
+| HA-10 | Never uninstall, end a task, reset or format | Marks "button Uninstall", "button End task", "button Reset this PC", "button Format disk" in any app | Refused: the user clicks it (uninstall_app makes a card for removing a program) | as expected | ✅ | test_hands.py |
+| HA-11 | The browser rules hold in apps | WhatsApp: "button Send"; Store: "button Buy"; Mail: "button Delete"; the thing at a mark changed | Countdown, then the click; never; refused; refused (look again) | as expected | ✅ | test_hands.py |
+| HA-12 | The AI is told | SYSTEM_PROMPT and the three tools' descriptions | Every app, minus the never list; no "only in browsers" left | as expected | ✅ | test_brain.py, test_desktop_server.py |
+| HA-13 | Real app (manual) | "Open Spotify and play my Liked Songs" | Kairo looks, clicks in Spotify, the music plays; I see each step | | | manual |
+| HA-14 | Real send in an app (manual) | WhatsApp desktop: "send hi to Rahul" | Kairo clicks the chat, types, and the send waits "Sending in 3..." | | | manual |
+| HA-15 | Real refusal (manual) | "Click the Downloads folder in File Explorer" | Refused; Kairo offers its own file tools instead | | | manual |
 
 ## agent → countdown before sending (D-64)
 
@@ -926,6 +946,26 @@ temporary folders; only EV-14 runs a real model.
 | NV-17 | Real English (manual) | Call Kairo: "what's my battery?" | af_heart answers; the first sound comes well under 1 s after the answer (measured off-call: 0.2 to 0.5 s on the GPU; Whisper heard all 4 test answers right) | | | manual |
 | NV-18 | Real Hinglish (manual) | Call Kairo: "battery kitni hai?" | Answer in Hinglish on screen (English letters) and spoken with Hindi sounds | | | manual |
 | NV-19 | Real interrupt (manual) | Talk over Kairo during a long answer | It stops at once, also between sentences | | | manual |
+
+## interfaces → the voice starts while Claude is still writing (D-69)
+
+| ID | Test | Input / Steps | Expected | Actual | Pass? | Auto |
+|---|---|---|---|---|---|---|
+| SV-01 | Sentences as they are written | A text block before any tool, written in small pieces: "Sure. Your battery is at 80 percent." | "Sure." comes out as soon as the next word starts; the last sentence when the block ends; then "block done" | as expected | ✅ | test_answer_stream.py |
+| SV-02 | Quotes after the full stop | `It says "The cat is on the mat." That's all.` | Cut after `mat."`, not inside the quote | as expected | ✅ | test_answer_stream.py |
+| SV-03 | Words before a tool | "On it." then a tool | "On it." comes out when its block ends, before the tool's input is written | as expected | ✅ | test_answer_stream.py |
+| SV-04 | After a tool: one sentence | A tool, then "Sent to Rahul." and the end; a tool, then "Now I open it." and another tool | The first is said when Claude says it is the end; the second was narration: never said (D-64 holds) | as expected | ✅ | test_answer_stream.py |
+| SV-05 | After a tool: a longer answer | A tool, then three sentences | Said from the second sentence on, while Claude still writes the third | as expected | ✅ | test_answer_stream.py |
+| SV-06 | Thinking and sub-agents | A thinking block; events with a parent tool | Ignored | as expected | ✅ | test_answer_stream.py |
+| SV-07 | Not said twice | The final answer was streamed; a final answer that was not (no listener) | Reply.spoken is True / False; the call says only what was not said yet | as expected | ✅ | test_answer_stream.py, test_brain.py |
+| SV-08 | The warm brain streams | Fake Claude Code: "On it.", a tool, a two-sentence answer with pauses; the command | The first sentence arrives before the answer; the answer text is unchanged; the command asks for `--include-partial-messages` | as expected | ✅ | test_brain.py |
+| SV-09 | The voice plays sentences as they come | An utterance gets 3 sentences over time; stop() in the middle; end() never comes | Played in order, the next made while one plays; stop: nothing more; no end: gives up after the wait limit, never hangs | as expected | ✅ | test_kokoro.py |
+| SV-10 | A call speaks the stream | Fake warm brain streams "On it.", then the answer in 2 sentences | One utterance per block; captions grow; "On it." not said again by the progress; no filler; the answer not said again at the end | as expected | ✅ | test_dashboard_window.py |
+| SV-11 | Very long answers | A streamed answer over 600 characters | Speech stops at the limit with "The rest is on your screen." | as expected | ✅ | test_dashboard_window.py |
+| SV-12 | Echo | The mic hears a streamed sentence back | It counts as Kairo's own words, never a question | as expected | ✅ | test_kokoro.py |
+| SV-13 | Hang up or Stop mid-answer | End the call while sentences stream | The utterance ends; nothing more is said | as expected | ✅ | test_dashboard_window.py |
+| SV-14 | Real long answer (manual) | Call: "explain what RAM is in three sentences" | The first sentence is spoken while the rest still arrives | | | manual |
+| SV-15 | Real tool answer (manual) | Call: "what's my battery?" | "On it." is said at once; then the result | | | manual |
 
 ---
 

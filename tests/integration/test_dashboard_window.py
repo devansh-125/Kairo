@@ -183,6 +183,20 @@ def test_button_opens_and_hides_the_panel(root: tk.Toplevel) -> None:
     assert root.state() == "withdrawn"
 
 
+class FakeUtterance:
+    """Sentences handed to the voice while Claude writes them (D-69), and whether the block was closed."""
+
+    def __init__(self) -> None:
+        self.sentences: list[str] = []
+        self.ended = False
+
+    def add(self, text: str) -> None:
+        self.sentences.append(text)
+
+    def end(self) -> None:
+        self.ended = True
+
+
 class FakeVoice:
     """A pretend microphone and speaker. `heard` is what the 'user' says, one item per listen.
 
@@ -207,6 +221,8 @@ class FakeVoice:
         self.mic_offs = 0
         self.mic_kept_open: list[bool] = []  # for each listen: did the mic stay open afterwards?
         self.hears = 0                # sentences handed over by "Wake up Kairo" (D-45)
+        self.streamed: list[FakeUtterance] = []  # words said while Claude wrote them (D-69)
+        self.already_said: list[str] = []        # answers that came after their words were streamed
         self.level = 0.12
 
     def prepare(self) -> None:
@@ -252,6 +268,18 @@ class FakeVoice:
     def say(self, text: str, filler: bool = False) -> None:
         self.said.append(text)
         self.fillers += filler
+
+    def say_stream(self) -> "FakeUtterance":
+        self.streamed.append(FakeUtterance())
+        return self.streamed[-1]
+
+    def answered(self, text: str) -> None:
+        """The answer's words were already said while Claude wrote them: the 'user' may speak again."""
+        self.already_said.append(text)
+        self.waiting_for_answer = False
+        if self.listening_now:
+            self.listening_now = False
+            self._speak_next(True)
 
     def interrupt(self) -> None:
         self.interrupts += 1
@@ -355,8 +383,11 @@ class FakeLiveBrain:
     def start(self) -> None:
         self.started.set()
 
-    def ask(self, question: str, on_progress: Callable[[str], None] | None = None) -> Reply:
+    def ask(self, question: str, on_progress: Callable[[str], None] | None = None,
+            on_speech: Callable[[str | None], None] | None = None) -> Reply:
         self.asked.append(question)
+        if on_speech and "stream" in question:  # sentences while Claude writes (D-69): "On it.", a tool, the answer
+            return self._stream(question, on_speech, on_progress)
         if "battery" in question and on_progress:
             on_progress("Let me check your **battery**.")
             time.sleep(0.6)
@@ -367,6 +398,25 @@ class FakeLiveBrain:
             time.sleep(0.3)
             return Reply("Sent to Rahul.", "call-session")
         return Reply("It is full.", "call-session")
+
+    def _stream(self, question: str, on_speech: Callable[[str | None], None],
+                on_progress: Callable[[str], None] | None) -> Reply:
+        if "long" in question:  # 15 sentences of 49 letters: more than MAX_SPOKEN_CHARACTERS (600)
+            sentences = [f"Sentence {number:02d} of a very long answer is right here." for number in range(15)]
+            for sentence in sentences:
+                on_speech(sentence)
+            on_speech(None)
+            return Reply(" ".join(sentences), "call-session", spoken=True)
+        on_speech("On it.")
+        on_speech(None)
+        if on_progress:
+            on_progress("On it.")
+        time.sleep(0.4 if "slow" in question else 0.1)  # the tool runs
+        on_speech("Your battery is full.")
+        time.sleep(0.6 if "slow" in question else 0.0)
+        on_speech("It is charging.")
+        on_speech(None)
+        return Reply("Your battery is full. It is charging.", "call-session", spoken=True)
 
     def close(self) -> None:
         self.closed = True
@@ -423,6 +473,55 @@ def test_like_skydive_only_the_first_words_of_a_task_are_said(root: tk.Toplevel)
     assert fake.said == ["On it."]
     assert "Now I type the message." in transcript(chat)
     chat.end_call()
+
+
+def test_a_call_says_sentences_while_claude_writes(root: tk.Toplevel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SV-10 (D-69): one utterance per block; "On it." not said again by the progress; no filler; the captions
+    grow; the answer is not said a second time when it is complete."""
+    import interfaces.chat_view as chat_view_module
+
+    monkeypatch.setattr(chat_view_module, "FILLER_AFTER_MS", 300)  # comes after "On it.", while the tool runs
+    fake = FakeVoice(heard=["stream my battery slowly"])
+    events: list[tuple[str, str]] = []
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("cold", "s"), voice_factory=lambda: fake,
+                    call_brain=FakeLiveBrain)
+    chat.on_call_event = lambda kind, text: events.append((kind, text))
+    chat.set_mode("call")
+    wait_until(root, lambda: fake.already_said == ["Your battery is full. It is charging."])
+    assert [one.sentences for one in fake.streamed] == [["On it."], ["Your battery is full.", "It is charging."]]
+    assert all(one.ended for one in fake.streamed)
+    assert fake.said == [] and fake.fillers == 0 and fake.spoken == []
+    captions = [text for kind, text in events if kind == "kairo"]
+    assert captions.index("Your battery is full.") < captions.index("Your battery is full. It is charging.")
+    assert "Your battery is full. It is charging." in transcript(chat)
+    chat.end_call()
+
+
+def test_a_very_long_streamed_answer_stops_at_the_limit(root: tk.Toplevel) -> None:
+    """SV-11: like a typed answer, speech ends with "The rest is on your screen." after about 600 letters."""
+    fake = FakeVoice(heard=["stream a long answer"])
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("cold", "s"), voice_factory=lambda: fake,
+                    call_brain=FakeLiveBrain)
+    chat.set_mode("call")
+    wait_until(root, lambda: len(fake.already_said) == 1)
+    [utterance] = fake.streamed
+    assert utterance.sentences[-1] == "The rest is on your screen."
+    assert 0 < sum(len(one) for one in utterance.sentences[:-1]) <= 600 and len(utterance.sentences) == 13
+    assert "Sentence 14" in transcript(chat)  # the whole answer is still on the screen
+    chat.end_call()
+
+
+def test_hanging_up_mid_stream_says_nothing_more(root: tk.Toplevel) -> None:
+    """SV-13: the call ends after the first sentence: the utterance is closed, the rest is never said."""
+    fake = FakeVoice(heard=["stream my battery slowly"])
+    chat = ChatView(root, lambda question, session_id, spoken=False: Reply("cold", "s"), voice_factory=lambda: fake,
+                    call_brain=FakeLiveBrain)
+    chat.set_mode("call")
+    wait_until(root, lambda: len(fake.streamed) == 2 and fake.streamed[1].sentences == ["Your battery is full."])
+    chat.end_call()
+    wait_until(root, lambda: not chat.busy)
+    assert fake.streamed[1].ended and fake.streamed[1].sentences == ["Your battery is full."]
+    assert fake.already_said == [] and fake.spoken == []
 
 
 def test_mute_and_interrupt(root: tk.Toplevel) -> None:

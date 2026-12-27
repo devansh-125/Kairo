@@ -8,6 +8,8 @@ What it does depends on the question:
   "who"     answers "pid <its process id> question <the id on the call's board>"
   "echo"    answers with the whole message it got (to see Kairo's approval notes)
   "battery" writes "Let me check your battery.", uses a tool (0.5 s), then answers "It is full."
+  "stream"  like the real one with --include-partial-messages (D-69): "On it." in pieces, a tool, then a
+            three-sentence answer in pieces, waiting 0.6 s before the last sentence (and one sub-agent event)
   "hand"    makes a "your turn in Chrome" ticket for the board's question, like browser_hand_over
   "hang"    starts a child process (like an MCP server) and never answers
   "slow"    answers "done" after 1.5 s
@@ -39,6 +41,38 @@ def result(session: str, text: str, error: bool = False, errors: list[str] | Non
          "result": text, "errors": errors or [], "session_id": session})
 
 
+def piece(event: dict, parent: str | None = None) -> None:
+    """One partial-message event, as Claude Code wraps it."""
+    say({"type": "stream_event", "event": event, "parent_tool_use_id": parent})
+
+
+def streamed_text(index: int, pieces: list[str], pause_before_last: float = 0.0) -> None:
+    """A text block written in pieces, then the whole block as an "assistant" event (as seen on 2026-12-27)."""
+    piece({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
+    for number, words in enumerate(pieces):
+        if number == len(pieces) - 1:
+            time.sleep(pause_before_last)
+        piece({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": words}})
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": "".join(pieces)}]}})
+    piece({"type": "content_block_stop", "index": index})
+
+
+def stream_answer(session: str) -> None:
+    piece({"type": "message_start", "message": {}})
+    streamed_text(0, ["On ", "it."])
+    piece({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "name": "battery"}})
+    say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__kairo-system__battery"}]}})
+    piece({"type": "content_block_stop", "index": 1})
+    piece({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})
+    piece({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "A sub-agent. "}},
+          parent="toolu_1")
+    time.sleep(0.2)
+    piece({"type": "message_start", "message": {}})
+    streamed_text(0, ["Your battery ", "is full. It is ", "charging. ", "Unplug it soon."], pause_before_last=0.6)
+    piece({"type": "message_delta", "delta": {"stop_reason": "end_turn"}})
+    result(session, "Your battery is full. It is charging. Unplug it soon.")
+
+
 def saved() -> set[str]:
     file = FOLDER / "saved.txt"
     return set(file.read_text().split()) if file.exists() else set()
@@ -50,6 +84,8 @@ def answer(question: str, session: str, call: str) -> None:
         result(session, question)
     elif "who" in question:
         result(session, f"pid {os.getpid()} question {current_question.current(call)}")
+    elif "stream" in question:
+        stream_answer(session)
     elif "battery" in question:
         say({"type": "assistant", "message": {"content": [{"type": "text", "text": "Let me check your battery."}]}})
         say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__kairo-system__battery"}]}})

@@ -125,6 +125,78 @@ def test_the_queue_still_keeps_order_across_answers() -> None:
     assert played == ["a1", "a2", "b1", "b2"]
 
 
+# ---------- SV-09 sentences said as they come (D-69) ----------
+
+
+def test_an_utterance_is_said_as_its_sentences_arrive() -> None:
+    """SV-09: sentence 1 plays before sentence 2 even exists; sentence 3 is made while 2 plays; in order."""
+    natural = FakeNatural()
+    utterance = voice.Utterance()
+    arrived = threading.Event()
+
+    def play(name: str, stopped: threading.Event) -> None:
+        if name == "one":
+            utterance.add("two")  # Claude writes sentence 2 while sentence 1 is heard
+            utterance.add("three")
+        if name == "two":
+            soon(lambda: "three" in natural.made)
+            utterance.end()
+        arrived.set()
+
+    speaker, played = speaker_with(natural, play)
+    utterance.add("one")
+    speaker.speak(utterance)
+    assert played == ["one", "two", "three"] and arrived.is_set()
+
+
+def test_stop_ends_an_utterance_at_once() -> None:
+    """SV-09: talking over Kairo during sentence 1: nothing more, even though end() never came."""
+    natural = FakeNatural()
+    utterance = voice.Utterance()
+    speaker: Speaker
+
+    def play(name: str, stopped: threading.Event) -> None:
+        utterance.add("two")
+        speaker.stop()
+
+    speaker, played = speaker_with(natural, play)
+    utterance.add("one")
+    done = threading.Thread(target=speaker.speak, args=(utterance,))
+    done.start()
+    done.join(timeout=5)
+    assert not done.is_alive() and played == ["one"]
+
+
+def test_an_utterance_that_never_ends_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SV-09: a brain that died mid-answer: after the wait limit the voice moves on to what comes next."""
+    monkeypatch.setattr(voice, "UTTERANCE_WAIT_SECONDS", 0.3)
+    natural = FakeNatural()
+    speaker, played = speaker_with(natural)
+    utterance = voice.Utterance()
+    utterance.add("one")
+    speaker.speak(utterance)  # returns after about 0.3 s of nothing new
+    speaker.speak("next")
+    assert played == ["one", "next"]
+
+
+def test_streamed_sentences_count_as_kairos_own_words() -> None:
+    """SV-12: the session remembers each streamed sentence for the echo check, and answered() says nothing."""
+    class Mute:
+        def speak(self, text: Any, filler: bool = False) -> None:
+            for _ in text.texts(threading.Event(), wait_seconds=0.1) if isinstance(text, voice.Utterance) else []:
+                pass
+
+    session = VoiceSession(recorder=SimpleNamespace(), transcriber=SimpleNamespace(), speaker=Mute(),
+                           microphone=SimpleNamespace(), voice_lock=False)
+    utterance = session.say_stream()
+    utterance.add("Your battery is at eighty percent.")
+    utterance.add("It is charging now.")
+    utterance.end()
+    session.answered("Your battery is at eighty percent. It is charging now.")
+    assert voice.is_echo("your battery is at eighty percent it is charging", session.last_spoken)
+    assert session._said_while_thinking == ""
+
+
 # ---------- NV-12 fallback ----------
 
 

@@ -53,6 +53,16 @@ async def test_every_tool_that_changes_something_is_write() -> None:
     assert "VS Code" in tools["open_app"].description and "WhatsApp" in tools["open_app"].description
 
 
+async def test_the_hands_say_every_app_and_the_never_list() -> None:
+    """HA-12 (D-70): the three hands are for any app, and name where they never go."""
+    async with Client(mcp) as client:
+        tools = {tool.name: tool.description or "" for tool in (await client.list_tools()).tools}
+    assert "any app" in tools["click_on_screen"] and "File Explorer" in tools["click_on_screen"]
+    assert "app or browser window in front" in tools["press_keys"] and "terminal" in tools["press_keys"]
+    assert "app or browser window" in tools["scroll_screen"]
+    assert not tools["click_on_screen"].startswith("Click in a browser window")  # the old D-67 wording is gone
+
+
 async def test_uninstall_app_through_mcp_only_makes_a_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                                            temporary_activity_log: Path) -> None:
     """UN-04 through MCP: the brain gets "needs_approval" and a ticket; the log says "waiting"; nothing starts

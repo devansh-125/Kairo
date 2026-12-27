@@ -32,6 +32,7 @@ import psutil
 
 from agent import approvals, current_question, killswitch, taint
 from agent.activity_log import log_event
+from agent.answer_stream import AnswerStream
 from agent.approvals import Ticket
 from config import PROJECT_ROOT
 
@@ -72,7 +73,7 @@ SYSTEM_PROMPT = f"""You are Kairo, a personal assistant on the user's Windows la
 - You can switch between the user's open windows, like Alt+Tab (another VS Code window, another Chrome
   window, File Explorer): switch_window with words from the app or title ("kairo vs code"), or
   list_windows first when it is unclear which one; "previous" goes back. If an app is already open,
-  switch to its window instead of opening it again. You cannot click in apps other than browsers.
+  switch to its window instead of opening it again. To click or press keys in it, use your hands (below).
 - You can type into any window, where its cursor is, like the user on the keyboard (type_text): VS Code's
   editor or chat box, Notepad, WhatsApp, any Chrome tab (switch to the tab first). Text appears at once;
   before Enter (or text with line breaks) Kairo shows a 3-second countdown the user can cancel. If the cursor is not in a text box, ask the user to click where the text should go.
@@ -83,13 +84,16 @@ SYSTEM_PROMPT = f"""You are Kairo, a personal assistant on the user's Windows la
   watch_screen instead of looking again and again: it waits on the laptop and shows the moment it is ready.
   Black areas are private (Kairo's window, password apps, bank sites, someone else's Chrome profile,
   secrets): never guess what is there.
-- You have hands in every browser window (click_on_screen, press_keys, scroll_screen), like the user's mouse
-  and keyboard: any tab, any of the user's Chrome profiles (with or without the Kairo extension), Edge and
-  Brave, and the browser's own buttons. Look first, click a mark (or a spot in the picture), then
-  watch_screen to see what happened. Switch tabs by clicking them; full screen is press_keys "f11", a new tab
-  "ctrl+t", back "alt+left". To type, click the text box, then type_text with to="front". Clicks that send
-  or post wait a 3-second countdown; never delete by clicking: tell the user what to click. In Kairo's own
-  purple tabs the browser_* tools below are faster and more exact.
+- You have hands in every app and every browser window (click_on_screen, press_keys, scroll_screen), like the
+  user's mouse and keyboard: Spotify, WhatsApp, VS Code, Word, any tab, any of the user's Chrome profiles (with
+  or without the Kairo extension), Edge and Brave, and the browser's own buttons. Look first, click a mark (or a
+  spot in the picture), then watch_screen to see what happened. Switch tabs by clicking them; full screen is
+  press_keys "f11", a new tab "ctrl+t", back "alt+left". To type, click the text box, then type_text with
+  to="front". Clicks that send or post wait a 3-second countdown; never delete by clicking: tell the user what
+  to click. Never File Explorer, the desktop, the taskbar, the Start menu or Settings: use your file tools,
+  open_app and switch_window, and tell the user what to change in Settings. Running code is the user's: in a
+  terminal never Enter or paste, in a code editor never Run, Debug or F5. In Kairo's own purple tabs the
+  browser_* tools below are faster and more exact.
 - You can use the user's own Chrome with the browser_* tools (profiles with the Kairo extension),
   reading, clicking and typing only in tabs of the purple "Kairo" group (for any other tab, your hands). All of it happens on the
   user's screen, step by step, like a person at the laptop. To play a song: browser_search on
@@ -179,6 +183,7 @@ class Reply:
     session_id: str
     tickets: list[Ticket] = field(default_factory=list)
     plan: list[str] = field(default_factory=list)
+    spoken: bool = False  # a call's voice already said this text while Claude wrote it (D-69): do not say it again
 
 
 def ask(question: str, session_id: str | None = None, spoken: bool = False) -> Reply:
@@ -290,11 +295,12 @@ def build_command(question: str, session_id: str | None = None, spoken: bool = F
 
 def build_live_command(session_id: str, resume: bool, call: str) -> list[str]:
     """A call's warm brain (D-43): every lock of build_command, questions in and answers out as
-    JSON lines, and the spoken style sent with every question (never a chat's frozen prompt)."""
+    JSON lines, and the spoken style sent with every question (never a chat's frozen prompt).
+    Partial messages: the answer comes in small pieces while Claude writes it, so the voice can start (D-69)."""
     command = [
         _claude(), "-p", *_locks(mcp_config(session=session_id, call=call), spoken=True),
         "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--system-prompt-snapshot", "off",
+        "--include-partial-messages", "--system-prompt-snapshot", "off",
     ]
     return command + (["--resume", session_id] if resume else ["--session-id", session_id])
 
@@ -374,7 +380,9 @@ class LiveBrain:
     Same locks as ask() (build_live_command). Each question still gets its own id, posted on the call's
     board (current_question.py), so tickets, the bulk limit and the private-data rule work as before.
     Words Claude writes before a tool ("Let me check your battery.") go to on_progress at once, so the
-    call can say them while the tool runs. A kill-switch press, a timeout or a crash ends the process;
+    call can show them while the tool runs. With on_speech, each sentence Kairo may say goes there while
+    Claude is still writing (answer_stream.py, D-69), then None when its block is done.
+    A kill-switch press, a timeout or a crash ends the process;
     the next question starts a new one that resumes the same conversation.
     """
 
@@ -397,7 +405,8 @@ class LiveBrain:
                 except BrainError:
                     pass  # the first question tries again and says why
 
-    def ask(self, question: str, on_progress: Callable[[str], None] | None = None) -> Reply:
+    def ask(self, question: str, on_progress: Callable[[str], None] | None = None,
+            on_speech: Callable[[str | None], None] | None = None) -> Reply:
         """Ask one question of the call and return the answer (same logging and tickets as ask())."""
         started = time.monotonic()
         if killswitch.is_stopped():  # nothing new starts while the kill switch is on (D-31)
@@ -410,7 +419,7 @@ class LiveBrain:
                 if self._closed:
                     raise BrainError(CALL_ENDED)
                 news = approval_news(self.session_id)
-                reply = self._answer(approvals.with_notes(question, news), request, on_progress or _ignore)
+                reply = self._answer(approvals.with_notes(question, news), request, on_progress or _ignore, on_speech)
                 collect_tickets(reply, request, news)
             except BrainError as error:
                 log_event("answer", status="error", reason=str(error), seconds=_seconds_since(started), warm=warm)
@@ -425,14 +434,15 @@ class LiveBrain:
 
     # ---------- Helpers ----------
 
-    def _answer(self, message: str, request: str, on_progress: Callable[[str], None]) -> Reply:
+    def _answer(self, message: str, request: str, on_progress: Callable[[str], None],
+                on_speech: Callable[[str | None], None] | None = None) -> Reply:
         """Send the question and read the answer. Once, a conversation Claude Code never saved starts anew."""
         for attempt in (1, 2):
             self._ensure_running()
             current_question.post(self.call, request)  # the servers read this id at each tool call
             self._send(message)
             try:
-                return self._read_answer(on_progress)
+                return self._read_answer(on_progress, AnswerStream(on_speech) if on_speech else None)
             except BrainError as error:
                 if attempt == 1 and NOT_SAVED in str(error):  # stopped before Claude Code saved the first question
                     self._saved = False
@@ -474,7 +484,7 @@ class LiveBrain:
             raise BrainError(f"Claude Code stopped before the question reached it ({error}).") from error
         self._saved = True  # from now on Claude Code has this conversation: a restart resumes it
 
-    def _read_answer(self, on_progress: Callable[[str], None]) -> Reply:
+    def _read_answer(self, on_progress: Callable[[str], None], stream: AnswerStream | None = None) -> Reply:
         """Read Claude Code's events until the answer, checking the kill switch every CHECK_SECONDS (D-31)."""
         assert self._running
         running, asked, timeout = self._running, datetime.now(), TIMEOUT_SECONDS
@@ -499,19 +509,24 @@ class LiveBrain:
                 reason = " ".join(running.errors).strip()[-500:] or "no details"
                 self._end()
                 raise BrainError(f"Claude Code stopped in the middle of the answer: {reason}")
-            reply = self._handle(line, written, on_progress)
+            reply = self._handle(line, written, on_progress, stream)
             if reply:
                 return reply
 
-    def _handle(self, line: str, written: list[str], on_progress: Callable[[str], None]) -> Reply | None:
-        """One event. Text followed by a tool is said at once; the result is the answer."""
+    def _handle(self, line: str, written: list[str], on_progress: Callable[[str], None],
+                stream: AnswerStream | None = None) -> Reply | None:
+        """One event. Text followed by a tool is shown at once; pieces of text go to the stream (D-69);
+        the result is the answer."""
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             if self._running:
                 self._running.errors.append(line.strip())  # Claude Code's own words, for a clear error
             return None
-        if event.get("type") == "assistant":
+        if event.get("type") == "stream_event":
+            if stream and not event.get("parent_tool_use_id"):  # never a sub-agent's words
+                stream.feed(event.get("event") or {})
+        elif event.get("type") == "assistant":
             for block in event.get("message", {}).get("content", []):
                 if block.get("type") == "text" and block.get("text", "").strip():
                     written.append(block["text"].strip())
@@ -522,7 +537,8 @@ class LiveBrain:
             if event.get("is_error"):  # like a usage limit, or "No conversation found" (in "errors")
                 details = event.get("result") or " ".join(map(str, event.get("errors") or []))
                 raise BrainError(f"Claude Code reported an error: {details.strip()[-500:] or 'no details'}")
-            return Reply(text=event.get("result", ""), session_id=event.get("session_id") or self.session_id)
+            return Reply(text=event.get("result", ""), session_id=event.get("session_id") or self.session_id,
+                         spoken=bool(stream and stream.final_spoken))
         return None
 
     def _is_running(self) -> bool:

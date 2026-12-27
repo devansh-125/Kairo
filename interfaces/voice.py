@@ -42,7 +42,7 @@ import threading
 import time
 import wave
 from collections import Counter, deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -137,6 +137,11 @@ SPEECH_PROBABILITY = 0.5
 VAD_WINDOW = 512                # Silero judges 32 ms at a time
 VAD_HISTORY = 16 * VAD_WINDOW   # it looks at the last 0.5 s, so a word is judged with its surroundings
 MAX_SPOKEN_CHARACTERS = 600
+REST_ON_SCREEN = "The rest is on your screen."
+# An answer said while Claude writes it (D-69): its next sentence is awaited this long at most (a brain that died
+# mid-answer never keeps the voice waiting), checking for a stop this often.
+UTTERANCE_WAIT_SECONDS = 30.0
+UTTERANCE_POLL_SECONDS = 0.05
 
 # Kairo's voice. The first one installed is used. Indian English: "Microsoft Heera" or "Microsoft Ravi".
 PREFERRED_VOICES = ["Microsoft Zira Desktop", "Microsoft Zira", "Microsoft Heera"]
@@ -310,7 +315,7 @@ def speakable(text: str) -> str:
     text = " ".join(text.split())
     if len(text) > MAX_SPOKEN_CHARACTERS:
         cut = text[:MAX_SPOKEN_CHARACTERS].rsplit(". ", 1)[0]
-        text = cut.rstrip(".") + ". The rest is on your screen."
+        text = cut.rstrip(".") + ". " + REST_ON_SCREEN
     return text
 
 
@@ -1064,6 +1069,38 @@ def _hear_languages(model: Any) -> Any:
 # ---------- Mouth: Kokoro (or Windows' voice) makes the sound, Python plays it ----------
 
 
+class Utterance:
+    """Words that arrive while Claude is still writing them (D-69): add() each sentence as it comes, end() when the
+    block is done. The Speaker says them in order, one after the other, as ONE thing in its queue."""
+
+    def __init__(self, on_add: Callable[[str], None] | None = None) -> None:
+        self._texts: queue.Queue[str | None] = queue.Queue()
+        self._on_add = on_add  # the session remembers each sentence, so its echo is never taken for me
+
+    def add(self, text: str) -> None:
+        if self._on_add:
+            self._on_add(text)
+        self._texts.put(text)
+
+    def end(self) -> None:
+        self._texts.put(None)
+
+    def texts(self, stopped: threading.Event, wait_seconds: float | None = None) -> Iterator[str]:
+        """Each sentence as it comes. Ends at end(), at a stop, or after wait_seconds with nothing new (a brain
+        that died mid-answer never leaves the voice waiting forever)."""
+        limit = UTTERANCE_WAIT_SECONDS if wait_seconds is None else wait_seconds
+        quiet_since = time.monotonic()
+        while not stopped.is_set() and time.monotonic() - quiet_since < limit:
+            try:
+                text = self._texts.get(timeout=UTTERANCE_POLL_SECONDS)
+            except queue.Empty:
+                continue
+            if text is None:
+                return
+            quiet_since = time.monotonic()
+            yield text
+
+
 class Speaker:
     """Kairo's voice. Playing the sound ourselves (not letting Windows play it) means
     `playback` always knows how loud Kairo is right now, and stopping is instant.
@@ -1090,8 +1127,9 @@ class Speaker:
         self._stops = 0         # stop() presses: anything waiting from before one is dropped
         self._filler_playing = False
 
-    def speak(self, text: str, filler: bool = False) -> None:
-        """Speak after what is already queued, and wait until finished or stopped (from a background thread)."""
+    def speak(self, text: str | Utterance, filler: bool = False) -> None:
+        """Speak after what is already queued, and wait until finished or stopped (from a background thread).
+        An Utterance is said sentence by sentence as its words arrive (D-69)."""
         with self._line:
             place, stops = self._tickets, self._stops
             self._tickets += 1
@@ -1104,7 +1142,9 @@ class Speaker:
         try:
             if stops != self._stops:  # stop() was pressed while this waited
                 return
-            for audio, rate in self._made_ahead(self._pieces(speakable(text)), stopped):
+            texts = text.texts(stopped) if isinstance(text, Utterance) else [text]
+            pieces = (piece for one in texts for piece in self._pieces(speakable(one)))
+            for audio, rate in self._made_ahead(pieces, stopped):
                 if len(audio) and not stopped.is_set():
                     self._play(audio, rate, stopped)
         finally:
@@ -1155,18 +1195,22 @@ class Speaker:
             self._give_up_natural(error)
             return [text]
 
-    def _made_ahead(self, pieces: list[str], stopped: threading.Event) -> Iterator[tuple[np.ndarray, int]]:
-        """Each piece's sound, in order. The next piece is made while this one plays (D-68)."""
-        if not pieces:
-            return
+    def _made_ahead(self, pieces: Iterable[str], stopped: threading.Event) -> Iterator[tuple[np.ndarray, int]]:
+        """Each piece's sound, in order. The next piece is made while this one plays (D-68). The pieces may still be
+        coming (an Utterance, D-69): the maker waits for the next one in the background, never the one playing."""
+        source = iter(pieces)
+
+        def next_sound() -> tuple[np.ndarray, int] | None:
+            piece = next(source, None)  # may wait for Claude to write the next sentence
+            return None if piece is None else self._synthesize(piece)
+
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="kairo-voice") as maker:
-            coming = maker.submit(self._synthesize, pieces[0])
-            for following in [*pieces[1:], None]:
+            coming = maker.submit(next_sound)
+            while True:
                 sound = coming.result()
-                if stopped.is_set():
+                if sound is None or stopped.is_set():
                     return
-                if following is not None:
-                    coming = maker.submit(self._synthesize, following)
+                coming = maker.submit(next_sound)
                 yield sound
 
     def _synthesize(self, piece: str) -> tuple[np.ndarray, int]:
@@ -1291,11 +1335,27 @@ class VoiceSession:
         self._said_while_thinking = ""
         self._start(self._speak_then_listen_worker, text)
 
+    def answered(self, text: str) -> None:
+        """Call mode: the answer was already said while Claude wrote it (say_stream, D-69). Nothing more is said;
+        Kairo only remembers its words, so the mic hearing them back is never taken for me."""
+        self.last_spoken = self._said_while_thinking or speakable(text)
+        self._said_while_thinking = ""
+
     def say(self, text: str, filler: bool = False) -> None:
         """Say something short ("Let me check...", or a filler like "One moment") without listening.
         It waits for what Kairo is already saying; a filler gives way to the next real words."""
-        self._said_while_thinking = f"{self._said_while_thinking} {speakable(text)}".strip()
+        self._remember_said(text)
         self._start(self._say_worker, text, filler)
+
+    def say_stream(self) -> Utterance:
+        """Start saying words that are still being written (D-69): add() each sentence, end() when done. Said in
+        order with everything else Kairo says, and each sentence counts as Kairo's own words for the echo check."""
+        utterance = Utterance(on_add=self._remember_said)
+        self._start(self._say_worker, utterance)
+        return utterance
+
+    def _remember_said(self, text: str) -> None:
+        self._said_while_thinking = f"{self._said_while_thinking} {speakable(text)}".strip()
 
     def interrupt(self) -> None:
         """Stop speaking, but keep listening."""
@@ -1340,7 +1400,7 @@ class VoiceSession:
         if not self.stop_event.is_set():  # hung up meanwhile: nothing more to say
             self.events.put(("heard", text) if text else ("nothing", ""))
 
-    def _say_worker(self, text: str, filler: bool = False) -> None:
+    def _say_worker(self, text: str | Utterance, filler: bool = False) -> None:
         try:
             self.speaker.speak(text, filler=filler)
         except VoiceError as error:

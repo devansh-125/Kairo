@@ -181,6 +181,69 @@ One entry per important choice: what I chose, the other options, why, and the tr
   and it uses my Pro usage limits. If I sell Kairo, this part becomes the
   Claude API, but the MCP servers stay the same.
 
+### D-70: Kairo's hands in every app, except Windows itself, Kairo and password apps (2026-12-27)
+- **Problem:** The hands (D-67) worked only in browsers. Spotify, WhatsApp, VS Code, Word and every other app kept
+  D-46: Kairo could bring them to the front and type at the cursor, but never click or press a key there.
+- **Decision (my choices):**
+  - **Which apps (my choice: "All, minus only Kairo and password apps"):** `click_on_screen`, `press_keys` and
+    `scroll_screen` work in every app and every browser window. Terminals and admin tools are allowed too.
+  - **Risky Windows parts (my choice: "None of these"):** never File Explorer, the desktop, the taskbar, the Start
+    menu, Windows search, the shell's pop-ups, Control Panel, Settings and Windows Security
+    (`WINDOWS_ITSELF` in `servers/hands_logic.py`). For those Kairo uses its file tools, `open_app` and
+    `switch_window`, and tells me what to change in Settings.
+  - **Kept from CLAUDE.md (never-break rules, not part of the choice):**
+    - Kairo's own window, and any app window whose title shows Kairo's folder (a code editor on kairo), are
+      refused: Kairo never changes itself (D-14). A browser page about "kairo" is fine (the title check is only
+      for apps, not web pages).
+    - "Run a command" is DANGEROUS, and there is no card that can show a command exactly. So in a terminal
+      (Windows Terminal, PowerShell, cmd, Git Bash, and the terminal panel inside VS Code) Enter, paste and
+      right-click (which pastes) are refused. In a code editor, F5 and Ctrl/Shift/Alt+Enter are refused, and in
+      any app a button named Run, Debug or Execute is refused. Kairo cannot type a command either: `type_text`
+      (D-47) still refuses terminals, and `press_keys` never types letters.
+    - Never: uninstall, End task / End process, Reset this PC, factory reset, format a disk (`NEVER_WORDS`), on top
+      of D-67's never-list (buying, deleting by Kairo's hand, password apps, someone else's profile, bank and
+      password sites). Developer tools keys are refused in every app (Electron apps have them too).
+    - The countdown (D-64) works the same in apps: Send, Post, Submit, Log in, Save, and Enter on a chat box.
+  - **Same seven checks for every action:** a mark from the latest look (never from before a Stop), the thing
+    there is still what Kairo saw, not covered (`screen_rules.why_covered`), not one of the never-places, the app in
+    front, the kill switch right before, then one real click or key.
+- **Other options:** Keep D-46 (no clicks in apps); allow everything including Explorer and Settings (Explorer has
+  Delete and Rename buttons that would skip the delete card and the undo journal; Settings can turn off security);
+  allow terminals with a card per command (a click on a terminal's text cannot show the full command, so the card
+  would not show exactly what runs).
+- **Why:** Skydive-style help needs hands where I work (Spotify, WhatsApp desktop, VS Code). Windows' own parts
+  already have safer Kairo tools (move, rename and delete go through the journal and the card), and the
+  run-code rule keeps the one DANGEROUS action without a card away from the hands.
+- **Changes:** D-46 (other apps were show-and-type only) and D-67 ("still browsers only") are replaced by this.
+- **Known gaps:** Notepad editing a Kairo file is not caught (its title does not show the folder); a REPL inside an
+  app that is not a terminal (IDLE) gets only the countdown on Enter; the main VS Code window on kairo is fully
+  off-limits to the hands, even for harmless clicks; "Save" clicks in apps wait the countdown.
+
+### D-69: The voice starts while Claude is still writing (2026-12-27)
+- **Problem:** With Kokoro (D-68), Kairo spoke sentence by sentence, but only after Claude's WHOLE answer was in.
+  For a 3-sentence answer I waited about one extra second of silence after Claude had already written the first
+  sentence.
+- **Decision:**
+  - **Claude Code's partial messages:** the brain adds `--include-partial-messages`, so Claude Code sends each
+    piece of text as it is written (`stream_event` lines with `text_delta`), next to the usual whole messages.
+  - **`agent/answer_stream.py` decides what to say (plain logic, no sound):** it cuts the text into sentences.
+    Before the first tool, each sentence is said as soon as it is complete ("On it."). After a tool, the first
+    sentence is held: if a second sentence follows in the same block, it is the answer and everything streams from
+    then on; if the block has one sentence and another tool follows, it was narration ("Let me check the disk.")
+    and is dropped (D-64: only the first words and the result are said). Thinking and sub-agent text are ignored.
+  - **The speaker plays an `Utterance`:** a queue of sentences that grows while it plays, as ONE item in the
+    speaker's queue, so Stop, "no" and the echo check work as before. The next sentence is made while one plays.
+  - **The same limits:** the 600-character cap ends with "The rest is on your screen."; hanging up or Stop says
+    nothing more. The words said while Claude wrote are Kairo's own words for the echo check (D-21), and the
+    answer is never said twice (`Reply.spoken`).
+- **Other options:** Wait for the whole answer (D-68, simple, a second slower); stream every sentence including
+  narration (talks too much, against D-64); ask Claude for a separate short "spoken" answer first (a second
+  request, slower and costs usage).
+- **Why:** A real run on this laptop: the first answer sentence was said at 5.72 s, the whole reply was in at
+  6.67 s. Kairo now talks about a second earlier on a short answer, more on a long one.
+- **Trade-off:** A held first sentence after a tool waits for the second sentence, so a one-sentence answer is
+  said at the end, as before. The sentence cutter can split at "e.g. " or "Mr. " (a short pause, no lost words).
+
 ### D-68: A natural voice: Kokoro on the laptop, sentence by sentence, in my own mix of Hindi and English (2026-12-26)
 - **Problem:** Kairo spoke with Windows' Zira voice: robotic, made for the WHOLE answer in a PowerShell process
   before the first sound, and unable to say Hindi ("khol diya" was read as English letters).
@@ -216,8 +279,8 @@ One entry per important choice: what I chose, the other options, why, and the tr
 - **Trade-off:** Hindi from English letters is a guess ("th" can be थ or ठ): common words are in a list, the rest
   follow rules, so a rare Hindi word may sound a little off. A 325 MB model, about 450 MB more for the NVIDIA build
   and packages, and about 1 GB more memory in the panel while the voice is loaded (on the CPU it would be about
-  600 MB, but too slow on this laptop). Not yet streamed from Claude: the voice starts when Claude's whole answer
-  is in.
+  600 MB, but too slow on this laptop). At first the voice started only when Claude's whole answer was in; D-69
+  now starts it while Claude is still writing.
 
 ### D-67: Kairo's hands in every browser: any tab, any of MY Chrome profiles, no extension needed (2026-12-26)
 - **Problem:** Kairo worked only in the one Chrome profile with its extension (Profile 3 of my 25), and only in its

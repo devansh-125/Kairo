@@ -18,6 +18,8 @@ Three modes (D-18, D-19):
          asked right after the current answer ("...and play it full screen").
          Like Skydive (D-64), only Kairo's FIRST words of a task are said out loud ("On it."); the
          rest it does silently, then it says the result.
+         The voice starts while Claude is still writing (D-69): each finished sentence is said at once
+         (agent/answer_stream.py decides which), so a long answer is not waited for.
 When an answer asks for a DANGEROUS action (delete, uninstall), an approval card shows the plan from the
 ticket (approval_card.py, D-25): in the chat, or on the call screen during a call.
 When a send waits its countdown (agent/countdown.py, D-64), a bar shows "Sending in 3..." with Cancel;
@@ -42,7 +44,13 @@ from agent.brain import BrainError, Reply, ask
 from agent.countdown import Countdown
 from interfaces.approval_card import ApprovalCard
 from interfaces.dashboard import COLORS, FONT, ui_scale
-from interfaces.voice import VoiceSession, is_cancel_phrase, is_stop_phrase
+from interfaces.voice import (
+    MAX_SPOKEN_CHARACTERS,
+    REST_ON_SCREEN,
+    VoiceSession,
+    is_cancel_phrase,
+    is_stop_phrase,
+)
 from interfaces.wake import is_kill_phrase, words_after_wake
 
 CHECK_REPLY_MS = 150
@@ -108,6 +116,10 @@ class ChatView(tk.Frame):
         self.call_started = 0.0
         self._question_number = 0
         self._spoke_for = 0  # the question Kairo already said something about ("Let me check...")
+        self._utterance: Any = None  # the sentences being said while Claude writes them (D-69)
+        self._streamed = False       # this question's answer went to the voice while it was written
+        self._streamed_characters = 0
+        self._caption = ""
         self.session_id: str | None = None
         self.busy = False
         self.replies: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -259,6 +271,8 @@ class ChatView(tk.Frame):
         self.after(CHECK_REPLY_MS, self._check_reply)
         if in_call:
             self._question_number += 1
+            self._end_utterance()
+            self._streamed, self._streamed_characters = False, 0
             self._emit("state", "thinking")
             self.after(FILLER_AFTER_MS, self._say_filler, self._question_number)
         return True
@@ -276,8 +290,9 @@ class ChatView(tk.Frame):
     def _ask_in_background(self, question: str, session_id: str | None, spoken: bool, live: Any = None) -> None:
         """Runs in the background thread. Never touches the window, only the queue."""
         try:
-            if live:  # a call's warm brain; words before a tool come at once (D-43)
-                reply = live.ask(question, on_progress=lambda words: self.replies.put(("progress", words)))
+            if live:  # a call's warm brain; words before a tool come at once (D-43), sentences as written (D-69)
+                reply = live.ask(question, on_progress=lambda words: self.replies.put(("progress", words)),
+                                 on_speech=lambda words: self.replies.put(("speech", words)))
             elif spoken:  # a call: ask for a short answer that sounds natural out loud
                 reply = self.ask_function(question, session_id, spoken=True)  # type: ignore[call-arg]
             else:
@@ -296,13 +311,19 @@ class ChatView(tk.Frame):
         except queue.Empty:
             self.after(CHECK_REPLY_MS, self._check_reply)
             return
-        if kind == "progress":
-            self._say_progress(str(payload))
-            self.after(CHECK_REPLY_MS, self._check_reply)
+        if kind in ("progress", "speech"):
+            if kind == "progress":
+                self._say_progress(str(payload))
+            else:
+                self._say_streamed(payload if isinstance(payload, str) else None)
+            self.after(1, self._check_reply)  # more may be waiting already: sentences come close together
             return
+        self._end_utterance()
         self._remove_thinking()
+        spoken = False
         try:
             if kind == "ok" and isinstance(payload, Reply):
+                spoken = payload.spoken and self._streamed
                 self.session_id = payload.session_id
                 answer = plain_text(payload.text)
                 self._add_message("Kairo", answer, "kairo")
@@ -315,7 +336,11 @@ class ChatView(tk.Frame):
             self._set_busy(False)
         if self.mode == "call" and self.voice:
             self._emit("kairo", answer)
-            if self.muted:
+            if spoken:
+                self.voice.answered(answer)  # already said while Claude wrote it (D-69): never twice
+                if not self.muted:
+                    self._keep_listening()
+            elif self.muted:
                 self.voice.say(answer)  # mic is off: Kairo still talks, but does not listen
             else:
                 self.voice.answer(answer)  # the call is listening already: talking over Kairo interrupts it
@@ -362,6 +387,7 @@ class ChatView(tk.Frame):
 
     def end_call(self, notify: bool = True) -> None:
         """Hang up: stop listening and speaking, go back to typing."""
+        self._end_utterance()
         if self.voice:
             self.voice.stop()
         if self.live:  # an answer still coming finishes first, then the call's brain ends
@@ -433,6 +459,35 @@ class ChatView(tk.Frame):
             self._spoke_for = self._question_number
             self._emit("kairo", words)
             self.voice.say(words)
+
+    def _say_streamed(self, words: str | None) -> None:
+        """A sentence of the answer while Claude is still writing it (D-69): in a call it is said at once, after
+        what Kairo is saying, and the caption shows the words so far. None: that block of text is done.
+        Like a typed answer, speech stops at MAX_SPOKEN_CHARACTERS with "The rest is on your screen.\""""
+        if words is None:
+            self._end_utterance()
+            return
+        if self.mode != "call" or not self.voice or self._streamed_characters >= MAX_SPOKEN_CHARACTERS:
+            return
+        words = plain_text(words)
+        if self._utterance is None:
+            self._utterance = self.voice.say_stream()
+            self._spoke_for = self._question_number  # no filler, and the progress does not say "On it." again
+            self._streamed, self._caption = True, ""
+        if self._streamed_characters and self._streamed_characters + len(words) > MAX_SPOKEN_CHARACTERS:
+            self._streamed_characters = MAX_SPOKEN_CHARACTERS  # nothing more is said of this answer
+            self._utterance.add(REST_ON_SCREEN)
+            return
+        self._streamed_characters += len(words)
+        self._caption = f"{self._caption} {words}".strip()
+        self._emit("kairo", self._caption)
+        self._utterance.add(words)
+
+    def _end_utterance(self) -> None:
+        """The streamed words are complete (or the call ended): the voice says what it has, then moves on."""
+        if self._utterance is not None:
+            self._utterance.end()
+            self._utterance = None
 
     def _start_live_brain(self) -> None:
         """A call's warm brain (D-43), started in the background so the window never waits."""

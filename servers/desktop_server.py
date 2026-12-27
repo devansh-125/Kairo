@@ -2,7 +2,8 @@
 show a folder in File Explorer and open a safe file (D-34), list my windows and switch between them (D-46),
 type where a window's cursor is (D-47: text at once, Enter after a 3-second countdown, D-64), look at the screen
 and watch it change (D-65: Kairo's eyes, private windows and secrets blacked out), click, press keys and scroll in
-any browser window (D-67: Kairo's hands, from what its eyes saw), and list installed programs
+any browser window and any app except Windows itself (D-67, D-70: Kairo's hands, from what its eyes saw), and list
+installed programs
 and uninstall one (D-55: only after my card, with Windows' own uninstaller).
 
 Layer 2 (MCP server). Thin wrappers only: each tool calls one plain function in
@@ -58,10 +59,11 @@ mcp = MCPServer(
                   "open windows, bring one to the front and type where its cursor is (Enter waits a 3-second "
                   "countdown the user can cancel), look at the screen and watch it change (private windows and "
                   "secrets blacked out), and list installed programs and ask to uninstall one (always the user's "
-                  "card), and click, press keys and scroll in browser windows (any tab, any of the user's Chrome "
+                  "card), and click, press keys and scroll in any app and any browser tab (any of the user's Chrome "
                   "profiles) by the marks look_at_screen gives. "
-                  "They never run commands or scripts, never click outside browsers, and never type into terminals or "
-                  "password fields. Use full paths like \"C:\\Users\\Acer\\Downloads\"."),
+                  "They never run commands, scripts or code, never click in File Explorer, the desktop, the taskbar, "
+                  "the Start menu or Settings, and never type into terminals or password fields. Use full paths like "
+                  "\"C:\\Users\\Acer\\Downloads\"."),
 )
 
 
@@ -191,8 +193,8 @@ def list_windows() -> dict[str, Any]:
 def switch_window(to: str, dry_run: bool = False) -> dict[str, Any]:
     """Bring one of the user's open windows to the front, like clicking it in Alt+Tab (a minimized one is
     restored). Any app: another VS Code window, another Chrome window, File Explorer, WhatsApp...
-    It only SHOWS the window: Kairo cannot click or type in other apps. For a tab inside Chrome, use
-    browser_switch_tab.
+    It only SHOWS the window: to click in it, use click_on_screen; to type, type_text. For a tab inside Chrome,
+    use browser_switch_tab.
 
     to: the window's number from list_windows; or "previous" (the window in front before); or words from
       its app or title, like "kairo vs code" or "whatsapp" (the best match wins, and among equals the one
@@ -269,14 +271,18 @@ def watch_screen(until: str = "change", seconds: float = 10, monitor: int = 0) -
 @mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
 def click_on_screen(mark: int | None = None, at: list[int] | None = None, picture: int = 1, button: str = "left",
                     double: bool = False, dry_run: bool = False) -> dict[str, Any]:
-    """Click in a browser window like the user's mouse: any tab, any of the user's Chrome profiles, Edge, Brave,
-    Firefox, and the browser's own buttons (tabs, back, full screen). Call look_at_screen first, then click one of
-    its marks; for something without a mark, give a spot in its picture. The browser comes to the front and the
-    mouse pointer moves there, so the user sees each step. Then call watch_screen to see what happened.
+    """Click in any app or browser window like the user's mouse: Spotify, WhatsApp, VS Code, Word..., any browser
+    tab, any of the user's Chrome profiles, and the browser's own buttons (tabs, back, full screen). Call
+    look_at_screen first, then click one of its marks; for something without a mark, give a spot in its picture.
+    The app comes to the front and the mouse pointer moves there, so the user sees each step. Then call
+    watch_screen to see what happened.
     A click that sends, posts, submits or logs in waits a 3-second countdown the user can cancel; if the answer
-    says cancelled, nothing was clicked: do not try again. Never: other apps (use switch_window and type_text),
-    someone else's Chrome profile, bank, payment or password sites, buying, or deleting (tell the user what to
-    click). To type after clicking a text box, use type_text with to="front".
+    says cancelled, nothing was clicked: do not try again. Never: File Explorer, the desktop, the taskbar, the
+    Start menu or Settings (use the file tools, open_app, switch_window), Kairo's own window or a window on
+    Kairo's own folder, someone else's Chrome profile, bank, payment or password sites, buying, deleting,
+    uninstalling or ending a task (tell the user what to click), a right-click in a terminal, or Run, Debug and
+    F5 in a code editor (running code is the user's). To type after clicking a text box, use type_text with
+    to="front".
 
     mark: a mark number from the latest look_at_screen or watch_screen.
     at: instead of mark, [x, y] in pixels of that look's picture (for something the marks missed).
@@ -290,12 +296,14 @@ def click_on_screen(mark: int | None = None, at: list[int] | None = None, pictur
 
 @mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
 def press_keys(keys: str, times: int = 1, dry_run: bool = False) -> dict[str, Any]:
-    """Press a key or shortcut in the browser window in front, like the user's keyboard: "f11" (full screen),
-    "ctrl+t" (new tab), "ctrl+w" (close tab), "ctrl+tab" (next tab), "ctrl+l" (address bar), "alt+left" (back),
-    "pagedown", "esc", "tab", "enter". Bring the browser to the front first (switch_window or click_on_screen).
+    """Press a key or shortcut in the app or browser window in front, like the user's keyboard: "f11" (full
+    screen), "ctrl+t" (new tab), "ctrl+w" (close tab), "ctrl+tab" (next tab), "ctrl+l" (address bar), "alt+left"
+    (back), "ctrl+s" (save), "space" (play or pause in many players), "pagedown", "esc", "tab", "enter". Bring the
+    app to the front first (switch_window or click_on_screen).
     Enter on a chat box or a Send button waits a 3-second countdown the user can cancel; in the address bar or a
-    search box it is at once. To type words, use type_text instead. Never: other apps, someone else's Chrome
-    profile, bank or payment sites, the developer tools (F12), or Delete outside a text box.
+    search box it is at once. To type words, use type_text instead. Never: File Explorer, the desktop, the Start
+    menu or Settings, someone else's Chrome profile, bank or payment sites, developer tools (F12), Delete outside
+    a text box, Enter or paste in a terminal, or F5 and Shift/Ctrl+Enter in a code editor (they run code).
 
     keys: one key, with any of ctrl, shift and alt, joined by "+".
     times: how many times to press it (1 to 20), like "down" 5 times.
@@ -306,8 +314,8 @@ def press_keys(keys: str, times: int = 1, dry_run: bool = False) -> dict[str, An
 
 @mcp.tool(annotations=WRITE, meta=WRITE_LEVEL)
 def scroll_screen(direction: str = "down", mark: int | None = None, times: int = 1) -> dict[str, Any]:
-    """Scroll a browser window like the mouse wheel: the page in the browser in front, or the panel under a mark
-    (a chat list, a side menu). Then call look_at_screen or watch_screen to see what came into view.
+    """Scroll an app or browser window like the mouse wheel: the window in front, or the panel under a mark
+    (a chat list, a side menu, a playlist). Then call look_at_screen or watch_screen to see what came into view.
 
     direction: "down" or "up". mark: a mark from the latest look, to scroll the part under it.
     times: how many half-screens (1 to 20).

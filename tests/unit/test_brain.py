@@ -308,11 +308,22 @@ def test_the_warm_command_has_every_lock() -> None:
     assert value_after(command, "--system-prompt") == brain.SYSTEM_PROMPT
     assert "live voice call" in value_after(command, "--append-system-prompt")
     assert value_after(command, "--input-format") == value_after(command, "--output-format") == "stream-json"
+    assert "--include-partial-messages" in command  # the answer in pieces while Claude writes it (D-69)
     assert value_after(command, "--session-id") == "chat-A" and "--resume" not in command
     for server in json.loads(value_after(command, "--mcp-config"))["mcpServers"].values():
         assert server["args"][1:] == ["--call", CALL, "--session", "chat-A"]  # no fixed "--request"
     resumed = brain.build_live_command("chat-A", True, CALL)
     assert value_after(resumed, "--resume") == "chat-A" and "--session-id" not in resumed
+
+
+def test_the_brain_knows_its_hands_work_in_every_app() -> None:
+    """HA-12 (D-70): every app, the never list, and running code stays the user's; the old browsers-only rule
+    is gone."""
+    prompt = " ".join(brain.SYSTEM_PROMPT.split())  # one line: the prompt is wrapped for reading
+    assert "hands in every app and every browser window" in prompt
+    assert "Never File Explorer, the desktop, the taskbar, the Start menu or Settings" in prompt
+    assert "in a terminal never Enter or paste" in prompt and "never Run, Debug or F5" in prompt
+    assert "other than browsers" not in prompt
 
 
 def test_the_calls_style_is_never_a_frozen_chat_prompt() -> None:
@@ -341,6 +352,23 @@ def test_words_before_a_tool_are_given_at_once(live: Callable[..., LiveBrain]) -
     assert [words for words, _ in heard] == ["Let me check your battery."]
     assert answered - heard[0][1] >= 0.4  # said during the 0.5 s tool, not together with the answer
     assert reply.text == "It is full."
+
+
+def test_sentences_come_while_claude_still_writes(live: Callable[..., LiveBrain]) -> None:
+    """SV-08 (D-69): "On it." before the tool; the answer's first sentences 0.6 s before the answer is done;
+    never a sub-agent's words; the reply's text is unchanged and marked as already said."""
+    heard: list[tuple[str | None, float]] = []
+    reply = live().ask("stream it", on_speech=lambda words: heard.append((words, time.monotonic())))
+    answered = time.monotonic()
+    assert [words for words, _ in heard] == ["On it.", None, "Your battery is full.", "It is charging.",
+                                             "Unplug it soon.", None]
+    assert answered - heard[2][1] >= 0.5  # said while Claude still wrote the last sentence
+    assert reply.text == "Your battery is full. It is charging. Unplug it soon." and reply.spoken
+
+
+def test_without_a_listener_nothing_is_marked_said(live: Callable[..., LiveBrain]) -> None:
+    """SV-07: no on_speech (typed chat's way) = the reply is not marked as said."""
+    assert live().ask("stream it").spoken is False
 
 
 def test_the_switch_ends_a_warm_brain_mid_answer(live: Callable[..., LiveBrain], temporary_data_dir: Path) -> None:

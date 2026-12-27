@@ -116,7 +116,7 @@ kairo/
 │   ├── desktop_logic.py   # ✅ + desktop_server.py (open apps from a fixed list, volume, media keys, lock; D-33;
 │   │                      #    show a folder in File Explorer, open safe files; D-34)
 │   ├── screen_logic.py    # ✅ Kairo's eyes (D-65), tools in desktop_server.py
-│   ├── hands_logic.py     # ✅ Kairo's hands in every browser (D-67), tools in desktop_server.py
+│   ├── hands_logic.py     # ✅ Kairo's hands in every browser (D-67) and every app but Windows itself (D-70), tools in desktop_server.py
 │   ├── web_server.py      # (Phase 10) search, read a page
 │   ├── browser_server.py  # my own Chrome through the Kairo extension (D-36, D-37); + browser_logic,
 │   │                      #   browser_bridge (Kairo's side), browser_host (Chrome starts it), browser_setup
@@ -124,6 +124,7 @@ kairo/
 │   └── email_server.py    # (Phase 6)
 ├── agent/                 # Layer 3
 │   ├── brain.py           # ✅ Claude Code (Pro plan) in the background, locked down
+│   ├── answer_stream.py   # ✅ picks the sentences to say while Claude still writes (D-69)
 │   ├── activity_log.py    # ✅ logs/activity.jsonl
 │   ├── journal.py         # ✅ undo journal (SQLite in %LOCALAPPDATA%\Kairo, D-24)
 │   ├── trash.py           # ✅ delete = Recycle Bin, or Kairo's 24-hour trash
@@ -339,7 +340,7 @@ and nothing that changes or sends anything is built before it.
 | 6 | "Kairo stop" by voice (the kill switch, D-31, D-56) | ✅ done (manual test K-24 next) |
 | 7 | Phase 2: my own agent loop, brains switchable (Claude Code or Ollama) | ✅ done: 7a (D-57), 7b plan first and retry once (D-58), 7c first eval (D-59); first real run EV-14 8/10, the nudge (D-60) made U1 pass, so U1, U4, U9 pass. Manual tests LP-16 and PL-17 still to do |
 | 8 | Phase 4: memory and profile (D-54: before the add-ons) | in progress: 4a ✅ memory server (D-61: remember, search by meaning, show_profile, forget; a card after private data), 4b ✅ file memory for U2 (D-62: what a file read_file read is about, numbers only, found by search_memory), 4c the profile in every answer next |
-| 8b | **Kairo like Skydive** (D-63, my choice 2026-12-26: as powerful as OpenAI's Skydive, with open-source parts and Kairo's safety): 1 ears, 2 eyes (D-65: look and watch, all monitors, private parts blacked out), 3 hands (clicks and typing in any app: a NEW safety rule I approve first, it changes D-46) | in progress: 1a ✅ Smart Turn, 1b ✅ live words, 1c ✅ listening while Kairo works; ✅ D-64: only deleting asks, sending waits a 3 s countdown I can cancel ("no", Cancel, the K button), and Kairo talks like Skydive ("On it.", then the result); ✅ 2 eyes (D-65); ✅ voice lock + Hinglish ears (D-66: only my voice asks, anyone in the room can stop, never the speakers; Oriserve Apex writes WhatsApp-style Hinglish); ✅ 3a hands in every browser (D-67: any tab, any of my Chrome profiles, by the screen, no extension needed; others' profiles blacked out); ✅ 1d natural voice (D-68: Kokoro af_heart on the GPU, sentence by sentence, in my own mix: Hinglish with Hindi sounds); next 1e the voice starts while Claude is still writing (streamed answers), then 3b hands in every app (a new safety choice, changes D-46) |
+| 8b | **Kairo like Skydive** (D-63, my choice 2026-12-26: as powerful as OpenAI's Skydive, with open-source parts and Kairo's safety): 1 ears, 2 eyes (D-65: look and watch, all monitors, private parts blacked out), 3 hands (clicks and typing in any app: a NEW safety rule I approve first, it changes D-46) | ✅ done: 1a ✅ Smart Turn, 1b ✅ live words, 1c ✅ listening while Kairo works; ✅ D-64: only deleting asks, sending waits a 3 s countdown I can cancel ("no", Cancel, the K button), and Kairo talks like Skydive ("On it.", then the result); ✅ 2 eyes (D-65); ✅ voice lock + Hinglish ears (D-66: only my voice asks, anyone in the room can stop, never the speakers; Oriserve Apex writes WhatsApp-style Hinglish); ✅ 3a hands in every browser (D-67: any tab, any of my Chrome profiles, by the screen, no extension needed; others' profiles blacked out); ✅ 1d natural voice (D-68: Kokoro af_heart on the GPU, sentence by sentence, in my own mix: Hinglish with Hindi sounds); ✅ 1e the voice starts while Claude is still writing (D-69: each sentence is said as soon as Claude finishes it); ✅ 3b hands in every app (D-70, my choice: every app except Windows itself, Kairo's own window and folder, and password apps; never runs commands or code) |
 | 9 | Phase 5: evals | |
 | 10 | Phase 9: ship it (README, demo, eval numbers): **Kairo is "done" here** | |
 | 11 | Add-on: Phase 7, rest: PIN approval, natural local voice (Kokoro), first sentence within 2 s. The wake word is ✅ done (D-45) | most of voice ✅ done early |
@@ -448,10 +449,10 @@ and nothing that changes or sends anything is built before it.
 
 ### Phase 7 — Voice (Weeks 15–16) — mostly done early; "Kairo stop" is build order step 6, the rest step 8
 - ✅ Push-to-talk (Voice mode) and hands-free Call mode (D-18, D-19).
-- ✅ Barge-in that ignores Kairo's own echo (D-21). Still to do: start speaking
-  within 2 seconds by streaming the answer sentence by sentence.
-- ✅ Speech-to-text on my laptop (Whisper). Still to do: the "Hey Kairo" wake word.
-- A natural human voice that runs locally (Kokoro or Piper) instead of Windows' voices.
+- ✅ Barge-in that ignores Kairo's own echo (D-21). ✅ Kairo starts speaking while
+  Claude is still writing: each sentence is said as soon as it is complete (D-69).
+- ✅ Speech-to-text on my laptop (Whisper). ✅ The "Wake up Kairo" wake phrase (D-45).
+- ✅ A natural human voice that runs locally (Kokoro af_heart on the GPU, D-68) instead of Windows' voices.
   The model download may need my phone's hotspot (Hugging Face is blocked on my network).
 - ✅ "Kairo stop" works as the kill switch (D-56, built early: build order step 6).
 - Voice approval with my secret PIN: two random digits each time, locked

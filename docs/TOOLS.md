@@ -60,9 +60,9 @@ terminal) can, after my click or typed "yes" (D-25). The kill switch is not a to
 | `uninstall_app` | ONE card; after my OK, the program's own uninstaller, as Settings runs it. Never Windows' parts, drivers, runtimes, what Kairo runs on, or Store apps (D-55) | DANGEROUS | 1 | ✅ |
 | `look_at_screen` | Kairo's eyes: every monitor (or one, or a zoomed area), with numbered marks on buttons, links and text boxes from UI Automation. Kairo's panel, password apps, bank/payment/password sites and secret-looking words are blacked out first; never saved or logged (D-65) | READ | 8b | ✅ |
 | `watch_screen` | Watches the screen on the laptop (10 small copies a second) until it changes or stops changing, then looks once, like `look_at_screen` (D-65) | READ | 8b | ✅ |
-| `click_on_screen` | Kairo's hands (D-67): click a mark from the latest look (or a spot in its picture) in any browser window, any tab, any of my Chrome profiles. The real mouse moves. Send/post waits the countdown; buying and deleting never; someone else's profile, bank and password sites never | WRITE | 8b | ✅ |
-| `press_keys` | Press one key or shortcut in my browser in front ("f11", "ctrl+t", "alt+left", "pagedown"). Enter on a chat box or Send waits the countdown; developer tools and Delete outside a text box refused (D-67) | WRITE | 8b | ✅ |
-| `scroll_screen` | Turn the mouse wheel over my browser in front, or over a mark (D-67) | WRITE | 8b | ✅ |
+| `click_on_screen` | Kairo's hands (D-67, D-70): click a mark from the latest look (or a spot in its picture) in any app or browser window, any tab, any of my Chrome profiles. The real mouse moves. Send/post waits the countdown; buying, deleting, uninstalling, ending a task and running code never; File Explorer, the desktop, the taskbar, Start, Settings, windows on Kairo's folder, someone else's profile, bank and password sites never; no right-click in a terminal | WRITE | 8b | ✅ |
+| `press_keys` | Press one key or shortcut in the app or browser in front ("f11", "ctrl+t", "ctrl+s", "pagedown"). Enter on a chat box or Send waits the countdown; developer tools, Delete outside a text box, Enter or paste in a terminal, and F5 or Shift/Ctrl+Enter in a code editor refused (D-67, D-70) | WRITE | 8b | ✅ |
+| `scroll_screen` | Turn the mouse wheel over the app or browser in front, or over a mark (D-67, D-70) | WRITE | 8b | ✅ |
 
 ### bank_server: dropped (D-53)
 

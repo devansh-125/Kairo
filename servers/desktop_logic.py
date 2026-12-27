@@ -160,8 +160,8 @@ def list_windows() -> dict[str, Any]:
 
 
 def switch_window(to: str, dry_run: bool = False) -> dict[str, Any]:
-    """Bring one of my windows to the front, like clicking it in Alt+Tab (D-46). It only shows it:
-    Kairo cannot click or type in other apps."""
+    """Bring one of my windows to the front, like clicking it in Alt+Tab (D-46). It only shows it: clicking and
+    keys are the hands' job (hands_logic.py, D-70), typing is type_text's."""
     windows = my_windows()
     window, matched = _find_window(str(to), windows)
     found = {**_window(window), **({"matching_windows": matched} if matched > 1 else {})}
